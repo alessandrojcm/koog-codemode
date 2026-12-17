@@ -12,6 +12,8 @@ postgresql = "42.7.15"
 hikaricp = "7.1.0"
 embedded-postgres = "2.2.3"
 embedded-postgres-binaries = "17.12.0"
+# The journal-postgres example's test: PostgreSQL in Docker, as the example runs it.
+testcontainers = "2.0.5"
 
 [libraries]
 koog-agents = { module = "ai.koog:koog-agents", version.ref = "koog" }
@@ -22,6 +24,8 @@ koog-agents-test = { module = "ai.koog:agents-test", version.ref = "koog" }
 koog-agents-features-event-handler = { module = "ai.koog:agents-features-event-handler", version.ref = "koog" }
 koog-agents-features-opentelemetry = { module = "ai.koog:agents-features-opentelemetry", version.ref = "koog" }
 koog-agents-features-snapshot = { module = "ai.koog:agents-features-snapshot", version.ref = "koog" }
+# Koog's SQL checkpoint stores for Persistence (PostgreSQL among them), on Exposed.
+koog-agents-features-sql = { module = "ai.koog:agents-features-sql", version.ref = "koog" }
 kotlinx-coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "coroutines" }
 kotlinx-coroutines-test = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-test", version.ref = "coroutines" }
 temporal-sdk = { module = "io.temporal:temporal-sdk", version.ref = "temporal" }
@@ -31,6 +35,7 @@ hikaricp = { module = "com.zaxxer:HikariCP", version.ref = "hikaricp" }
 embedded-postgres = { module = "io.zonky.test:embedded-postgres", version.ref = "embedded-postgres" }
 embedded-postgres-binaries-bom = { module = "io.zonky.test.postgres:embedded-postgres-binaries-bom", version.ref = "embedded-postgres-binaries" }
 embedded-postgres-binaries-darwin-arm64v8 = { module = "io.zonky.test.postgres:embedded-postgres-binaries-darwin-arm64v8", version.ref = "embedded-postgres-binaries" }
+testcontainers-postgresql = { module = "org.testcontainers:testcontainers-postgresql", version.ref = "testcontainers" }
 
 [plugins]
 kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }

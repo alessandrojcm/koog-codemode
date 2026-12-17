@@ -230,6 +230,8 @@ system property `koog.codemode.library` at a `koog_codemode` library built for t
 - `temporal/`: `koog-codemode-temporal`, the Temporal supervisor.
 - `examples/calculator`: the calculator example.
 - `examples/durable`: the durable code mode example.
+- `examples/journal-memory` and `examples/journal-postgres`: durable code mode on the existing journal stores, in
+  memory in one process, and on PostgreSQL in Docker across two processes.
 - `ffi/`: the native library. `ffi/rust` is a Rust crate wrapping psychoscript. Its Kotlin bindings are generated
   with UniFFI's JNI backend at build time, and `NativeLibrary` loads the library from the JAR.
 

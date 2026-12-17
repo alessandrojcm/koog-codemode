@@ -1,0 +1,20 @@
+# PostgreSQL for the journal-postgres example: both nodes keep the program-run journals and snapshots, the agent
+# checkpoints and the example's ledger of charges here. Start it with `mise run journal-postgres:up`.
+name: koog-codemode-journal
+
+services:
+  postgres:
+    # The image the example's test runs too.
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_DB: codemode
+      POSTGRES_USER: codemode
+      POSTGRES_PASSWORD: codemode
+    ports:
+      # Not 5432, which a local PostgreSQL may hold. Only on this machine.
+      - "127.0.0.1:55432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U codemode -d codemode"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
