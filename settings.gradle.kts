@@ -24,3 +24,6 @@ include(":ffi")
 
 // The calculator example, built and tested with the library.
 include(":examples:calculator")
+
+// The Temporal supervisor adapter, published as koog-codemode-temporal.
+include(":temporal")
