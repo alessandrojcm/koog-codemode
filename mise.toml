@@ -37,6 +37,18 @@ description = "The gate: format check, compile, lint and test. Run before declar
 depends = ["fmt:check"]
 run = "gradle --quiet check"
 
+[tasks."tear:rust"]
+description = "tear property tests of the native library (tear/rust), in both psychoscript modes"
+usage = '''
+arg "[runs]" help="Generated cases per property (default 1000; PBT_REPLAY=<token> replays one failure instead)"
+'''
+dir = "tear/rust"
+run = '''
+export PBT_MAX_RUNS="${usage_runs:-1000}"
+PSYCHOSCRIPT_ROUNDTRIP=0 cargo test --release --locked --quiet
+PSYCHOSCRIPT_ROUNDTRIP=1 cargo test --release --locked --quiet
+'''
+
 [tasks.calculator]
 description = "Run the calculator example against OpenCode Go (key from fnox)"
 usage = '''
