@@ -32,7 +32,11 @@ public class ProgramSnapshot(
  * Implementations must be safe to call from several coroutines, processes and nodes at once.
  */
 public interface SnapshotStore {
-    /** Saves [snapshot], replacing any earlier snapshot of the same run and build with fewer delivered results. */
+    /**
+     * Saves [snapshot] if the store holds no snapshot of the same run and build with as many delivered results or more,
+     * replacing the one it holds. A snapshot with as many delivered results as the stored one leaves the stored one in
+     * place, so the first of two such puts wins; either would do, since both resume the run at the same point.
+     */
     public suspend fun put(snapshot: ProgramSnapshot)
 
     /** The snapshot of [runId] written by [build] with the most delivered results, or `null` if there is none. */

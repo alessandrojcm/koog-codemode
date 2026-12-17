@@ -3,7 +3,7 @@ package dev.alessandrojcm.codemode.durable
 /**
  * A [SnapshotStore] in this process's memory: a recovery within the process resumes from the last snapshot instead of
  * replaying the whole journal, and snapshots are lost with the process. It keeps one snapshot per run and build, the
- * one with the most delivered results.
+ * one with the most delivered results, and of those the first put.
  */
 public class InMemorySnapshotStore : SnapshotStore {
     private val snapshots = mutableMapOf<Pair<String, String>, ProgramSnapshot>()

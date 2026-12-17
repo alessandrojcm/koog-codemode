@@ -81,6 +81,18 @@ abstract class SnapshotStoreContract(
         }
 
     @Test
+    fun `a snapshot with as many delivered results as the stored one leaves the stored one in place`() =
+        runTest {
+            val store = newStore()
+            val stored = snapshot(5)
+
+            store.put(stored)
+            store.put(snapshot(5, bytes = "another state".encodeToByteArray()))
+
+            assertSame(stored, store.latest("run-1", "build-a"))
+        }
+
+    @Test
     fun `snapshots are kept per build`() =
         runTest {
             val store = newStore()
