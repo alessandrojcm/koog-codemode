@@ -1,0 +1,41 @@
+# Code mode
+
+Code mode lets a Koog agent's LLM write one JavaScript program that calls the agent's tools, run in psychoscript instead of one model round-trip per tool call.
+
+## Language
+
+**Program run**:
+One execution of an LLM-written program, inside a single code-mode node, identified by a **run id**.
+_Avoid_: execution, job
+
+**Run id**:
+The identity of a **program run**; Koog's run id, which is the agent's session id.
+_Avoid_: execution id, workflow id
+
+**Call key**:
+`<runId>:<callId>`, the stable identity of one tool call within a **program run**; also its idempotency key.
+_Avoid_: tool call id, request id
+
+**Journal**:
+The append-only record of a **program run**'s delivered tool results, in **delivery order**; the run's source of truth.
+_Avoid_: log, history, event store
+
+**Delivery order**:
+The order in which tool results were released to the program, recorded as `seq`; distinct from call order (`callId`).
+_Avoid_: completion order
+
+**Replay**:
+Re-running a **program run** from its source, answering journaled calls from the **journal** and running the rest live.
+_Avoid_: re-execution, retry
+
+**Epoch**:
+A counter that identifies the current owner of a **program run**; the **journal** rejects appends carrying an older one.
+_Avoid_: fencing token, lease id, generation
+
+**Supervisor**:
+Whatever notices that a node died and runs the agent again with the same **run id**.
+_Avoid_: watcher, orchestrator
+
+**Snapshot**:
+Saved VM bytes for a **program run**, valid only on the build that wrote them; used only to shorten **replay**.
+_Avoid_: checkpoint (that is Koog's per-node state)
