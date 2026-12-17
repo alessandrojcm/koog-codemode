@@ -27,3 +27,6 @@ include(":examples:calculator")
 
 // The Temporal supervisor adapter, published as koog-codemode-temporal.
 include(":temporal")
+
+// The JDBC (PostgreSQL) journal and snapshot stores, for durable program runs shared by several nodes.
+include(":jdbc")
