@@ -239,6 +239,57 @@ class JdbcJournalStoreTest {
         }
 
     @Test
+    fun `failure messages and outputs with NUL characters round-trip`() =
+        runTest {
+            val prefix = freshTables()
+            val store = JdbcJournalStore(TestPostgres.shared, prefix)
+            val epoch = store.acquire(header("run"), epoch = null).epoch
+            val failure = record(0).copy(result = CallResult.Failure("bad \u0000 input"))
+            store.append("run", epoch, failure)
+            store.finish("run", epoch, "out\u0000put")
+
+            val journal = checkNotNull(store.read("run"))
+            assertEquals(listOf(failure), journal.records)
+            assertEquals("out\u0000put", journal.output)
+            assertEquals(
+                """"bad \u0000 input"""" to """"out\u0000put"""",
+                TestPostgres.shared.selectPair(
+                    "SELECT (SELECT result FROM ${prefix}records), output FROM ${prefix}runs",
+                ),
+            )
+        }
+
+    @Test
+    fun `stored outputs read back as text in SQL`() =
+        runTest {
+            val prefix = freshTables()
+            val store = JdbcJournalStore(TestPostgres.shared, prefix)
+            val epoch = store.acquire(header("run"), epoch = null).epoch
+            val message = """say "hi""""
+            val output = "line one\nline two"
+            store.append("run", epoch, record(0).copy(result = CallResult.Failure(message)))
+            store.finish("run", epoch, output)
+
+            assertEquals(
+                message to output,
+                TestPostgres.shared.selectPair(
+                    "SELECT (SELECT result::json #>> '{}' FROM ${prefix}records), output::json #>> '{}' " +
+                        "FROM ${prefix}runs",
+                ),
+            )
+        }
+
+    private fun DataSource.selectPair(sql: String): Pair<String, String> =
+        connection.use { connection ->
+            connection.prepareStatement(sql).use { statement ->
+                statement.executeQuery().use { rows ->
+                    check(rows.next())
+                    rows.getString(1) to rows.getString(2)
+                }
+            }
+        }
+
+    @Test
     fun `an explicit epoch below 1 is fenced out of a new run`() =
         runTest {
             val store = JdbcJournalStore(TestPostgres.shared, freshTables())

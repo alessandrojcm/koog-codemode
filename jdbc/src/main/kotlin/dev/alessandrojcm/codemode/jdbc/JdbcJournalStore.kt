@@ -8,6 +8,9 @@ import dev.alessandrojcm.codemode.durable.JournalRecord
 import dev.alessandrojcm.codemode.durable.JournalStore
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonPrimitive
 import java.sql.Connection
 import java.sql.ResultSet
 import java.sql.SQLException
@@ -51,9 +54,15 @@ import javax.sql.DataSource
  * ## Errors
  *
  * As the [JournalStore] contract says, plus: an append is rejected with [IllegalStateException] when the journal
- * already holds a record with its `seq` or its call id; text with a NUL character (U+0000), which PostgreSQL's `TEXT`
- * cannot store, fails with the driver's [SQLException]; and any other database failure, including a statement
- * timeout or a lost connection, propagates as the driver's [SQLException], with nothing written.
+ * already holds a record with its `seq` or its call id; and any other database failure, including a statement timeout
+ * or a lost connection, propagates as the driver's [SQLException], with nothing written.
+ *
+ * ## Text encoding
+ *
+ * PostgreSQL's `TEXT` cannot hold the NUL character (U+0000), which a program's output or a tool's failure message may
+ * contain. Those two values are therefore stored as JSON string literals (`"36"`, `"bad \u0000 input"`); read them as
+ * text in SQL with `output::json #>> '{}'`. Arguments and successful results are JSON already, which escapes NUL, so
+ * they are stored as they are.
  *
  * @param dataSource where the tables are. Use a pool; the store never holds a connection between calls.
  * @param tablePrefix the prefix of the tables' names (see [JdbcSchema]).
@@ -149,7 +158,7 @@ public class JdbcJournalStore(
                 connection
                     .prepareStatement(
                         "UPDATE $runs SET output = ? WHERE run_id = ? AND epoch = ? AND output IS NULL",
-                    ).use { it.bind(output, runId, epoch).executeUpdate() }
+                    ).use { it.bind(encodeText(output), runId, epoch).executeUpdate() }
             if (updated == 0) {
                 connection.notWritable(runId, epoch)
             }
@@ -217,7 +226,7 @@ public class JdbcJournalStore(
         }
         val header = JournalHeader(runId, getString("program_hash"), getLong("seed"), getLong("start_epoch_ms"))
         val epoch = getLong("epoch")
-        val output: String? = getString("output")
+        val output: String? = getString("output")?.let(::decodeText)
         val journalRecords = mutableListOf<JournalRecord>()
         do {
             val seq = getLong("seq")
@@ -242,7 +251,7 @@ public class JdbcJournalStore(
         fun CallResult.encode(): Pair<String, String> =
             when (this) {
                 is CallResult.Success -> SUCCESS to json
-                is CallResult.Failure -> FAILURE to message
+                is CallResult.Failure -> FAILURE to encodeText(message)
             }
 
         fun decode(
@@ -251,8 +260,14 @@ public class JdbcJournalStore(
         ): CallResult =
             when (outcome) {
                 SUCCESS -> CallResult.Success(result)
-                FAILURE -> CallResult.Failure(result)
+                FAILURE -> CallResult.Failure(decodeText(result))
                 else -> error("Unknown journal record outcome '$outcome'")
             }
+
+        /** [text] as a JSON string literal: JSON escapes NUL, so it fits in `TEXT`. */
+        fun encodeText(text: String): String = JsonPrimitive(text).toString()
+
+        /** The text [encodeText] stored as [stored]. */
+        fun decodeText(stored: String): String = Json.parseToJsonElement(stored).jsonPrimitive.content
     }
 }

@@ -32,8 +32,9 @@ The same statements for the default prefix are in the classpath resource
   row locks on `<prefix>runs`: every write locks the run's row with its epoch condition, and PostgreSQL rechecks the
   condition after waiting for a concurrent acquire.
 - Durability: a call returns after its commit, so keep `synchronous_commit` on (the default) for these tables.
-- `TEXT` cannot hold the NUL character (U+0000). A tool failure message or a program output containing one fails the
-  write with the driver's `SQLException`.
+- `TEXT` cannot hold the NUL character (U+0000), so program outputs and tool failure messages, which may contain one,
+  are stored as JSON string literals. Read them as text with `output::json #>> '{}'`. Arguments and successful
+  results are JSON already and are stored as they are.
 
 ## Depend on it
 

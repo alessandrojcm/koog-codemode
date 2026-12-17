@@ -162,8 +162,6 @@ Each interface's KDoc is its contract. For the stores, the library's test fixtur
 - Only tools extending `ToolBase` receive the call key; `Tool` subclasses and `@Tool` methods can't dedupe on it.
 - The LLM provider must give tool calls ids: a `run_code` call without one fails the agent run, since its run id
   wouldn't be stable.
-- PostgreSQL `TEXT` can't hold the NUL character, so with the JDBC stores a tool failure message or program output
-  containing one fails the write.
 - Resetting a session's Temporal workflow restarts its attempt numbers, and with them its epochs, at 1. It is not
   supported.
 - While a recovering run replays, its computation runs on the thread polling it rather than psychoscript's worker

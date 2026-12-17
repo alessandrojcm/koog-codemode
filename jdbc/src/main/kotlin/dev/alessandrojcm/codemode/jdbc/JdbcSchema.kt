@@ -8,7 +8,7 @@ import javax.sql.DataSource
  * The PostgreSQL tables [JdbcJournalStore] and [JdbcSnapshotStore] keep their data in, named by a table prefix:
  *
  * - `<prefix>runs`: one row per program run, keyed by run id: the journal's header, the run's current epoch, and its
- *   output once it has finished (`NULL` until then).
+ *   output once it has finished (`NULL` until then), as a JSON string literal (see [JdbcJournalStore]).
  * - `<prefix>records`: the journal's records, keyed by `(run_id, seq)`, with `(run_id, call_id)` unique too, so a
  *   journal can hold neither two records with one place in delivery order nor two records of one call.
  * - `<prefix>snapshots`: at most one snapshot per `(run_id, build)`.
