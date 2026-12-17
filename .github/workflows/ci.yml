@@ -8,9 +8,12 @@ on:
   pull_request:
 
 jobs:
+  # The tests start servers in process (embedded PostgreSQL, Temporal's test server); a hang there should fail the job
+  # long before GitHub's 6-hour default. A build with no caches took about 14 minutes on Linux and 21 on Windows.
   mise:
     name: mise run check (Linux)
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
@@ -19,6 +22,7 @@ jobs:
   plain:
     name: ./gradlew check, JDK and rustup only (Windows)
     runs-on: windows-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       # Any JDK 17+ runs Gradle; the build's JDK 27 toolchain is downloaded by Gradle, and Rust by rustup from
