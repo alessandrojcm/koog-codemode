@@ -1,0 +1,5 @@
+# rustup installs and uses this toolchain for cargo here, so a fresh clone builds without other setup. Keep it in step
+# with `rust` in mise.toml, which pins the same version for mise users.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"

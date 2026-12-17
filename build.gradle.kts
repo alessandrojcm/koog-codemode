@@ -1,0 +1,71 @@
+import dev.detekt.gradle.Detekt
+import org.jetbrains.kotlin.gradle.ExperimentalKotlinGradlePluginApi
+import org.jetbrains.kotlin.gradle.dsl.ReturnValueCheckerMode
+
+// The library: code mode for Koog agents. Other builds use it as `dev.alessandrojcm:koog-codemode`, for example
+// through `includeBuild` of this repository.
+plugins {
+    alias(libs.plugins.kotlin.jvm)
+    alias(libs.plugins.kotlin.serialization)
+    alias(libs.plugins.detekt)
+    `java-library`
+}
+
+group = "dev.alessandrojcm"
+version = "0.1.0"
+
+kotlin {
+    jvmToolchain(27)
+    explicitApi()
+
+    @OptIn(ExperimentalKotlinGradlePluginApi::class)
+    returnValueCheckerMode = ReturnValueCheckerMode.Full
+
+    compilerOptions {
+        allWarningsAsErrors = true
+        extraWarnings = true
+        progressiveMode = true
+    }
+}
+
+dependencies {
+    // Code mode's API is made of Koog types: tools, nodes and tool selection.
+    api(libs.koog.agents.core)
+    api(libs.kotlinx.coroutines.core)
+    // The FFI types stay off consumers' compile classpath.
+    implementation(project(":ffi"))
+
+    testImplementation(kotlin("test"))
+    testImplementation(libs.kotlinx.coroutines.test)
+    testImplementation(libs.koog.agents.test)
+    testImplementation(libs.koog.agents.features.event.handler)
+    testImplementation(libs.koog.agents.features.opentelemetry)
+}
+
+tasks.test {
+    useJUnitPlatform()
+    // The native library loads through JNI, a restricted method the JDK warns about unless allowed.
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
+}
+
+detekt {
+    buildUponDefaultConfig = true
+    config.setFrom(rootProject.file("config/detekt/detekt.yml"))
+    basePath = rootProject.layout.projectDirectory
+    parallel = true
+}
+
+tasks.withType<Detekt>().configureEach {
+    reports {
+        checkstyle.required = false
+        html.required = false
+        markdown.required = false
+        sarif.required = true
+    }
+}
+
+// `check` runs the type-resolving detekt tasks; the plain `detekt` task lacks type info and would duplicate them.
+tasks.named("check") {
+    setDependsOn(dependsOn.filterNot { it is TaskProvider<*> && it.name == "detekt" })
+    dependsOn("detektMain", "detektTest")
+}

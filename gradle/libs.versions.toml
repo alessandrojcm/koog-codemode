@@ -1,0 +1,18 @@
+[versions]
+kotlin = "2.5.0"
+koog = "1.4.0"
+coroutines = "1.11.0"
+detekt = "2.0.0-alpha.8"
+
+[libraries]
+koog-agents-core = { module = "ai.koog:agents-core", version.ref = "koog" }
+koog-agents-test = { module = "ai.koog:agents-test", version.ref = "koog" }
+koog-agents-features-event-handler = { module = "ai.koog:agents-features-event-handler", version.ref = "koog" }
+koog-agents-features-opentelemetry = { module = "ai.koog:agents-features-opentelemetry", version.ref = "koog" }
+kotlinx-coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "coroutines" }
+kotlinx-coroutines-test = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-test", version.ref = "coroutines" }
+
+[plugins]
+kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }
+kotlin-serialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref = "kotlin" }
+detekt = { id = "dev.detekt", version.ref = "detekt" }

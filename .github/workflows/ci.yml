@@ -1,0 +1,31 @@
+# Builds from a fresh clone the two ways the README describes: through mise, and with only a JDK and rustup. macOS is
+# left out: it costs ten times as many Actions minutes as Linux on a private repository, so build it locally.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  mise:
+    name: mise run check (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+      - run: mise run check
+
+  plain:
+    name: ./gradlew check, JDK and rustup only (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      # Any JDK 17+ runs Gradle; the build's JDK 27 toolchain is downloaded by Gradle, and Rust by rustup from
+      # ffi/rust/rust-toolchain.toml.
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 17
+      - run: ./gradlew check
+        shell: bash

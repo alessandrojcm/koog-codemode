@@ -1,0 +1,31 @@
+# Agent Notes
+
+Code mode for Koog agents: a JavaScript program written by the LLM runs in psychoscript (Rust, behind UniFFI) and
+calls the agent's tools through Koog's environment.
+
+## Workflow
+
+- All tooling (JDK, Gradle, Rust, ktlint) comes from `mise.toml`. Run Gradle through `mise run <task>` or
+  `mise x -- gradle ...`. The Gradle wrapper and `ffi/rust/rust-toolchain.toml` are there for people without mise. When
+  you change a pinned version, update it in both places; CI checks the route without mise on Windows.
+- `mise run check` is the gate: ktlint, compilation with warnings as errors, detekt with type resolution, and the
+  tests. It must pass before work is reported done.
+- Fix lint findings in the code. Detekt bans `@Suppress`. If a rule is wrong for this project, change
+  `config/detekt/detekt.yml` and add a comment explaining why.
+- The root project uses `explicitApi()`; everything public is API for other builds.
+
+## Native library
+
+- `ffi/` generates its Kotlin bindings from `ffi/rust` at build time. They are generated code: don't edit them, and
+  keep detekt and warnings-as-errors off that module.
+- Use UniFFI's JNI backend, not JNA. Under JNA, concurrent async callbacks corrupt `RustBuffer`s
+  (mozilla/uniffi-rs#2624), and a program's `Promise.all` of tool calls triggers that.
+- The build replaces the bindings' `System.loadLibrary` call with `NativeLibrary.load()`, which loads the library
+  bundled in the JAR. After a UniFFI upgrade, `generateBindings` fails if that call has changed.
+
+## Koog
+
+- Koog's API changes between releases. Check signatures against the sources jar of the version in
+  `gradle/libs.versions.toml` rather than trusting examples.
+- A program's tool calls must go through `AIAgentEnvironment.executeTool`, so that Koog's features and OpenTelemetry
+  see them. Don't call tools directly.

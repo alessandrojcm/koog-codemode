@@ -1,0 +1,44 @@
+[package]
+name = "koog-codemode"
+version = "0.1.0"
+# 2021, the edition the JNI scaffolding build.rs generates (included in lib.rs) is written for: under 2024 every unsafe
+# call in it warns (`unsafe_op_in_unsafe_fn`).
+edition = "2021"
+rust-version = "1.99.1"
+publish = false
+description = "Runs model-written programs in psychoscript, calling back into Koog tools over UniFFI"
+
+[lib]
+name = "koog_codemode"
+# `cdylib` is what the JVM loads; `lib` lets the `uniffi-bindgen` binary below link it.
+crate-type = ["cdylib", "lib"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["cli"]
+
+[features]
+# The bindings generator, for the Gradle build only.
+cli = ["dep:uniffi-bindgen-kotlin-jni"]
+
+# The bindings use UniFFI's experimental JNI backend instead of its JNA one. Over JNA, concurrent async callbacks
+# intermittently hand Rust a corrupted RustBuffer (mozilla/uniffi-rs#2624), which a program's `Promise.all` of tool
+# calls triggers. The JNI backend generates its scaffolding in build.rs from this crate's sources, so UniFFI's own
+# macro scaffolding (a default feature) is off.
+[dependencies]
+async-trait = "0.1"
+# `compiler` parses source at run time; leaving out `locale` drops the ICU4X data, which a calculator does not need.
+psychoscript = { version = "0.10.2", default-features = false, features = ["compiler", "preserve-order"] }
+serde_json = "1"
+thiserror = "2"
+uniffi = { version = "0.33", default-features = false }
+uniffi-bindgen-kotlin-jni = { version = "0.33", optional = true }
+uniffi-bindgen-kotlin-jni-runtime = "0.33"
+
+[build-dependencies]
+uniffi-bindgen-kotlin-jni = "0.33"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

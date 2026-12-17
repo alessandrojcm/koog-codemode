@@ -1,0 +1,94 @@
+# Overrides on top of detekt's default config (`buildUponDefaultConfig = true`).
+# Regenerate the full reference with `gradle detektGenerateConfig` into a scratch location, not over this file.
+#
+# Principles:
+# - Any finding fails the build; there is no baseline.
+# - Silencing a finding in code is forbidden. Fix the code, or change a rule here with a comment explaining why.
+# - Rules target mistakes agents commonly make: leftover TODOs and stubs, swallowed errors, stray printing,
+#   stale KDoc, unchecked nullability and needless indirection.
+
+config:
+  validation: true
+  warningsAsErrors: true
+
+comments:
+  OutdatedDocumentation:
+    active: true
+
+coroutines:
+  CoroutineLaunchedInTestWithoutRunTest:
+    active: true
+  GlobalCoroutineUsage:
+    active: true
+  SuspendFunInFinallySection:
+    active: true
+  SuspendFunSwallowedCancellation:
+    active: true
+
+exceptions:
+  NotImplementedDeclaration:
+    active: true
+
+potential-bugs:
+  CastNullableToNonNullableType:
+    active: true
+  ElseCaseInsteadOfExhaustiveWhen:
+    active: true
+  LateinitUsage:
+    active: true
+  NullableToStringCall:
+    active: true
+  UnnecessaryNotNullCheck:
+    active: true
+
+style:
+  BracesOnIfStatements:
+    active: true
+  CanBeNonNullable:
+    active: true
+  CollapsibleIfStatements:
+    active: true
+  DoubleNegativeExpression:
+    active: true
+  ForbiddenAnnotation:
+    active: true
+    annotations:
+      - reason: 'Do not silence diagnostics. Fix the code, or change config/detekt/detekt.yml and explain why.'
+        value: 'kotlin.Suppress'
+      - reason: 'Do not silence diagnostics. Fix the code, or change config/detekt/detekt.yml and explain why.'
+        value: 'java.lang.SuppressWarnings'
+      - reason: 'Java annotation. Use `kotlin.Deprecated` instead.'
+        value: 'java.lang.Deprecated'
+  ForbiddenComment:
+    comments:
+      - reason: 'Unfinished work marker. Finish the change or drop the comment.'
+        value: 'TODO'
+      - reason: 'Unfinished work marker. Fix the problem or drop the comment.'
+        value: 'FIXME'
+      - reason: 'Unfinished work marker. Fix the problem or drop the comment.'
+        value: 'XXX'
+      - reason: 'Unfinished work marker. Address it before shipping.'
+        value: 'STOPSHIP'
+  ForbiddenMethodCall:
+    active: true
+    methods:
+      - reason: 'A library does not own stdout. Return a value or use a logger.'
+        value: 'kotlin.io.print'
+      - reason: 'A library does not own stdout. Return a value or use a logger.'
+        value: 'kotlin.io.println'
+      - reason: 'Blocks a thread. Use structured concurrency (suspend functions) instead.'
+        value: 'kotlinx.coroutines.runBlocking'
+      - reason: 'Use `BigDecimal.valueOf(Double)` or `String.toBigDecimalOrNull()`.'
+        value: 'java.math.BigDecimal.<init>(kotlin.Double)'
+      - reason: 'Use `kotlin.time.measureTime` instead.'
+        value: 'kotlin.system.measureTimeMillis'
+  MandatoryBracesLoops:
+    active: true
+  OptionalUnit:
+    active: true
+  UnnecessaryFullyQualifiedName:
+    active: true
+  UnnecessaryParentheses:
+    active: true
+  WildcardImport:
+    excludeImports: []
