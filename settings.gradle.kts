@@ -39,6 +39,8 @@ include(":examples:journal-memory")
 include(":examples:journal-postgres")
 // What the examples share: OpenCode Go for live runs.
 include(":examples:support")
+// Extending the library with your own storage: a journal and snapshot store on Redis, tested against Redis in Docker.
+include(":examples:journal-redis")
 
 // The adapter modules are named after their artifacts, so that a composite build (`includeBuild`), which substitutes
 // projects by `group:projectName`, resolves `dev.alessandrojcm:koog-codemode-<adapter>` with no substitution rules.

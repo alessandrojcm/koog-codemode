@@ -12,8 +12,10 @@ postgresql = "42.7.15"
 hikaricp = "7.1.0"
 embedded-postgres = "2.2.3"
 embedded-postgres-binaries = "17.12.0"
-# The journal-postgres example's test: PostgreSQL in Docker, as the example runs it.
+# Testcontainers, for the example tests that run PostgreSQL, Redis and Toxiproxy in Docker.
 testcontainers = "2.0.5"
+# The Redis example adapter's client (examples/journal-redis).
+lettuce = "7.9.0.RELEASE"
 
 [libraries]
 koog-agents = { module = "ai.koog:koog-agents", version.ref = "koog" }
@@ -36,6 +38,10 @@ embedded-postgres = { module = "io.zonky.test:embedded-postgres", version.ref = 
 embedded-postgres-binaries-bom = { module = "io.zonky.test.postgres:embedded-postgres-binaries-bom", version.ref = "embedded-postgres-binaries" }
 embedded-postgres-binaries-darwin-arm64v8 = { module = "io.zonky.test.postgres:embedded-postgres-binaries-darwin-arm64v8", version.ref = "embedded-postgres-binaries" }
 testcontainers-postgresql = { module = "org.testcontainers:testcontainers-postgresql", version.ref = "testcontainers" }
+lettuce-core = { module = "io.lettuce:lettuce-core", version.ref = "lettuce" }
+testcontainers = { module = "org.testcontainers:testcontainers", version.ref = "testcontainers" }
+testcontainers-junit-jupiter = { module = "org.testcontainers:testcontainers-junit-jupiter", version.ref = "testcontainers" }
+testcontainers-toxiproxy = { module = "org.testcontainers:testcontainers-toxiproxy", version.ref = "testcontainers" }
 
 [plugins]
 kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }

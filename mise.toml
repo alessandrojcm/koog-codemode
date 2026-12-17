@@ -157,3 +157,10 @@ args="$usage_node"
 if [ -n "${usage_session:-}" ]; then args="$args --session=$usage_session"; fi
 gradle --quiet :examples:journal-postgres:run --args="$args"
 '''
+
+[tasks."redis:demo"]
+description = "Run the Redis journal demo: an agent crashes mid-program and recovers, journal and snapshots in Redis (Docker)"
+run = '''
+docker compose -f examples/journal-redis/docker-compose.yml up -d --wait
+REDIS_URL=redis://localhost:16379 gradle --quiet :examples:journal-redis:demo
+'''
