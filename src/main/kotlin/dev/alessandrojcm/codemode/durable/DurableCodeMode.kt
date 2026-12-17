@@ -29,7 +29,10 @@ import kotlin.coroutines.EmptyCoroutineContext
  *
  * ```kotlin
  * install(Persistence) { storage = … }
- * install(DurableCodeMode) { journal = JdbcJournalStore(dataSource) } // default: InMemoryJournalStore()
+ * install(DurableCodeMode) {
+ *     journal = JdbcJournalStore(dataSource) // default: InMemoryJournalStore()
+ *     snapshots = JdbcSnapshotStore(dataSource) // optional: recover from a snapshot instead of replaying everything
+ * }
  * ```
  *
  * With it installed, [nodeExecuteToolsInCodeMode][dev.alessandrojcm.codemode.nodeExecuteToolsInCodeMode] runs every
@@ -39,9 +42,11 @@ import kotlin.coroutines.EmptyCoroutineContext
  *   agent run of the same session finds the same run id and replays the program's journal. Each `run_code` call in
  *   one LLM response gets a run id, and a journal, of its own. A `run_code` call without a tool-call id fails the agent
  *   run with [IllegalStateException], since its run id would not be stable.
- * - Its **epoch** is the [Attempt] number in the agent run's coroutine context, which a
- *   [Supervisor][dev.alessandrojcm.codemode.supervision.Supervisor] puts there; without one, each execution takes the
- *   run's next epoch.
+ * - Its **epoch** is the [Attempt.epoch] in the agent run's coroutine context, which a
+ *   [Supervisor][dev.alessandrojcm.codemode.supervision.Supervisor] puts there; without one, or when it is `null`, each
+ *   execution takes the run's next epoch.
+ * - With [snapshots], it saves a snapshot every [snapshotEvery] delivered results and a recovery resumes from the
+ *   latest one, replaying only the journal records after it (see [DurableProgramRun]).
  * - Other tool calls in the same node run as before, in parallel with the program runs.
  *
  * Failures that make a durable program run unsafe to continue ([FencedOutException], [ProgramMismatchException],
@@ -52,17 +57,30 @@ import kotlin.coroutines.EmptyCoroutineContext
  * Without this feature the node behaves exactly as before, and programs are not durable.
  *
  * The default [InMemoryJournalStore] lives as long as the agent it was installed in. To recover a run in a new agent
- * instance, as a supervisor's next attempt usually is, give every instance the same store.
+ * instance, as a supervisor's next attempt usually is, give every instance the same stores.
  */
 public class DurableCodeMode private constructor(
     /** Where this agent's program runs keep their journals. */
     public val journal: JournalStore,
+    /** Where this agent's program runs keep their snapshots; `null` if they take none. */
+    public val snapshots: SnapshotStore?,
+    /** How many results a program run delivers between two snapshots. */
+    public val snapshotEvery: Int,
     private val listeners: List<ProgramRunListener>,
 ) {
     /** [DurableCodeMode]'s configuration. */
     public class Config : FeatureConfig() {
         /** Where program runs keep their journals; shared by every agent that may recover the same sessions. */
         public var journal: JournalStore = InMemoryJournalStore()
+
+        /**
+         * Where program runs keep their snapshots (ADR 0003), shared like [journal]; `null`, the default, takes none,
+         * and a recovery replays the whole journal. Snapshots only save time: the journal stays the source of truth.
+         */
+        public var snapshots: SnapshotStore? = null
+
+        /** How many results a program run delivers between two snapshots; must be positive. */
+        public var snapshotEvery: Int = DurableProgramRun.DEFAULT_SNAPSHOT_EVERY
 
         internal val listeners = mutableListOf<ProgramRunListener>()
 
@@ -87,7 +105,7 @@ public class DurableCodeMode private constructor(
         agentRunId: String,
         calls: List<MessagePart.Tool.Call>,
     ): List<ReceivedToolResult> {
-        val epoch = currentCoroutineContext()[Attempt]?.number
+        val epoch = currentCoroutineContext()[Attempt]?.epoch
         val runIds =
             calls.map { call ->
                 if (call.tool != CodeModeTool.NAME) {
@@ -110,7 +128,8 @@ public class DurableCodeMode private constructor(
                     supervisorScope {
                         calls
                             .zip(runIds) { call, runId ->
-                                val durable = runId?.let { DurableProgramRun(journal, it, epoch) }
+                                val durable =
+                                    runId?.let { DurableProgramRun(journal, it, epoch, snapshots, snapshotEvery) }
                                 async(durable ?: EmptyCoroutineContext) { environment.executeTool(call) }
                             }.awaitAll()
                     }
@@ -131,7 +150,10 @@ public class DurableCodeMode private constructor(
         override fun install(
             config: Config,
             pipeline: AIAgentGraphPipeline,
-        ): DurableCodeMode = DurableCodeMode(config.journal, config.listeners.toList())
+        ): DurableCodeMode {
+            require(config.snapshotEvery > 0) { "snapshotEvery must be positive, was ${config.snapshotEvery}" }
+            return DurableCodeMode(config.journal, config.snapshots, config.snapshotEvery, config.listeners.toList())
+        }
     }
 }
 
@@ -169,6 +191,7 @@ internal class ProgramRunTally(
         return ProgramRunReport(
             runId = runId,
             epoch = run?.epoch ?: finishedEpoch,
+            resumedFromSnapshot = run?.resumedFromSnapshot,
             replayedCalls = run?.replayedCount ?: 0,
             liveCalls = run?.liveCount ?: 0,
             returnedRecordedOutput = finishedEpoch != null,

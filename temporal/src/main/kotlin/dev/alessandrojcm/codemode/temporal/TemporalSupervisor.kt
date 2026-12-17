@@ -23,9 +23,10 @@ import kotlinx.coroutines.withContext
  *
  * Shape: a session is one workflow, with id [TemporalSupervisorOptions.workflowIdPrefix] followed by the session id.
  * The workflow schedules one activity and returns its output. Each attempt of the session is an attempt of that
- * activity: it runs the agent with `Attempt(sessionId, n)` in its coroutine context, where `n` is Temporal's activity
- * attempt number, and heartbeats while the agent runs. When the node dies its heartbeats stop, Temporal times the
- * attempt out after the heartbeat timeout and retries the activity, on any worker, with the next attempt number.
+ * activity: it runs the agent with `Attempt(sessionId, n, epoch = n)` in its coroutine context, where `n` is
+ * Temporal's activity attempt number, and heartbeats while the agent runs. When the node dies its heartbeats stop,
+ * Temporal times the attempt out after the heartbeat timeout and retries the activity, on any worker, with the next
+ * attempt number.
  *
  * Invariants:
  * - Attempt numbers only increase, so each attempt's **epoch** is greater than every earlier attempt's, and durable

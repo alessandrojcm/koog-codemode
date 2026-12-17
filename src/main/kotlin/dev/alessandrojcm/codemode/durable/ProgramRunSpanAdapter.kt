@@ -21,6 +21,7 @@ import java.util.concurrent.ConcurrentHashMap
  * The span gets these attributes:
  * - [RUN_ID]: the program run's run id;
  * - [EPOCH]: the epoch the execution acquired the run with, if it got that far;
+ * - [RESUMED_FROM_SNAPSHOT]: how many results the snapshot it resumed from had delivered, if it resumed from one;
  * - [REPLAYED_CALLS] and [LIVE_CALLS]: how many calls the journal answered, and how many ran live;
  * - [RECORDED_OUTPUT]: whether the run had already finished, so its recorded output was returned.
  *
@@ -60,6 +61,7 @@ public class ProgramRunSpanAdapter(
         listOfNotNull(
             CustomAttribute(RUN_ID, runId),
             epoch?.let { CustomAttribute(EPOCH, it) },
+            resumedFromSnapshot?.let { CustomAttribute(RESUMED_FROM_SNAPSHOT, it) },
             CustomAttribute(REPLAYED_CALLS, replayedCalls),
             CustomAttribute(LIVE_CALLS, liveCalls),
             CustomAttribute(RECORDED_OUTPUT, returnedRecordedOutput),
@@ -72,6 +74,9 @@ public class ProgramRunSpanAdapter(
 
         /** The epoch the execution acquired the run with; absent if it stopped before acquiring it. */
         public const val EPOCH: String = "koog.codemode.run.epoch"
+
+        /** How many results the snapshot the execution resumed from had delivered; absent if it resumed from none. */
+        public const val RESUMED_FROM_SNAPSHOT: String = "koog.codemode.run.resumed_from_snapshot"
 
         /** How many tool calls the journal answered without running them. */
         public const val REPLAYED_CALLS: String = "koog.codemode.run.replayed_calls"

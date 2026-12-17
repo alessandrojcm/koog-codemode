@@ -29,16 +29,20 @@ import dev.alessandrojcm.codemode.durable.CallResult
 import dev.alessandrojcm.codemode.durable.DurableCodeMode
 import dev.alessandrojcm.codemode.durable.FencedOutException
 import dev.alessandrojcm.codemode.durable.InMemoryJournalStore
+import dev.alessandrojcm.codemode.durable.InMemorySnapshotStore
 import dev.alessandrojcm.codemode.durable.JournalHeader
 import dev.alessandrojcm.codemode.durable.JournalRecord
 import dev.alessandrojcm.codemode.durable.JournalStore
 import dev.alessandrojcm.codemode.durable.ProgramRunListener
 import dev.alessandrojcm.codemode.durable.ProgramRunReport
 import dev.alessandrojcm.codemode.durable.ProgramRunSpanAdapter
+import dev.alessandrojcm.codemode.durable.SNAPSHOT_BUILD
+import dev.alessandrojcm.codemode.durable.SnapshotStore
 import dev.alessandrojcm.codemode.durable.programHash
 import dev.alessandrojcm.codemode.supervision.Attempt
 import dev.alessandrojcm.codemode.supervision.LocalSupervisor
 import dev.alessandrojcm.codemode.supervision.SupervisedAgent
+import dev.alessandrojcm.codemode.supervision.SupervisedSessionFailedException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -121,6 +125,7 @@ private class Letters(
 private class Session(
     val letters: Letters = Letters(),
     val journal: JournalStore = InMemoryJournalStore(),
+    private val snapshots: SnapshotStore? = null,
     private val idCalls: Boolean = false,
     toolCalls: MockExecutorDSLBuilder.(CodeModeTool) -> Unit = {
         mockLLMToolCall(it, CodeModeTool.Args(PROGRAM), CALL_ID) onRequestEquals QUESTION
@@ -154,6 +159,8 @@ private class Session(
                 install(Persistence) { storage = checkpoints }
                 install(DurableCodeMode) {
                     journal = this@Session.journal
+                    snapshots = this@Session.snapshots
+                    snapshotEvery = 1
                     onProgramRun { reports += it }
                     listener?.let(::onProgramRun)
                 }
@@ -224,8 +231,53 @@ class DurableCodeModeAgentTest {
             assertEquals(listOf("a", "b", "c", "d").map { """{"name":"$it"}""" }, journal.records.map { it.argsJson })
             val (crashed, resumed) = session.reports.toList()
             assertIs<NodeCrash>(crashed.failure)
-            assertEquals(ProgramRunReport(RUN_ID, 1, 0, 2, false, crashed.failure), crashed)
-            assertEquals(ProgramRunReport(RUN_ID, 2, 2, 2, false, null), resumed)
+            assertEquals(ProgramRunReport(RUN_ID, 1, null, 0, 2, false, crashed.failure), crashed)
+            assertEquals(ProgramRunReport(RUN_ID, 2, null, 2, 2, false, null), resumed)
+        }
+
+    @Test
+    fun `a LocalSupervisor in a new process resumes a session an earlier process left half-done`() =
+        runTest(timeout = 30.seconds) {
+            val session = Session(Letters(crashOnce = setOf("c")))
+            val speller =
+                SupervisedAgent("speller", String.serializer(), String.serializer()) { input, sessionId ->
+                    session.agent().use { it.run(input, sessionId) }
+                }
+            // The first process's only attempt dies in c, after journaling a and b.
+            val firstProcess = LocalSupervisor(maxAttempts = 1, scope = backgroundScope)
+            val _ = assertFailsWith<SupervisedSessionFailedException> { firstProcess.run(speller, SESSION, QUESTION) }
+
+            // A new process: a fresh supervisor, numbering its attempts from 1 again, and fresh agents. Only the
+            // journal store and Persistence's storage are shared with the first.
+            val answer = LocalSupervisor(scope = backgroundScope).run(speller, SESSION, QUESTION)
+
+            assertEquals(ANSWER, answer)
+            assertEquals(2, session.llmCalls.get(), "the new process took the program from its checkpoint, not the LLM")
+            assertEquals(listOf("a", "b", "c", "c", "d"), session.letters.calls)
+            val journal = checkNotNull(session.journal.read(RUN_ID))
+            assertEquals(2, journal.epoch, "attempt 1 of the new process took the journal's next epoch")
+            assertEquals("\"abcd\"", journal.output)
+            assertEquals(ProgramRunReport(RUN_ID, 2, null, 2, 2, false, null), session.reports.last())
+        }
+
+    @Test
+    fun `with a snapshot store, a crashed session resumes its program from the latest snapshot`() =
+        runTest(timeout = 30.seconds) {
+            val snapshots = InMemorySnapshotStore()
+            val session = Session(Letters(crashOnce = setOf("c")), snapshots = snapshots)
+            val speller =
+                SupervisedAgent("speller", String.serializer(), String.serializer()) { input, sessionId ->
+                    session.agent().use { it.run(input, sessionId) }
+                }
+
+            val answer = LocalSupervisor(scope = backgroundScope).run(speller, SESSION, QUESTION)
+
+            assertEquals(ANSWER, answer)
+            // Attempt 1 snapshotted after a and after b, then crashed in c. Attempt 2 resumed after b, so it made no
+            // call for a or b: c, in flight at the snapshot, ran again live, then d.
+            assertEquals(listOf("a", "b", "c", "c", "d"), session.letters.calls)
+            assertEquals(ProgramRunReport(RUN_ID, 2, 2, 0, 2, false, null), session.reports.last())
+            assertNull(snapshots.latest(RUN_ID, SNAPSHOT_BUILD), "a finished run's snapshots are deleted")
         }
 
     @Test
@@ -233,7 +285,7 @@ class DurableCodeModeAgentTest {
         runTest(timeout = 30.seconds) {
             val session = Session()
 
-            val answer = withContext(Attempt(SESSION, 7)) { session.run() }
+            val answer = withContext(Attempt(SESSION, 7, epoch = 7)) { session.run() }
 
             assertEquals(ANSWER, answer)
             assertEquals(7, session.journal.read(RUN_ID)?.epoch)
@@ -324,7 +376,7 @@ class DurableCodeModeAgentTest {
             val programRuns = ProgramRunSpanAdapter()
 
             val answer =
-                withContext(Attempt(SESSION, 2)) {
+                withContext(Attempt(SESSION, 2, epoch = 2)) {
                     session.run(programRuns) {
                         install(OpenTelemetry) {
                             addSpanExporter(exporter)

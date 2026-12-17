@@ -29,7 +29,7 @@ internal interface SupervisedAgentActivity {
 
 /**
  * Runs the agent named in a [SessionRequest] in a coroutine on [dispatcher], with the attempt's [Attempt] in its
- * context, while the activity thread heartbeats.
+ * context, while the activity thread heartbeats. The attempt's number is also its epoch.
  *
  * The attempt number is Temporal's activity attempt number. The activity thread waits for the agent in slices of the
  * heartbeat interval and heartbeats between them, with the attempt number as the heartbeat's details. When a heartbeat
@@ -47,7 +47,9 @@ internal class SupervisedAgentActivityImpl(
     override fun run(request: String): String {
         val context = Activity.getExecutionContext()
         val session = wireJson.decodeFromString<SessionRequest>(request)
-        val attempt = Attempt(session.sessionId, context.info.attempt.toLong())
+        val number = context.info.attempt.toLong()
+        // Two attempts can run at once (a node Temporal believes dead may still run), so epochs must increase.
+        val attempt = Attempt(session.sessionId, number, epoch = number)
         val agent =
             agents[session.agent] ?: throw ApplicationFailure
                 .newBuilder()

@@ -7,7 +7,13 @@ package dev.alessandrojcm.codemode.durable
  * @property runId the program run's run id, `<agent run id>:<run_code tool-call id>`.
  * @property epoch the epoch this execution acquired the run with, or `null` if it stopped before acquiring it (for
  *   example with [ProgramMismatchException], or a store error in `acquire`).
- * @property replayedCalls how many tool calls the journal answered without running them.
+ * @property resumedFromSnapshot how many results the snapshot this execution resumed from had delivered, or `null` if
+ *   it did not resume from one: it started the program from the beginning (replaying the journal, if any), returned a
+ *   recorded output, or stopped before the program started. The native library reports where a run started when the
+ *   run stops, so it is also `null` if the execution was cancelled before then. The calls those results answered were
+ *   not made again, so [replayedCalls] does not count them.
+ * @property replayedCalls how many tool calls the journal answered without running them, after the snapshot if it
+ *   resumed from one.
  * @property liveCalls how many tool calls ran live and were appended to the journal.
  * @property returnedRecordedOutput `true` if the run had already finished, so its recorded output was returned and the
  *   program did not run at all.
@@ -17,13 +23,17 @@ package dev.alessandrojcm.codemode.durable
 public data class ProgramRunReport(
     val runId: String,
     val epoch: Long?,
+    val resumedFromSnapshot: Long?,
     val replayedCalls: Int,
     val liveCalls: Int,
     val returnedRecordedOutput: Boolean,
     val failure: Throwable?,
 ) {
-    /** `true` if this execution resumed a run an earlier one had started: it replayed calls or a recorded output. */
-    val recovered: Boolean get() = replayedCalls > 0 || returnedRecordedOutput
+    /**
+     * `true` if this execution resumed a run an earlier one had started: it resumed from a snapshot, replayed calls or
+     * returned a recorded output.
+     */
+    val recovered: Boolean get() = resumedFromSnapshot != null || replayedCalls > 0 || returnedRecordedOutput
 }
 
 /**

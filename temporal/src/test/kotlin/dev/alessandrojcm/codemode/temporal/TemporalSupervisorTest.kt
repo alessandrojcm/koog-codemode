@@ -76,7 +76,7 @@ class TemporalSupervisorTest {
                 supervisor.run(agent { _, _ -> error("not called on the caller's side") }, "s1", Request("ada"))
 
             assertEquals(Greeting("hello ada"), output)
-            assertEquals(listOf(Attempt("s1", 1)), attempts)
+            assertEquals(listOf(Attempt("s1", 1, 1)), attempts)
         }
 
     @Test
@@ -117,7 +117,7 @@ class TemporalSupervisorTest {
 
             assertEquals(Greeting("hello ada"), attached.await())
             assertEquals(1, runs.get())
-            assertEquals(listOf(Attempt("s1", 1)), attempts)
+            assertEquals(listOf(Attempt("s1", 1, 1)), attempts)
         }
 
     @Test
@@ -139,7 +139,7 @@ class TemporalSupervisorTest {
             startWorker(agent { request, _ -> Greeting("hello ${request.name} from attempt ${currentAttempt()}") })
 
             assertEquals(Greeting("hello ada from attempt 2"), session.await())
-            assertEquals(listOf(Attempt("s1", 1), Attempt("s1", 2)), attempts)
+            assertEquals(listOf(Attempt("s1", 1, 1), Attempt("s1", 2, 2)), attempts)
         }
 
     @Test
@@ -156,7 +156,7 @@ class TemporalSupervisorTest {
                 Greeting("hello ada"),
                 supervisor.run(agent { _, _ -> error("not called") }, "s1", Request("ada")),
             )
-            assertEquals((1L..3L).map { Attempt("s1", it) }, attempts)
+            assertEquals((1L..3L).map { Attempt("s1", it, it) }, attempts)
         }
 
     @Test
@@ -174,7 +174,7 @@ class TemporalSupervisorTest {
             assertEquals(options.retry.maxAttempts.toLong(), failure.attempts)
             assertEquals(IllegalStateException::class.java.name, assertIs<ApplicationFailure>(failure.cause).type)
             assertEquals(failure.attempts, again.attempts)
-            assertEquals((1L..options.retry.maxAttempts).map { Attempt("s1", it) }, attempts)
+            assertEquals((1L..options.retry.maxAttempts).map { Attempt("s1", it, it) }, attempts)
         }
 
     @Test
@@ -189,7 +189,7 @@ class TemporalSupervisorTest {
 
             assertEquals(1, failure.attempts)
             assertEquals(FencedOutException::class.java.name, assertIs<ApplicationFailure>(failure.cause).type)
-            assertEquals(listOf(Attempt("s1", 1)), attempts)
+            assertEquals(listOf(Attempt("s1", 1, 1)), attempts)
         }
 
     @Test
@@ -203,7 +203,7 @@ class TemporalSupervisorTest {
                 }
 
             assertEquals(1, failure.attempts)
-            assertEquals(listOf(Attempt("s1", 1)), attempts)
+            assertEquals(listOf(Attempt("s1", 1, 1)), attempts)
         }
 
     @Test
@@ -228,7 +228,7 @@ class TemporalSupervisorTest {
 
             assertEquals(2, failure.attempts)
             assertIs<TimeoutFailure>(failure.cause)
-            assertEquals(listOf(Attempt("s1", 1), Attempt("s1", 2)), attempts)
+            assertEquals(listOf(Attempt("s1", 1, 1), Attempt("s1", 2, 2)), attempts)
         }
 
     /** An agent named [AGENT] that records the [Attempt] in its coroutine context before running [body]. */

@@ -9,6 +9,7 @@ import dev.alessandrojcm.codemode.ffi.Determinism
 import dev.alessandrojcm.codemode.ffi.Divergence
 import dev.alessandrojcm.codemode.ffi.DurableOptions
 import dev.alessandrojcm.codemode.ffi.ProgramOutcome
+import dev.alessandrojcm.codemode.ffi.RunStart
 import dev.alessandrojcm.codemode.ffi.SnapshotSink
 import dev.alessandrojcm.codemode.ffi.ToolOutcome
 import dev.alessandrojcm.codemode.ffi.ToolReply
@@ -127,6 +128,11 @@ internal class JournaledRun private constructor(
     /** How many calls have run live and been appended so far. */
     val liveCount: Int get() = liveCalls.get()
 
+    /** How many results the snapshot this run resumed from had delivered, once it has started from one. */
+    @Volatile
+    var resumedFromSnapshot: Long? = null
+        private set
+
     /**
      * Every call made so far, by call id. Taking a snapshot drops the calls in flight and the resumed run makes them
      * again with the same call key; they get the first call's reply, so a tool runs at most once per call key here.
@@ -234,6 +240,7 @@ internal class JournaledRun private constructor(
                         runtime.abortingOnCancel { executeDurable(code, runId, options, sink) }
                     }.also { snapshotting.started(it.start) }
             }
+        (durable.start as? RunStart.FromSnapshot)?.let { resumedFromSnapshot = it.delivered.toLong() }
         durable.divergence?.let { throw diverged(it) }
         return durable.outcome
     }

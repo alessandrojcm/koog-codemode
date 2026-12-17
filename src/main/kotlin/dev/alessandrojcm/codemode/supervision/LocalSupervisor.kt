@@ -18,10 +18,11 @@ import kotlin.coroutines.cancellation.CancellationException
  * process dying; for that, use a distributed supervisor such as `TemporalSupervisor`.
  *
  * Attempts of a session are numbered from 1, and each runs with its [Attempt] in its coroutine context. The numbers
- * keep increasing across [run] calls for the same session for the life of this supervisor, so a session run again
- * after the supervisor gave up still fences out its earlier attempts. They start again at 1 in a new supervisor, so a
- * session whose program runs were journaled in a shared store by an earlier process gets fenced out at the store's
- * higher epochs ([FencedOutException]) rather than resumed.
+ * keep increasing across [run] calls for the same session for the life of this supervisor, and start again at 1 in a
+ * new one. Their [Attempt.epoch] is `null`: since this supervisor runs a session's attempts one after another, each
+ * durable program run takes its journal's next epoch, which fences out every earlier attempt. So a new supervisor, in
+ * this process or another, resumes a session an earlier one left half-done, as long as both share the journal store
+ * and `Persistence`'s storage.
  *
  * After a failed attempt, the next starts at once if fewer than [maxAttempts] attempts have run and [retryOn] accepts
  * the failure; otherwise the supervisor gives up and [run] throws [SupervisedSessionFailedException] with that failure
@@ -115,7 +116,7 @@ public class LocalSupervisor(
             val number =
                 synchronized(lock) { (lastAttempts[sessionId] ?: 0L).inc().also { lastAttempts[sessionId] = it } }
             attempts++
-            val outcome = outcomeOf(Attempt(sessionId, number)) { agent.run(input, sessionId) }
+            val outcome = outcomeOf(Attempt(sessionId, number, epoch = null)) { agent.run(input, sessionId) }
             val failure = outcome.exceptionOrNull()
             if (failure == null) {
                 val _ = session.outputJson.complete(Json.encodeToString(agent.output, outcome.getOrThrow()))

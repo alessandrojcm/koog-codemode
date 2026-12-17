@@ -59,6 +59,11 @@ class LocalSupervisorTest {
 
             assertEquals("HELLO", output)
             assertEquals(listOf(1L, 2L, 3L), recorder.numbers)
+            assertEquals(
+                listOf(null, null, null),
+                recorder.attempts.value.map { it?.epoch },
+                "each takes the next epoch",
+            )
         }
 
     @Test

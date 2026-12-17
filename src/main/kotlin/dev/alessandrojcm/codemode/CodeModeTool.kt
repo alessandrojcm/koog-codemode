@@ -193,7 +193,9 @@ private fun ProgramRunReport.describe(): String {
     return if (returnedRecordedOutput) {
         "Program run $runId had finished; returned its recorded output $acquired"
     } else {
-        "Program run $runId resumed $acquired: replayed $replayedCalls calls from its journal, ran $liveCalls live$failed"
+        val snapshot = resumedFromSnapshot?.let { " from a snapshot after $it results," }.orEmpty()
+        "Program run $runId resumed $acquired:$snapshot replayed $replayedCalls calls from its journal, " +
+            "ran $liveCalls live$failed"
     }
 }
 

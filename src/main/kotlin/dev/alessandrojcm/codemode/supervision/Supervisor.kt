@@ -15,8 +15,9 @@ import kotlin.coroutines.CoroutineContext
  *
  * Invariants:
  * - At most one attempt of a session is current. Attempt numbers only increase, and each attempt runs with its
- *   [Attempt] in its coroutine context, so durable program runs acquire their journals with the attempt number as
- *   their epoch and fence out every earlier attempt.
+ *   [Attempt] in its coroutine context. Durable program runs acquire their journals with its [Attempt.epoch], so each
+ *   attempt fences out every earlier one: a distributed supervisor gives increasing epochs, and one that runs attempts
+ *   one after another in a single process gives `null`, each journal's next epoch.
  * - [run] for a session that is already running or has completed attaches to it: it returns the same output and never
  *   starts a second copy.
  *
@@ -50,12 +51,21 @@ public class SupervisedAgent<I, O>(
 )
 
 /**
- * The attempt of a supervised session running in this coroutine context. Its [number] is the epoch the session's
- * durable program runs acquire their journals with.
+ * The attempt of a supervised session running in this coroutine context.
+ *
+ * @property sessionId the session.
+ * @property number the attempt's number: 1 for the first, increasing with each attempt the supervisor runs.
+ * @property epoch the epoch the session's durable program runs acquire their journals with, or `null` for each
+ *   journal's next epoch. A supervisor that can run two attempts of one session at once, on different nodes (a node it
+ *   believes dead may still be running), must give increasing epochs, so the later attempt fences out the earlier one
+ *   whatever order they reach the journal in. A supervisor that runs a session's attempts strictly one after another
+ *   in one process passes `null`: each attempt then takes over from the last, including attempts of an earlier
+ *   process whose journals are in a shared store.
  */
 public data class Attempt(
     val sessionId: String,
     val number: Long,
+    val epoch: Long?,
 ) : AbstractCoroutineContextElement(Attempt) {
     /** The key of [Attempt] in a coroutine context. */
     public companion object Key : CoroutineContext.Key<Attempt>
