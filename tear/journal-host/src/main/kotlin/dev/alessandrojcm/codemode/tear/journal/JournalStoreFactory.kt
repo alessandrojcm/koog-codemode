@@ -20,8 +20,14 @@ interface JournalStoreFactory : AutoCloseable {
      * Stores for one trial, over journals no other trial sees, all empty: one per name in [nodes], as separate
      * processes on separate nodes would each have one (with its own connections, where the store has any), and one
      * more to observe the journals with.
+     *
+     * A store that can should report each step of a node's call to [interleaving] (see [Interleaving]); the observer's
+     * calls are never gated.
      */
-    fun open(nodes: List<String>): TrialStores
+    fun open(
+        nodes: List<String>,
+        interleaving: Interleaving = Interleaving.None,
+    ): TrialStores
 
     /** Stops what the factory started. Runs once, when the host exits. */
     override fun close() {}

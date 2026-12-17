@@ -16,6 +16,7 @@ import dev.tear.host.json.jsonArr
 import dev.tear.host.json.jsonLong
 import dev.tear.host.json.jsonObj
 import dev.tear.host.json.jsonStr
+import dev.tear.host.schedule.StepScheduler
 import kotlinx.coroutines.runBlocking
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -28,19 +29,40 @@ import java.util.concurrent.TimeUnit
  *
  * Actions are `{"op": "acquire" | "append" | "finish" | "read", "node": …, "run": …, "epoch"?: n}`; `epoch` is an
  * acquire's explicit epoch, absent for the next one. A reply is `{"ok": …}`, or `{"fenced" | "illegal" | "error" |
- * "skip": message}` for a [FencedOutException], an [IllegalStateException], any other exception, or an append or finish
- * by a node that never acquired the run.
+ * "skip": {"message", "epoch"}}` for a [FencedOutException], an [IllegalStateException], any other exception, or an
+ * append or finish by a node that never acquired the run; `epoch` is the one the call carried, `null` for none.
  *
- * With [parallel], a round's actions run on threads of their own, released together, so their calls overlap inside the
- * store (its transactions and locks); one node's actions on one run still take turns, as one owner's appends do. That
- * order is the JVM's, so a failure found this way may not replay. Otherwise a round's actions run one after another in
- * the order tear drew them, which replays exactly and is all a store whose calls are atomic (one lock) can show.
+ * How a round's actions run is the [mode]'s: see [Mode].
  */
 class JournalNodes(
-    private val stores: TrialStores,
+    factory: JournalStoreFactory,
+    nodes: List<String>,
     private val runs: List<String>,
-    private val parallel: Boolean,
+    private val mode: Mode,
 ) : TearHostApp {
+    enum class Mode {
+        /**
+         * One after another, in the order tear drew them: replays exactly, and is all a store whose calls are atomic
+         * (one lock) can show.
+         */
+        SERIAL,
+
+        /**
+         * On threads of their own, released together, so their calls overlap inside the store (its transactions and
+         * locks). The order is the JVM's, so a failure found this way may not replay.
+         */
+        PARALLEL,
+
+        /**
+         * On threads of their own, stepping through the store's choice points (see [Interleaving]) in the order tear's
+         * scheduler picks: `--schedule random|pct` explores interleavings, and a failure replays from its token.
+         */
+        GATED,
+    }
+
+    private val gate = if (mode == Mode.GATED) StatementGate(StepScheduler()) else null
+    private val stores = factory.open(nodes, gate ?: Interleaving.None)
+
     private class Owner {
         var epoch: Long? = null
         var nextSeq: Long = 0
@@ -52,10 +74,32 @@ class JournalNodes(
 
     override fun act(action: JsonValue): JsonValue = round(listOf(action)).single()
 
-    override fun round(actions: List<JsonValue>): List<JsonValue> {
-        if (!parallel) {
-            return actions.map(::perform)
+    override fun scheduler(): StepScheduler? = gate?.scheduler
+
+    override fun round(actions: List<JsonValue>): List<JsonValue> =
+        when (mode) {
+            Mode.SERIAL -> actions.map(::perform)
+            Mode.PARALLEL -> parallel(actions)
+            Mode.GATED -> gated(actions)
         }
+
+    /**
+     * One task per node and run, which performs that owner's actions in turn: an owner takes turns with itself, and a
+     * task that waited on another's lock in the JVM would look busy to the gate forever.
+     */
+    private fun gated(actions: List<JsonValue>): List<JsonValue> {
+        val owners =
+            actions.indices.groupBy { i -> actions[i].asObject?.let { it["node"]?.asString to it["run"]?.asString } }
+        val tasks =
+            owners.values.map { indices ->
+                val first = checkNotNull(actions[indices.first()].asObject)
+                "${first["node"]?.asString}/${first["run"]?.asString}" to { indices.map { it to perform(actions[it]) } }
+            }
+        val replies = checkNotNull(gate).run(tasks, threads).flatten().toMap()
+        return actions.indices.map(replies::getValue)
+    }
+
+    private fun parallel(actions: List<JsonValue>): List<JsonValue> {
         val start = CountDownLatch(1)
         val replies =
             actions.map { action ->
@@ -85,7 +129,7 @@ class JournalNodes(
         val store = stores.nodes.getValue(node)
         val owner = owners.getValue(node).getValue(run)
         return synchronized(owner) {
-            reply {
+            reply(if (op == "acquire") fields["epoch"]?.asLong else owner.epoch) {
                 runBlocking {
                     when (op) {
                         "acquire" -> acquire(store, owner, node, run, fields["epoch"]?.asLong)
@@ -151,20 +195,29 @@ class JournalNodes(
         const val ROUND_TIMEOUT_S = 30L
 
         /** Not an outcome of the store: marks an append or finish by a node that never acquired the run. */
-        val skip: JsonValue = jsonObj("skip" to jsonStr("never acquired"))
+        val skip: JsonValue = jsonObj()
 
-        fun reply(block: () -> JsonValue): JsonValue =
-            try {
+        /** [block]'s result as `{"ok": result}`, or what went wrong, with the [epoch] the call carried. */
+        fun reply(
+            epoch: Long?,
+            block: () -> JsonValue,
+        ): JsonValue {
+            fun failed(
+                kind: String,
+                message: String,
+            ) = jsonObj(kind to jsonObj("message" to jsonStr(message), "epoch" to (epoch?.let(::jsonLong) ?: JsonNull)))
+            return try {
                 val result = block()
-                if (result === skip) result else jsonObj("ok" to result)
+                if (result === skip) failed("skip", "never acquired") else jsonObj("ok" to result)
             } catch (e: FencedOutException) {
-                jsonObj("fenced" to jsonStr(e.message.orEmpty()))
+                failed("fenced", e.message.orEmpty())
             } catch (e: IllegalStateException) {
-                jsonObj("illegal" to jsonStr(e.message.orEmpty()))
+                failed("illegal", e.message.orEmpty())
             } catch (e: Exception) {
                 // Anything else a store throws is reported, not raised: the test fails it by name.
-                jsonObj("error" to jsonStr("${e.javaClass.name}: ${e.message}"))
+                failed("error", "${e.javaClass.name}: ${e.message}")
             }
+        }
 
         /** `{epoch, header, records: [{seq, node, epoch}], output}`: who wrote each record, at which epoch. */
         fun Journal.toJson(): JsonValue =

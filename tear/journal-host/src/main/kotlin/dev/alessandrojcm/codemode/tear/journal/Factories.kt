@@ -6,6 +6,7 @@ import dev.alessandrojcm.codemode.durable.InMemoryJournalStore
 import dev.alessandrojcm.codemode.jdbc.JdbcJournalStore
 import dev.alessandrojcm.codemode.jdbc.JdbcSchema
 import io.zonky.test.db.postgres.embedded.EmbeddedPostgres
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import java.time.Duration
 import java.util.concurrent.ConcurrentHashMap
@@ -15,7 +16,11 @@ import java.util.concurrent.atomic.AtomicInteger
 class InMemoryFactory : JournalStoreFactory {
     override val name: String = "in-memory"
 
-    override fun open(nodes: List<String>): TrialStores {
+    // Its calls take one lock each: one step, with nothing to interleave.
+    override fun open(
+        nodes: List<String>,
+        interleaving: Interleaving,
+    ): TrialStores {
         val store = InMemoryJournalStore()
         return TrialStores(nodes.associateWith { store }, store)
     }
@@ -46,12 +51,23 @@ class JdbcFactory : JournalStoreFactory {
             HikariDataSource(config)
         }
 
-    override fun open(nodes: List<String>): TrialStores {
+    override fun open(
+        nodes: List<String>,
+        interleaving: Interleaving,
+    ): TrialStores {
         val prefix = "t${trials.incrementAndGet()}_"
         val admin = pool(OBSERVER)
         runBlocking { JdbcSchema.create(admin, prefix) }
+        val store = { node: String ->
+            if (interleaving === Interleaving.None) {
+                JdbcJournalStore(pool(node), prefix)
+            } else {
+                // On the calling thread, which the gate knows, instead of an IO thread it doesn't.
+                JdbcJournalStore(gated(pool(node), interleaving, ::waitsForLock), prefix, Dispatchers.Unconfined)
+            }
+        }
         return TrialStores(
-            nodes = nodes.associateWith { JdbcJournalStore(pool(it), prefix) },
+            nodes = nodes.associateWith(store),
             observer = JdbcJournalStore(admin, prefix),
             onClose = {
                 admin.connection.use { connection ->
@@ -65,6 +81,15 @@ class JdbcFactory : JournalStoreFactory {
             },
         )
     }
+
+    /** Whether the backend [pid]'s statement waits for a lock (a row lock another transaction holds). */
+    private fun waitsForLock(pid: Int): Boolean =
+        pool(OBSERVER).connection.use { connection ->
+            connection.prepareStatement("SELECT wait_event_type FROM pg_stat_activity WHERE pid = ?").use { statement ->
+                statement.setInt(1, pid)
+                statement.executeQuery().use { rows -> rows.next() && rows.getString(1) == "Lock" }
+            }
+        }
 
     override fun close() {
         pools.values.forEach(HikariDataSource::close)

@@ -74,10 +74,43 @@ tools = { "github:anomalyco/tear" = "0.4.0" }
 usage = '''
 arg "[store]" default="in-memory" help="The store's JournalStoreFactory name: in-memory, jdbc, or one you add"
 arg "[runs]" default="200" help="Trials to run"
+flag "--mode <mode>" default="gated" help="How a round's calls run: one after another, on free threads (not replayable), or step by step in tear's order" {
+  choices "serial" "parallel" "gated"
+}
+flag "--schedule <schedule>" default="random" help="tear's scheduling strategy for gated rounds" {
+  choices "random" "pct"
+}
 '''
 run = '''
-gradle --quiet -p tear/journal-host installDist
-tear test --host "tear/journal-host/build/install/journal-host/bin/journal-host ${usage_store}" --runs "${usage_runs}"
+set -u
+gradle --quiet -p tear/journal-host installDist || exit $?
+schedule=""
+if [ "${usage_mode}" = gated ]; then schedule="--schedule ${usage_schedule}"; fi
+# On macOS, tear's sandbox stops PostgreSQL from deleting its System V shared memory segment when it shuts down, and
+# macOS allows only 32 segments (kern.sysv.shmmni), after which no embedded PostgreSQL starts. So segments this run
+# leaves behind unattached are removed once tear exits.
+darwin=false
+if [ "$(uname)" = Darwin ]; then darwin=true; fi
+if $darwin; then before=$(ipcs -m | awk '$1 == "m" {print $2}'); fi
+tear test --host "tear/journal-host/build/install/journal-host/bin/journal-host ${usage_store} ${usage_mode}" \
+  --runs "${usage_runs}" $schedule
+status=$?
+if $darwin; then
+  # "id attachments" of each segment that appeared during the run.
+  created() {
+    ipcs -mo | awk '$1 == "m" {print $2, $7}' | while read -r id attached; do
+      if ! printf '%s\n' "$before" | grep -qx "$id"; then echo "$id $attached"; fi
+    done
+  }
+  # tear may return before the host's PostgreSQL has shut down: give it up to 10 seconds to let go.
+  tries=0
+  while [ $tries -lt 20 ] && created | awk '$2 > 0 {busy = 1} END {exit !busy}'; do
+    sleep 0.5
+    tries=$((tries + 1))
+  done
+  for id in $(created | awk '$2 == 0 {print $1}'); do ipcrm -m "$id"; done
+fi
+exit $status
 '''
 
 [tasks.calculator]
