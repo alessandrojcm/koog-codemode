@@ -22,7 +22,7 @@ run = "ktlint --log-level=warn --relative '**/*.kt' '**/*.kts' '!**/build/**'"
 
 [tasks.lint]
 description = "Static analysis with type resolution (detekt)"
-run = "gradle --quiet detektMain detektTest"
+run = "gradle --quiet detektMain detektTest detektTestFixtures"
 
 [tasks.build]
 description = "Compile (warnings are errors), including the native library"

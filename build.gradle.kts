@@ -9,6 +9,8 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.detekt)
     `java-library`
+    // JournalStoreContract, the JournalStore contract as tests, for adapters in other builds to run.
+    `java-test-fixtures`
 }
 
 group = "dev.alessandrojcm"
@@ -34,6 +36,9 @@ dependencies {
     api(libs.kotlinx.coroutines.core)
     // The FFI types stay off consumers' compile classpath.
     implementation(project(":ffi"))
+
+    testFixturesApi(kotlin("test-junit5"))
+    testFixturesApi(libs.kotlinx.coroutines.test)
 
     testImplementation(kotlin("test"))
     testImplementation(libs.kotlinx.coroutines.test)
@@ -67,5 +72,5 @@ tasks.withType<Detekt>().configureEach {
 // `check` runs the type-resolving detekt tasks; the plain `detekt` task lacks type info and would duplicate them.
 tasks.named("check") {
     setDependsOn(dependsOn.filterNot { it is TaskProvider<*> && it.name == "detekt" })
-    dependsOn("detektMain", "detektTest")
+    dependsOn("detektMain", "detektTest", "detektTestFixtures")
 }
