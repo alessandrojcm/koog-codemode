@@ -39,6 +39,16 @@ class ToneToolsTest {
     }
 
     @Test
+    fun `exactly one tool matches a sentence, and a tie between positive and negative is neutral`() {
+        val mixed = "I love the screen but I hate the battery."
+        assertEquals(listOf(Tone.NEUTRAL), Tone.entries.filter { analyze(mixed, it).matched })
+        assertEquals(0.5, positive(mixed).score)
+        listOf("I love it.", "I hate it.", "It is blue.").forEach { sentence ->
+            assertEquals(1, Tone.entries.count { analyze(sentence, it).matched }, sentence)
+        }
+    }
+
+    @Test
     fun `empty text scores zero but is matched neutral`() {
         val result = neutral("")
         assertEquals(0.0, result.score)

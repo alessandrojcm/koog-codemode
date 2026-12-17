@@ -1,61 +1,56 @@
 package dev.alessandrojcm.tone.compare
 
-import ai.koog.agents.features.eventHandler.feature.handleEvents
-import ai.koog.utils.io.use
 import dev.alessandrojcm.examples.support.OpenCodeGo
 import dev.alessandrojcm.tone.DEMO_DOCUMENT
-import dev.alessandrojcm.tone.RunStats
+import dev.alessandrojcm.tone.MeasuredRun
 import dev.alessandrojcm.tone.ToneMode
-import dev.alessandrojcm.tone.toneAgent
+import dev.alessandrojcm.tone.measuredRun
+import dev.alessandrojcm.tone.reports
+import dev.alessandrojcm.tone.summarize
 import java.util.Locale
-import kotlin.time.Duration
 import kotlin.time.DurationUnit
-import kotlin.time.TimeSource
-
-/** The document both modes analyse: the demo review, kept small enough for a shared live-run budget. */
-internal val COMPARISON_DOCUMENT: String = DEMO_DOCUMENT
-
-/** A run is "correct" when the agent names one of the three tones; classification itself is fuzzy, see the report. */
-private const val TONE_MARKER = "positive|negative|neutral"
 
 private const val DEFAULT_RUNS = 1
 
-// OpenCode Go's list prices for deepseek-v4.1-flash in USD per million tokens (GET /inference/go/v1/models,
-// 2026-12-17), outside its peak-hour multiplier. Input is priced uncached: Koog's token counts don't say how much of
-// it the provider served from its cache, so costs are an upper bound.
-private const val INPUT_USD_PER_MILLION = 0.15
-private const val OUTPUT_USD_PER_MILLION = 0.60
+// OpenCode Go's list prices for hy4-flash in USD per million tokens (GET /inference/go/v1/models, 2026-12-17). Input is
+// priced uncached: Koog's token counts don't say how much of it the provider served from its cache, so costs are an
+// upper bound.
+private const val INPUT_USD_PER_MILLION = 0.07
+private const val OUTPUT_USD_PER_MILLION = 0.281
 private const val TOKENS_PER_MILLION = 1_000_000.0
 
-private class RunResult(
-    val stats: RunStats,
-    val wallTime: Duration,
-    val answer: String,
-) {
-    val correct: Boolean get() = Regex(TONE_MARKER, RegexOption.IGNORE_CASE).containsMatchIn(answer)
-    val costUsd: Double
-        get() =
-            (stats.inputTokenCount * INPUT_USD_PER_MILLION + stats.outputTokenCount * OUTPUT_USD_PER_MILLION) /
-                TOKENS_PER_MILLION
-}
+private val EXPECTED = summarize(DEMO_DOCUMENT)
+
+private val MeasuredRun.correct: Boolean get() = reports(answer, EXPECTED)
+
+private val MeasuredRun.costUsd: Double
+    get() =
+        (stats.inputTokenCount * INPUT_USD_PER_MILLION + stats.outputTokenCount * OUTPUT_USD_PER_MILLION) /
+            TOKENS_PER_MILLION
 
 /**
- * Analyses [COMPARISON_DOCUMENT] `args[0]` times (default [DEFAULT_RUNS]) in each [ToneMode], or only in the modes
- * named by the remaining arguments, one run at a time.
+ * Analyses [DEMO_DOCUMENT] `args[0]` times (default [DEFAULT_RUNS]) in each [ToneMode], or only in the modes named by
+ * the remaining arguments, one run at a time.
  */
 suspend fun main(args: Array<String>) {
-    val apiKey =
-        System.getenv(OpenCodeGo.API_KEY_ENV)
-            ?: error("Set ${OpenCodeGo.API_KEY_ENV} (run through `mise run tone:compare`, which loads it with fnox).")
+    val apiKey = OpenCodeGo.apiKey()
     val runs = args.firstOrNull()?.toInt() ?: DEFAULT_RUNS
     val modes = args.drop(1).map(ToneMode::valueOf).ifEmpty { ToneMode.entries }
 
-    println(COMPARISON_DOCUMENT)
+    println(DEMO_DOCUMENT)
+    println()
+    println("Expected: ${EXPECTED.counts}, overall ${EXPECTED.overall}")
     println()
     println(header())
     val results =
         modes.associateWith { mode ->
-            (1..runs).map { run -> solve(apiKey, mode).also { println(row(mode.name, "$run", it)) } }
+            (1..runs).map { run ->
+                // A fresh executor per run, so each run is a new Go session with nothing cached from the last.
+                OpenCodeGo
+                    .executor(apiKey)
+                    .use { executor -> measuredRun(executor, DEMO_DOCUMENT, mode) }
+                    .also { println(row(mode.name, "$run", it)) }
+            }
         }
     println()
     println("Averages")
@@ -66,32 +61,10 @@ suspend fun main(args: Array<String>) {
         println("${mode.name} answers:")
         modeResults.forEach { println("  - ${it.answer.lines().joinToString(" ").take(ANSWER_PREVIEW)}") }
         println("${mode.name} tool runs: ${modeResults.map { it.stats.toolRunsByName }}")
-        println(
-            "${mode.name} programs / leaf tool runs: ${modeResults.map {
-                "${it.stats.programCount}/${it.stats.leafToolRunCount}"
-            }}",
-        )
     }
 }
 
-private const val ANSWER_PREVIEW = 160
-
-/** A fresh executor per run, so each run is a new Go session with nothing cached from the last. */
-private suspend fun solve(
-    apiKey: String,
-    mode: ToneMode,
-): RunResult {
-    val stats = RunStats()
-    return OpenCodeGo.executor(apiKey).use { executor ->
-        toneAgent(executor, OpenCodeGo.deepSeekV41Flash, OpenCodeGo.params, mode) {
-            handleEvents { stats.record(this) }
-        }.use { agent ->
-            val start = TimeSource.Monotonic.markNow()
-            val answer = agent.run(COMPARISON_DOCUMENT)
-            RunResult(stats, start.elapsedNow(), answer)
-        }
-    }
-}
+private const val ANSWER_PREVIEW = 300
 
 private fun header(): String =
     columns("mode", "run", "correct", "wall s", "LLM calls", "LLM tool calls", "tool runs", "in tok", "out tok", "USD")
@@ -99,7 +72,7 @@ private fun header(): String =
 private fun row(
     mode: String,
     run: String,
-    result: RunResult,
+    result: MeasuredRun,
 ): String =
     columns(
         mode,
@@ -116,7 +89,7 @@ private fun row(
 
 private fun averageRow(
     mode: String,
-    results: List<RunResult>,
+    results: List<MeasuredRun>,
 ): String =
     columns(
         mode,

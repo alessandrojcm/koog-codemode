@@ -35,6 +35,8 @@ dependencies {
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.koog.agents.test)
     testImplementation(libs.koog.agents.features.event.handler)
+    // The spans of a fan-out's calls.
+    testImplementation(libs.koog.agents.features.opentelemetry)
 }
 
 // Code mode loads its native library through JNI, a restricted method the JDK warns about unless allowed.

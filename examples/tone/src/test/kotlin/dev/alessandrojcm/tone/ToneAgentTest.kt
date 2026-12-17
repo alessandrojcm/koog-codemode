@@ -4,25 +4,29 @@ import ai.koog.agents.core.tools.reflect.ToolFromCallable
 import ai.koog.agents.features.eventHandler.feature.handleEvents
 import ai.koog.agents.testing.tools.getMockExecutor
 import ai.koog.prompt.executor.model.PromptExecutor
+import ai.koog.prompt.message.MessagePart
 import ai.koog.serialization.JSONElement
 import ai.koog.serialization.JSONObject
 import ai.koog.serialization.JSONPrimitive
 import ai.koog.utils.io.use
 import dev.alessandrojcm.codemode.CodeModeTool
-import dev.alessandrojcm.examples.support.OpenCodeGo
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.reflect.KParameter
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.milliseconds
 
-/** Six sentences the fan-out analyses: three positive, two negative, one neutral. */
+/** Six sentences: three positive, two negative, one neutral. */
 private val DOCUMENT: String =
     listOf(
         "I absolutely love this product, it is fantastic.",
@@ -33,55 +37,19 @@ private val DOCUMENT: String =
         "The design is beautiful and I enjoy using it.",
     ).joinToString(" ")
 
-/**
- * The fan-out: for every sentence, all three tone tools in parallel, then aggregate counts, the worst two, and tone.
- */
-private val PROGRAM: String =
-    """
-    const sentences = [
-      "I absolutely love this product, it is fantastic.",
-      "The service was terrible and I am angry.",
-      "It works as expected, nothing special.",
-      "What a wonderful experience, I am delighted.",
-      "This is the worst purchase I have ever made.",
-      "The design is beautiful and I enjoy using it.",
-    ];
-    const analyses = await Promise.all(
-      sentences.map(async (sentence) => {
-        const [positive, negative, neutral] = await Promise.all([
-          tools.positive_tone_analyzer({ text: sentence }),
-          tools.negative_tone_analyzer({ text: sentence }),
-          tools.neutral_tone_analyzer({ text: sentence }),
-        ]);
-        return { sentence, positive, negative, neutral };
-      }),
-    );
-    const counts = { positive: 0, negative: 0, neutral: 0 };
-    for (const a of analyses) {
-      const scores = { positive: a.positive.score, negative: a.negative.score, neutral: a.neutral.score };
-      const dominant =
-        scores.positive >= scores.negative && scores.positive >= scores.neutral ? "positive"
-          : scores.negative >= scores.neutral ? "negative"
-          : "neutral";
-      counts[dominant] += 1;
-    }
-    const mostNegative = analyses
-      .map((a) => ({ sentence: a.sentence, score: a.negative.score }))
-      .sort((a, b) => b.score - a.score)
-      .slice(0, 2);
-    const overall = counts.positive >= counts.negative && counts.positive >= counts.neutral
-      ? "positive"
-      : counts.negative >= counts.neutral ? "negative" : "neutral";
-    return { counts, mostNegative, overall };
-    """.trimIndent()
+private const val ANSWER = "Positive overall: 3 positive, 2 negative and 1 neutral sentence."
 
-/** The expected tone-tool calls the program makes: each of the three tools, once per sentence, six times. */
-private val EXPECTED_TOOL_RUNS: Map<String, Int> =
-    mapOf(
-        "positive_tone_analyzer" to 6,
-        "negative_tone_analyzer" to 6,
-        "neutral_tone_analyzer" to 6,
-    )
+private val TONE_TOOLS = listOf("negative_tone_analyzer", "neutral_tone_analyzer", "positive_tone_analyzer")
+
+/** The program's completion value, which `run_code` returns to the LLM as JSON text: parsed back into an object. */
+private fun programValue(runCodeResult: JSONElement): JsonObject =
+    Json.parseToJsonElement((runCodeResult as JSONPrimitive).content).jsonObject
+
+private fun JsonObject.count(tone: Tone): Int =
+    getValue("counts")
+        .jsonObject
+        .getValue(tone.name.lowercase())
+        .jsonPrimitive.int
 
 class ToneAgentTest {
     private val toolsByName = ToneTools().asTools().associateBy { it.name }
@@ -96,61 +64,155 @@ class ToneAgentTest {
         return tool to ToolFromCallable.Args(mapOf(parameter to text))
     }
 
-    /** An LLM that answers [DOCUMENT] with [PROGRAM], then with text. */
-    private fun codeModeExecutor(): PromptExecutor =
-        getMockExecutor {
-            mockLLMToolCall(toneCodeModeTool(), CodeModeTool.Args(PROGRAM)) onRequestEquals DOCUMENT
-            mockLLMAnswer("Positive overall, three positive and two negative sentences.").asDefaultResponse
-        }
-
     @Test
-    fun `in code mode the LLM sees only run_code, and every fan-out call is a tool event with a call key`() =
+    fun `in code mode the LLM sees only run_code, and every fan-out call is a tool event`() =
         runTest {
             val toolsOffered = mutableListOf<List<String>>()
             val toolsStarted = ConcurrentLinkedQueue<String>()
-            val resultsByName = ConcurrentLinkedQueue<Pair<String, JSONElement>>()
+            val results = ConcurrentLinkedQueue<Pair<String, JSONElement>>()
             val innerCallIds = ConcurrentLinkedQueue<String>()
 
             val result =
-                toneAgent(codeModeExecutor(), OpenCodeGo.deepSeekV41Flash, mode = ToneMode.CODE_MODE) {
+                toneAgent(fanOutExecutor(DOCUMENT, ANSWER), mode = ToneMode.CODE_MODE) {
                     handleEvents {
                         onLLMCallStarting { event -> toolsOffered += event.tools.map { it.name } }
                         onToolCallStarting { event ->
                             toolsStarted += event.toolName
                             if (event.toolName != CodeModeTool.NAME) innerCallIds += checkNotNull(event.toolCallId)
                         }
-                        onToolCallCompleted { event ->
-                            resultsByName += event.toolName to checkNotNull(event.toolResult)
-                        }
+                        onToolCallCompleted { event -> results += event.toolName to checkNotNull(event.toolResult) }
                     }
                 }.use { it.run(DOCUMENT) }
 
-            assertEquals("Positive overall, three positive and two negative sentences.", result)
+            assertEquals(ANSWER, result)
             assertEquals(listOf(listOf(CodeModeTool.NAME), listOf(CodeModeTool.NAME)), toolsOffered)
-            // run_code starts first; its program's calls follow, the 18 inner calls in any order.
+            // run_code starts first; its program's 18 calls follow in any order.
             assertEquals(CodeModeTool.NAME, toolsStarted.first())
-            assertEquals(EXPECTED_TOOL_RUNS, toolsStarted.drop(1).groupingBy { it }.eachCount())
+            assertEquals(TONE_TOOLS.associateWith { 6 }, toolsStarted.drop(1).groupingBy { it }.eachCount())
 
-            // Each inner call carries a call key `<runId>:<callId>` as its id, distinct from run_code's own id.
-            assertEquals(18, innerCallIds.size)
-            val runId = innerCallIds.map { it.substringBeforeLast(':') }.toSet()
-            assertEquals(1, runId.size, "all inner calls share one program run id")
-            assertTrue(innerCallIds.all { it.substringAfterLast(':').toIntOrNull() != null })
+            // Each inner call's id is its call key, `<runId>:<callId>`: one program run, calls numbered from 0.
+            assertEquals(1, innerCallIds.map { it.substringBeforeLast(':') }.toSet().size)
+            assertEquals((0..17).toSet(), innerCallIds.map { it.substringAfterLast(':').toInt() }.toSet())
 
-            // Structured results reach the events as JSON objects.
-            val positive = resultsByName.first { it.first == "positive_tone_analyzer" }.second as JSONObject
+            // A tool's structured result reaches the events as a JSON object.
+            val positive = results.first { it.first == "positive_tone_analyzer" }.second as JSONObject
             assertEquals(setOf("tone", "score", "matched", "evidence"), positive.entries.keys)
 
-            // The program's completion value is the aggregation, as JSON, which run_code returns to the LLM.
-            val runCodeResult = resultsByName.single { it.first == CodeModeTool.NAME }.second
-            val programValue = (runCodeResult as JSONPrimitive).content
-            val aggregated = Json.parseToJsonElement(programValue).jsonObject
-            val counts = aggregated.getValue("counts").jsonObject
-            assertEquals(3, counts.getValue("positive").jsonPrimitive.int)
-            assertEquals(2, counts.getValue("negative").jsonPrimitive.int)
-            assertEquals(1, counts.getValue("neutral").jsonPrimitive.int)
+            // run_code's result is the program's completion value as JSON text, the same aggregation Kotlin computes.
+            val aggregated = programValue(results.single { it.first == CodeModeTool.NAME }.second)
+            val expected = summarize(DOCUMENT)
+            Tone.entries.forEach { tone -> assertEquals(expected.counts[tone] ?: 0, aggregated.count(tone), "$tone") }
+            assertEquals(mapOf(Tone.POSITIVE to 3, Tone.NEGATIVE to 2, Tone.NEUTRAL to 1), expected.counts)
             assertEquals("positive", aggregated.getValue("overall").jsonPrimitive.content)
             assertEquals(2, aggregated.getValue("mostNegative").jsonArray.size)
+        }
+
+    @Test
+    fun `a 50-sentence document fans out to 150 calls that overlap, each a tool event`() =
+        runTest {
+            val templates = sentencesOf(DEMO_DOCUMENT)
+            val document = List(50) { index -> templates[index % templates.size] }.joinToString(" ")
+            val leafStarts = AtomicInteger()
+            val inFlight = AtomicInteger()
+            val maxInFlight = AtomicInteger()
+            val runCodeResult = ConcurrentLinkedQueue<JSONElement>()
+
+            val _ =
+                toneAgent(
+                    fanOutExecutor(document, ANSWER),
+                    mode = ToneMode.CODE_MODE,
+                    // Each call waits, as the notebook's tools wait for their LLM, so overlapping calls show.
+                    toneTools = ToneTools(latency = 50.milliseconds),
+                ) {
+                    handleEvents {
+                        onToolCallStarting { event ->
+                            if (event.toolName != CodeModeTool.NAME) {
+                                leafStarts.incrementAndGet()
+                                maxInFlight.accumulateAndGet(inFlight.incrementAndGet(), ::maxOf)
+                            }
+                        }
+                        onToolCallCompleted { event ->
+                            if (event.toolName == CodeModeTool.NAME) {
+                                runCodeResult += checkNotNull(event.toolResult)
+                            } else {
+                                inFlight.decrementAndGet()
+                            }
+                        }
+                    }
+                }.use { it.run(document) }
+
+            assertEquals(150, leafStarts.get())
+            assertEquals(150, maxInFlight.get(), "Promise.all has every call in flight at once")
+            val aggregated = programValue(runCodeResult.single())
+            val expected = summarize(document)
+            Tone.entries.forEach { tone -> assertEquals(expected.counts[tone] ?: 0, aggregated.count(tone), "$tone") }
+        }
+
+    @Test
+    fun `run_code describes the tools' arguments as signatures, and their results only in prose`() {
+        val description = toneCodeModeTool().descriptor.description
+        // The argument object is typed; the result type is not: the signature has no return type, and the result's
+        // shape is there only because ToneTools' descriptions spell it out.
+        assertTrue("- tools.positive_tone_analyzer({ text: string }): Analyses whether" in description, description)
+        assertTrue("""Returns { tone: "POSITIVE" | "NEGATIVE" | "NEUTRAL", score: number""" in description)
+        assertFalse("Promise<" in description)
+    }
+
+    @Test
+    fun `what the LLM reads back from run_code`() =
+        runTest {
+            suspend fun readBack(program: String): MessagePart.Tool.Result {
+                val sent = ConcurrentLinkedQueue<MessagePart.Tool.Result>()
+                val executor: PromptExecutor =
+                    getMockExecutor {
+                        mockLLMToolCall(toneCodeModeTool(), CodeModeTool.Args(program)) onRequestEquals DOCUMENT
+                        mockLLMAnswer(ANSWER).asDefaultResponse
+                    }
+                val _ =
+                    toneAgent(executor, mode = ToneMode.CODE_MODE) {
+                        handleEvents {
+                            onLLMCallStarting { event ->
+                                sent +=
+                                    event.prompt.messages
+                                        .flatMap { it.parts }
+                                        .filterIsInstance<MessagePart.Tool.Result>()
+                            }
+                        }
+                    }.use { it.run(DOCUMENT) }
+                return sent.single()
+            }
+
+            fun MessagePart.Tool.Result.text(): String =
+                parts.filterIsInstance<MessagePart.Text>().joinToString("") { it.text }
+
+            // Logs follow the value, so the result as a whole is no longer JSON.
+            val logged = readBack("console.log('checked', 3); return { n: 3 }")
+            assertEquals(
+                """
+                {"n":3}
+
+                console output:
+                checked 3
+                """.trimIndent(),
+                logged.text(),
+            )
+
+            // A tool's failure is thrown in the program; uncaught, it ends the run with Koog's message, which names the
+            // Kotlin function, and a location in the program. The LLM gets it as a result that is not an error.
+            val failed = readBack("return Promise.all([tools.positive_tone_analyzer({ txt: 'I love it' })])")
+            assertTrue(
+                failed.text().startsWith(
+                    "ExecutionFailure: Error: Tool with name 'positive_tone_analyzer' failed to execute due to the " +
+                        "error: No argument provided for a required parameter: parameter #1 text of fun " +
+                        "dev.alessandrojcm.tone.ToneTools.positiveToneAnalyzer(kotlin.String)",
+                ),
+                failed.text(),
+            )
+            assertFalse(failed.isError)
+
+            val syntax = readBack("return [1, 2")
+            assertTrue(syntax.text().startsWith("ParseError: SyntaxError: Unexpected end of input."), syntax.text())
+            assertFalse(syntax.isError)
         }
 
     @Test
@@ -159,28 +221,24 @@ class ToneAgentTest {
             val executor =
                 getMockExecutor {
                     mockLLMToolCall(
-                        listOf(
-                            call("positive_tone_analyzer", "I love it."),
-                            call("negative_tone_analyzer", "I love it."),
-                            call("neutral_tone_analyzer", "I love it."),
-                            call("positive_tone_analyzer", "I hate it."),
-                            call("negative_tone_analyzer", "I hate it."),
-                            call("neutral_tone_analyzer", "I hate it."),
-                        ),
+                        listOf("I love it.", "I hate it.").flatMap { sentence ->
+                            TONE_TOOLS.map { tool -> call(tool, sentence) }
+                        },
                     ) onRequestEquals DOCUMENT
                     mockLLMAnswer("One positive sentence and one negative sentence.").asDefaultResponse
                 }
             val toolResults = ConcurrentLinkedQueue<String>()
 
             val result =
-                toneAgent(executor, OpenCodeGo.deepSeekV41Flash) {
+                toneAgent(executor) {
                     handleEvents {
                         onToolCallCompleted { event -> toolResults += checkNotNull(event.toolResult).toString() }
                     }
                 }.use { it.run(DOCUMENT) }
 
             assertEquals("One positive sentence and one negative sentence.", result)
+            assertEquals(6, toolResults.size)
             // The positive tool's result for "I love it." is structured JSON, not a sentence.
-            assertTrue(toolResults.any { it.contains("\"tone\"") && it.contains("\"POSITIVE\"") }, "$toolResults")
+            assertTrue(toolResults.any { """"tone":"POSITIVE"""" in it && """"matched":true""" in it }, "$toolResults")
         }
 }
