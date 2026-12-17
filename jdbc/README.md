@@ -35,7 +35,21 @@ The same statements for the default prefix are in the classpath resource
 - `TEXT` cannot hold the NUL character (U+0000). A tool failure message or a program output containing one fails the
   write with the driver's `SQLException`.
 
+## Depend on it
+
+Through a composite build, as for the library (see the main README). With `includeBuild("../koog-codemode")` in your
+settings, add:
+
+```kotlin
+dependencies {
+    implementation("dev.alessandrojcm:koog-codemode-jdbc:0.1.0")
+    runtimeOnly("org.postgresql:postgresql:42.7.15")
+}
+```
+
 ## Tests
 
-The tests run a real PostgreSQL from [zonky's embedded binaries](https://github.com/zonkyio/embedded-postgres), with
-no Docker and no network: macOS (Apple silicon and Intel), Linux x64 and Windows x64.
+Both stores pass the library's contract suites (`JournalStoreContract`, `SnapshotStoreContract`), and further tests
+cover nodes racing with separate pools, lock ordering, timeouts and failed commits. The tests run a real PostgreSQL
+from [zonky's embedded binaries](https://github.com/zonkyio/embedded-postgres), with no Docker and no network: macOS
+(Apple silicon and Intel), Linux x64 and Windows x64.

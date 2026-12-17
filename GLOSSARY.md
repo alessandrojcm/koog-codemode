@@ -36,6 +36,10 @@ _Avoid_: fencing token, lease id, generation
 Whatever notices that a node died and runs the agent again with the same **run id**.
 _Avoid_: watcher, orchestrator
 
+**Attempt**:
+One run of a supervised session by the **supervisor**, numbered from 1, carrying the **epoch** its **program runs** acquire their journals with, or none for each journal's next epoch.
+_Avoid_: retry, try
+
 **Snapshot**:
 Saved VM bytes for a **program run**, valid only on the build that wrote them; used only to shorten **replay**.
 _Avoid_: checkpoint (that is Koog's per-node state)
