@@ -21,3 +21,6 @@ rootProject.name = "koog-codemode"
 
 // The native library and its generated UniFFI bindings: an implementation detail of the root project, the library.
 include(":ffi")
+
+// The calculator example, built and tested with the library.
+include(":examples:calculator")

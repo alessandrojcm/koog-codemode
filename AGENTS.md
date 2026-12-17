@@ -23,6 +23,19 @@ calls the agent's tools through Koog's environment.
 - The build replaces the bindings' `System.loadLibrary` call with `NativeLibrary.load()`, which loads the library
   bundled in the JAR. After a UniFFI upgrade, `generateBindings` fails if that call has changed.
 
+## Calculator example
+
+- `examples/calculator` builds and tests with the library under `check`. Its tests use Koog's `getMockExecutor` and
+  never call an LLM. Only `mise run calculator` and `mise run calculator:compare` reach the network; they load
+  `OPENCODE_KEY` from the keychain through fnox.
+- Talk to OpenCode Go with Koog's `OpenAILLMClient` on Go's Chat Completions endpoint. Koog's `DeepSeekLLMClient` fails
+  there because Go's responses omit the `system_fingerprint` field it requires.
+- Go requires a custom `User-Agent` and a stable `x-opencode-session` header per conversation; `OpenCodeGo.executor`
+  sends both.
+- Keep live runs few and on cheap models (currently `deepseek-v4.1-flash`): they draw from a shared subscription
+  allowance. In tool-calling mode, the comparison problem takes about 10 minutes per run. List models and prices with
+  `curl https://opencode.ai/inference/go/v1/models`.
+
 ## Koog
 
 - Koog's API changes between releases. Check signatures against the sources jar of the version in

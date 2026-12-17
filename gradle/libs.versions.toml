@@ -1,10 +1,16 @@
 [versions]
 kotlin = "2.5.0"
 koog = "1.4.0"
+# Koog publishes its beta modules (e.g. agents-ext) under a "-beta" suffix of the same release.
+koog-beta = "1.4.0-beta"
 coroutines = "1.11.0"
 detekt = "2.0.0-alpha.8"
+logback = "1.6.9"
 
 [libraries]
+koog-agents = { module = "ai.koog:koog-agents", version.ref = "koog" }
+koog-agents-ext = { module = "ai.koog:agents-ext", version.ref = "koog-beta" }
+logback-classic = { module = "ch.qos.logback:logback-classic", version.ref = "logback" }
 koog-agents-core = { module = "ai.koog:agents-core", version.ref = "koog" }
 koog-agents-test = { module = "ai.koog:agents-test", version.ref = "koog" }
 koog-agents-features-event-handler = { module = "ai.koog:agents-features-event-handler", version.ref = "koog" }
