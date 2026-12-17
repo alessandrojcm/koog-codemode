@@ -36,6 +36,7 @@ import dev.alessandrojcm.codemode.durable.JournalStore
 import dev.alessandrojcm.codemode.durable.ProgramRunListener
 import dev.alessandrojcm.codemode.durable.ProgramRunReport
 import dev.alessandrojcm.codemode.durable.ProgramRunSpanAdapter
+import dev.alessandrojcm.codemode.durable.ProgramSnapshot
 import dev.alessandrojcm.codemode.durable.SNAPSHOT_BUILD
 import dev.alessandrojcm.codemode.durable.SnapshotStore
 import dev.alessandrojcm.codemode.durable.programHash
@@ -91,11 +92,13 @@ private class NodeCrash : Error("simulated node crash")
 
 /**
  * One tool, `step`, that returns the name it is given. It records the names it was called with, crashes the node the
- * first time it is called with a name in [crashOnce], and waits for a name's gate when one is set.
+ * first time it is called with a name in [crashOnce] (once [beforeCrash] returns), and waits for a name's gate when one
+ * is set.
  */
 private class Letters(
     crashOnce: Set<String> = emptySet(),
     gated: Set<String> = emptySet(),
+    private val beforeCrash: suspend () -> Unit = {},
 ) : ToolBase<Letters.Args, String>(typeToken<Args>(), typeToken<String>(), "step", "Returns its name.") {
     @Serializable
     data class Args(
@@ -112,9 +115,24 @@ private class Letters(
         metadata: ToolCallMetadata,
     ): String {
         started.update { it + args.name }
-        if (crashes.remove(args.name)) throw NodeCrash()
+        if (crashes.remove(args.name)) {
+            beforeCrash()
+            throw NodeCrash()
+        }
         gates[args.name]?.await()
         return args.name
+    }
+}
+
+/** An [InMemorySnapshotStore] that notes the most delivered results of a snapshot it has stored. */
+private class NotingSnapshotStore(
+    private val delegate: SnapshotStore = InMemorySnapshotStore(),
+) : SnapshotStore by delegate {
+    val stored = MutableStateFlow(0L)
+
+    override suspend fun put(snapshot: ProgramSnapshot) {
+        delegate.put(snapshot)
+        stored.update { maxOf(it, snapshot.delivered) }
     }
 }
 
@@ -263,8 +281,10 @@ class DurableCodeModeAgentTest {
     @Test
     fun `with a snapshot store, a crashed session resumes its program from the latest snapshot`() =
         runTest(timeout = 30.seconds) {
-            val snapshots = InMemorySnapshotStore()
-            val session = Session(Letters(crashOnce = setOf("c")), snapshots = snapshots)
+            val snapshots = NotingSnapshotStore()
+            // Snapshots are stored in the background, so the node only dies once the one after b is stored.
+            val letters = Letters(crashOnce = setOf("c"), beforeCrash = { snapshots.stored.first { it >= 2 } })
+            val session = Session(letters, snapshots = snapshots)
             val speller =
                 SupervisedAgent("speller", String.serializer(), String.serializer()) { input, sessionId ->
                     session.agent().use { it.run(input, sessionId) }

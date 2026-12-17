@@ -57,6 +57,17 @@ tasks.test {
     jvmArgs("--enable-native-access=ALL-UNNAMED")
 }
 
+// Every project's failing tests print their full assertion message and stack trace, so a CI log says what failed:
+// Gradle's short format names only the first frame in the test class, which for a coroutine test is its runTest line.
+allprojects {
+    tasks.withType<Test>().configureEach {
+        testLogging {
+            exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+            events("failed")
+        }
+    }
+}
+
 detekt {
     buildUponDefaultConfig = true
     config.setFrom(rootProject.file("config/detekt/detekt.yml"))

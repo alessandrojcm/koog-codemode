@@ -164,7 +164,8 @@ its workers before any session starts.
 - The LLM provider must give tool calls ids: a `run_code` call without one fails the agent run, since its run id
   wouldn't be stable.
 - Resetting a session's Temporal workflow restarts its attempt numbers, and with them its epochs, at 1. It is not
-  supported.
+  supported. Likewise, once Temporal's retention period has removed a closed session's workflow, running that session
+  id again starts at attempt 1 and is fenced out by its old journal. Rerun a session under a new session id.
 - While a recovering run replays, its computation runs on the thread polling it rather than psychoscript's worker
   thread, so a replay that stalls (waits for a result whose call the program never makes) can be detected and fails
   with `ReplayDivergedException` instead of hanging. That lasts until every journaled result is delivered, or, with

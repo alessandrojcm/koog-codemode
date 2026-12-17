@@ -61,7 +61,9 @@ public class SupervisedAgent<I, O>(
  *   believes dead may still be running), must give increasing epochs, so the later attempt fences out the earlier one
  *   whatever order they reach the journal in. A supervisor that runs a session's attempts strictly one after another
  *   in one process passes `null`: each attempt then takes over from the last, including attempts of an earlier
- *   process whose journals are in a shared store.
+ *   process whose journals are in a shared store. With `null`, the last attempt to acquire a journal owns it: two
+ *   attempts still never both write to it, but an earlier attempt that reaches the journal late takes it over from a
+ *   later one instead of being refused, which only a supervisor without overlapping attempts can rule out.
  */
 public data class Attempt(
     val sessionId: String,

@@ -34,7 +34,9 @@ import kotlinx.coroutines.withContext
  *   schedules exactly one activity and never retries itself or continues as new; and a session id is never reused: a
  *   session that completed or failed stays that way (Temporal's `REJECT_DUPLICATE` reuse policy), because a new
  *   workflow would number its attempts from 1 again. Resetting a session's workflow from Temporal's UI or CLI breaks
- *   this, and is not supported.
+ *   this, and is not supported. Temporal forgets a closed workflow after the namespace's retention period; a [run]
+ *   with its session id after that starts a new workflow at attempt 1, which a journal kept from the earlier attempts
+ *   fences out. To run a session again, give it a new session id.
  * - [run] for a session that is running attaches to its workflow (the `USE_EXISTING` conflict policy), and for one that
  *   has closed returns its outcome, so a session's agent never runs as two concurrent sessions. An attaching [run]
  *   ignores its own input and options: the session keeps those it started with. Use the same agent for a session
