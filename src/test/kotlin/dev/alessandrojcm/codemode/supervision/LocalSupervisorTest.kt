@@ -3,14 +3,9 @@ package dev.alessandrojcm.codemode.supervision
 import dev.alessandrojcm.codemode.durable.FencedOutException
 import dev.alessandrojcm.codemode.durable.ProgramMismatchException
 import dev.alessandrojcm.codemode.durable.ReplayDivergedException
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.builtins.serializer
 import kotlin.test.Test
@@ -24,22 +19,19 @@ import kotlin.test.assertTrue
 private class Flaky : RuntimeException("flaky")
 
 /**
- * An agent that records the attempt each run gets, waits for [gate] if one is set, then fails while [failures] has
- * failures left and otherwise returns its input upper-cased.
+ * An agent that records the attempt each run gets, then fails while [failures] has failures left and otherwise returns
+ * its input upper-cased.
  */
 private class Recorder(
     vararg failures: Throwable,
-    val gate: CompletableDeferred<Unit>? = null,
     name: String = "recorder",
 ) {
     private val pending = ArrayDeque(failures.toList())
     val attempts = MutableStateFlow(emptyList<Attempt?>())
 
     val agent =
-        SupervisedAgent(name, String.serializer(), String.serializer()) { input, sessionId ->
+        SupervisedAgent(name, String.serializer(), String.serializer()) { input, _ ->
             attempts.update { it + currentCoroutineContext()[Attempt] }
-            assertEquals(sessionId, currentCoroutineContext()[Attempt]?.sessionId)
-            gate?.await()
             val failure = synchronized(pending) { pending.removeFirstOrNull() }
             if (failure != null) throw failure
             input.uppercase()
@@ -48,9 +40,10 @@ private class Recorder(
     val numbers: List<Long?> get() = attempts.value.map { it?.number }
 }
 
+/** What [LocalSupervisor] does beyond the [Supervisor] contract, which [LocalSupervisorContractTest] checks. */
 class LocalSupervisorTest {
     @Test
-    fun `attempts are numbered from 1 and retried until one completes`() =
+    fun `attempts are numbered from 1 and take each journal's next epoch`() =
         runTest {
             val recorder = Recorder(Flaky(), Flaky())
             val supervisor = LocalSupervisor(maxAttempts = 3, scope = backgroundScope)
@@ -59,15 +52,11 @@ class LocalSupervisorTest {
 
             assertEquals("HELLO", output)
             assertEquals(listOf(1L, 2L, 3L), recorder.numbers)
-            assertEquals(
-                listOf(null, null, null),
-                recorder.attempts.value.map { it?.epoch },
-                "each takes the next epoch",
-            )
+            assertEquals(listOf(null, null, null), recorder.attempts.value.map { it?.epoch })
         }
 
     @Test
-    fun `it gives up after maxAttempts with the last failure as the cause`() =
+    fun `it gives up with the last failure itself as the cause`() =
         runTest {
             val last = Flaky()
             val recorder = Recorder(Flaky(), last)
@@ -75,34 +64,17 @@ class LocalSupervisorTest {
 
             val failure = assertFailsWith<SupervisedSessionFailedException> { supervisor.run(recorder.agent, "s", "x") }
 
-            assertEquals("s", failure.sessionId)
-            assertEquals(2, failure.attempts)
             assertSame(last, failure.cause)
         }
 
     @Test
-    fun `fenced-out, mismatched and diverged program runs are not retried by default`() =
-        runTest {
-            val unretryable =
-                listOf(
-                    FencedOutException("r", 1, "test"),
-                    ProgramMismatchException("r"),
-                    ReplayDivergedException("r", 0, "test"),
-                    IllegalStateException("wrapped", FencedOutException("r", 1, "test")),
-                )
-            unretryable.forEachIndexed { i, cause ->
-                val recorder = Recorder(cause)
-                val supervisor = LocalSupervisor(scope = backgroundScope)
-
-                val failure =
-                    assertFailsWith<SupervisedSessionFailedException> { supervisor.run(recorder.agent, "s$i", "x") }
-
-                assertEquals(1, failure.attempts, "$cause")
-                assertSame(cause, failure.cause)
-            }
-            assertTrue(LocalSupervisor.isRetryable(Flaky()))
-            assertFalse(LocalSupervisor.isRetryable(ProgramMismatchException("r")))
-        }
+    fun `fenced-out, mismatched and diverged program runs are not retryable by default`() {
+        assertTrue(LocalSupervisor.isRetryable(Flaky()))
+        assertFalse(LocalSupervisor.isRetryable(FencedOutException("r", 1, "test")))
+        assertFalse(LocalSupervisor.isRetryable(ProgramMismatchException("r")))
+        assertFalse(LocalSupervisor.isRetryable(ReplayDivergedException("r", 0, "test")))
+        assertFalse(LocalSupervisor.isRetryable(IllegalStateException("wrapped", ProgramMismatchException("r"))))
+    }
 
     @Test
     fun `retryOn decides which failures are retried`() =
@@ -117,52 +89,7 @@ class LocalSupervisorTest {
         }
 
     @Test
-    fun `concurrent runs of a session attach to the running attempt`() =
-        runTest {
-            val gate = CompletableDeferred<Unit>()
-            val recorder = Recorder(gate = gate)
-            val supervisor = LocalSupervisor(scope = backgroundScope)
-
-            val first = async { supervisor.run(recorder.agent, "s", "hello") }
-            val _ = recorder.attempts.first { it.isNotEmpty() }
-            val others = (1..3).map { async { supervisor.run(recorder.agent, "s", "ignored") } }
-            val _ = gate.complete(Unit)
-
-            assertEquals(List(4) { "HELLO" }, (listOf(first) + others).awaitAll())
-            assertEquals(listOf(1L), recorder.numbers)
-        }
-
-    @Test
-    fun `a completed session's output is returned without running it again`() =
-        runTest {
-            val recorder = Recorder()
-            val supervisor = LocalSupervisor(scope = backgroundScope)
-            val _ = supervisor.run(recorder.agent, "s", "hello")
-
-            val again = supervisor.run(recorder.agent, "s", "other input")
-
-            assertEquals("HELLO", again)
-            assertEquals(listOf(1L), recorder.numbers)
-        }
-
-    @Test
-    fun `cancelling a caller does not cancel the session`() =
-        runTest {
-            val gate = CompletableDeferred<Unit>()
-            val recorder = Recorder(gate = gate)
-            val supervisor = LocalSupervisor(scope = backgroundScope)
-            val caller = launch { val _ = supervisor.run(recorder.agent, "s", "hello") }
-            val _ = recorder.attempts.first { it.isNotEmpty() }
-
-            caller.cancel()
-            val _ = gate.complete(Unit)
-
-            assertEquals("HELLO", supervisor.run(recorder.agent, "s", "hello"))
-            assertEquals(listOf(1L), recorder.numbers)
-        }
-
-    @Test
-    fun `a session run again after the supervisor gave up continues its attempt numbers`() =
+    fun `a session run again after the supervisor gave up starts again, continuing its attempt numbers`() =
         runTest {
             val recorder = Recorder(Flaky(), Flaky())
             val supervisor = LocalSupervisor(maxAttempts = 2, scope = backgroundScope)

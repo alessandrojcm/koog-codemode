@@ -151,10 +151,11 @@ READMEs of [`jdbc`](jdbc/README.md) and [`temporal`](temporal/README.md).
   runs them one after another in one process gives `null`, each journal's next epoch. `LocalSupervisor` and
   `TemporalSupervisor` implement it.
 
-Each interface's KDoc is its contract. For the stores, the library's test fixtures check an adapter against it: extend
-`JournalStoreContract` or `SnapshotStoreContract` in your tests, with
-`testImplementation(testFixtures("dev.alessandrojcm:koog-codemode:0.1.0"))`. Supervisors have no contract suite;
-`LocalSupervisorTest` and `TemporalSupervisorTest` show what to check.
+Each interface's KDoc is its contract, and the library's test fixtures check an implementation against it: extend
+`JournalStoreContract`, `SnapshotStoreContract` or `SupervisorContract` in your tests, with
+`testImplementation(testFixtures("dev.alessandrojcm:koog-codemode:0.1.0"))`. `SupervisorContract` hands your factory
+the agents each test runs and its maximum number of attempts, so a distributed supervisor can register the agents on
+its workers before any session starts.
 
 ### Limits
 
@@ -222,7 +223,8 @@ system property `koog.codemode.library` at a `koog_codemode` library built for t
 
 ## Layout
 
-- `src/`: the Koog API, durable code mode, and `LocalSupervisor`. `src/testFixtures` holds the store contract suites.
+- `src/`: the Koog API, durable code mode, and `LocalSupervisor`. `src/testFixtures` holds the store and supervisor
+  contract suites.
 - `jdbc/`: `koog-codemode-jdbc`, the PostgreSQL journal and snapshot stores.
 - `temporal/`: `koog-codemode-temporal`, the Temporal supervisor.
 - `examples/calculator`: the calculator example.

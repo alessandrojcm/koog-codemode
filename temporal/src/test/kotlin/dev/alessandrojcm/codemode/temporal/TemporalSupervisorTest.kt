@@ -1,6 +1,5 @@
 package dev.alessandrojcm.codemode.temporal
 
-import dev.alessandrojcm.codemode.durable.FencedOutException
 import dev.alessandrojcm.codemode.supervision.Attempt
 import dev.alessandrojcm.codemode.supervision.SupervisedAgent
 import dev.alessandrojcm.codemode.supervision.SupervisedSessionFailedException
@@ -18,14 +17,12 @@ import io.temporal.worker.WorkerOptions
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
-import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.serializer
 import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -36,7 +33,9 @@ import kotlin.time.Duration.Companion.seconds
 
 /**
  * Runs [TemporalSupervisor] against Temporal's in-process test server, in real time (no time skipping), with short
- * timeouts and retry intervals so that heartbeat timeouts and retries take a second or two.
+ * timeouts and retry intervals so that heartbeat timeouts and retries take a second or two. These are the behaviours
+ * beyond the [dev.alessandrojcm.codemode.supervision.Supervisor] contract, which [TemporalSupervisorContractTest]
+ * checks.
  */
 class TemporalSupervisorTest {
     private val environment =
@@ -68,7 +67,7 @@ class TemporalSupervisorTest {
     }
 
     @Test
-    fun `a session runs to completion and returns the agent's output`() =
+    fun `the agent runs on a worker, with its input and output crossing the wire as JSON`() =
         runTest {
             startWorker(agent { request, _ -> Greeting("hello ${request.name}") })
 
@@ -76,47 +75,6 @@ class TemporalSupervisorTest {
                 supervisor.run(agent { _, _ -> error("not called on the caller's side") }, "s1", Request("ada"))
 
             assertEquals(Greeting("hello ada"), output)
-            assertEquals(listOf(Attempt("s1", 1, 1)), attempts)
-        }
-
-    @Test
-    fun `a second run for a completed session attaches and returns the same output without running the agent`() =
-        runTest {
-            val runs = AtomicInteger()
-            val greeter = agent { request, _ -> Greeting("hello ${request.name} #${runs.incrementAndGet()}") }
-            startWorker(greeter)
-
-            val first = supervisor.run(greeter, "s1", Request("ada"))
-            val second = supervisor.run(greeter, "s1", Request("someone else"))
-
-            assertEquals(Greeting("hello ada #1"), first)
-            assertEquals(first, second)
-            assertEquals(1, runs.get())
-        }
-
-    @Test
-    fun `cancelling the caller leaves the session running, and a later run attaches to it`() =
-        runTest {
-            val started = CompletableDeferred<Unit>()
-            val release = CompletableDeferred<Unit>()
-            val runs = AtomicInteger()
-            val greeter =
-                agent { request, _ ->
-                    runs.incrementAndGet()
-                    started.complete(Unit)
-                    release.await()
-                    Greeting("hello ${request.name}")
-                }
-            startWorker(greeter)
-
-            val caller = async { supervisor.run(greeter, "s1", Request("ada")) }
-            started.await()
-            caller.cancelAndJoin()
-            val attached = async { supervisor.run(greeter, "s1", Request("ada")) }
-            release.complete(Unit)
-
-            assertEquals(Greeting("hello ada"), attached.await())
-            assertEquals(1, runs.get())
             assertEquals(listOf(Attempt("s1", 1, 1)), attempts)
         }
 
@@ -143,7 +101,7 @@ class TemporalSupervisorTest {
         }
 
     @Test
-    fun `attempt numbers increase across retries`() =
+    fun `each attempt's epoch is its attempt number`() =
         runTest {
             startWorker(
                 agent { request, _ ->
@@ -175,21 +133,6 @@ class TemporalSupervisorTest {
             assertEquals(IllegalStateException::class.java.name, assertIs<ApplicationFailure>(failure.cause).type)
             assertEquals(failure.attempts, again.attempts)
             assertEquals((1L..options.retry.maxAttempts).map { Attempt("s1", it, it) }, attempts)
-        }
-
-    @Test
-    fun `a durable failure ends the session after one attempt`() =
-        runTest {
-            startWorker(agent { _, _ -> throw FencedOutException("s1:call", 1, "a later attempt took over") })
-
-            val failure =
-                assertFailsWith<SupervisedSessionFailedException> {
-                    supervisor.run(agent { _, _ -> error("not called") }, "s1", Request("ada"))
-                }
-
-            assertEquals(1, failure.attempts)
-            assertEquals(FencedOutException::class.java.name, assertIs<ApplicationFailure>(failure.cause).type)
-            assertEquals(listOf(Attempt("s1", 1, 1)), attempts)
         }
 
     @Test

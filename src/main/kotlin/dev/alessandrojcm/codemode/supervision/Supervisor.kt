@@ -11,7 +11,8 @@ import kotlin.coroutines.CoroutineContext
  * graph from its last checkpoint and replays any program run that was in progress from its journal.
  *
  * Implementations: [LocalSupervisor] retries in this process; `TemporalSupervisor` (module `koog-codemode-temporal`)
- * runs each session as a Temporal workflow, so any worker node can take it over.
+ * runs each session as a Temporal workflow, so any worker node can take it over. `SupervisorContract` in this
+ * library's test fixtures checks an implementation against this contract.
  *
  * Invariants:
  * - At most one attempt of a session is current. Attempt numbers only increase, and each attempt runs with its

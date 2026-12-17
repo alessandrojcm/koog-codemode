@@ -36,6 +36,8 @@ dependencies {
 
     testImplementation(kotlin("test"))
     testImplementation(libs.kotlinx.coroutines.test)
+    // SupervisorContract, the Supervisor contract as tests.
+    testImplementation(testFixtures(project(":")))
     // The in-process Java test server: no Docker and no network at test time.
     testImplementation(libs.temporal.testing)
     testRuntimeOnly(libs.logback.classic)

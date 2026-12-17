@@ -9,7 +9,8 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.detekt)
     `java-library`
-    // JournalStoreContract, the JournalStore contract as tests, for adapters in other builds to run.
+    // JournalStoreContract, SnapshotStoreContract and SupervisorContract: the interfaces' contracts as tests, for
+    // implementations in other builds to run.
     `java-test-fixtures`
 }
 
