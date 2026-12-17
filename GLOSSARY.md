@@ -9,8 +9,8 @@ One execution of an LLM-written program, inside a single code-mode node, identif
 _Avoid_: execution, job
 
 **Run id**:
-The identity of a **program run**; Koog's run id, which is the agent's session id.
-_Avoid_: execution id, workflow id
+The identity of one **program run**, unique per `run_code` call; planned as `<sessionId>:<run_code tool-call id>`.
+_Avoid_: execution id, workflow id, session id
 
 **Call key**:
 `<runId>:<callId>`, the stable identity of one tool call within a **program run**; also its idempotency key.
