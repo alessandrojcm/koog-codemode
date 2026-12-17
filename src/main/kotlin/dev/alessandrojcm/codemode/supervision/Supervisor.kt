@@ -1,0 +1,69 @@
+package dev.alessandrojcm.codemode.supervision
+
+import kotlinx.serialization.KSerializer
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
+
+/**
+ * Runs agent sessions to completion across crashes: when the node running a session dies, the supervisor runs it
+ * again, on this node or another, with a higher [Attempt] number. With Koog's `Persistence` and
+ * [DurableCodeMode][dev.alessandrojcm.codemode.durable.DurableCodeMode] installed, the new attempt resumes the agent
+ * graph from its last checkpoint and replays any program run that was in progress from its journal.
+ *
+ * Implementations: [LocalSupervisor] retries in this process; `TemporalSupervisor` (module `koog-codemode-temporal`)
+ * runs each session as a Temporal workflow, so any worker node can take it over.
+ *
+ * Invariants:
+ * - At most one attempt of a session is current. Attempt numbers only increase, and each attempt runs with its
+ *   [Attempt] in its coroutine context, so durable program runs acquire their journals with the attempt number as
+ *   their epoch and fence out every earlier attempt.
+ * - [run] for a session that is already running or has completed attaches to it: it returns the same output and never
+ *   starts a second copy.
+ *
+ * Errors: [run] throws [SupervisedSessionFailedException] once the supervisor gives up on a session (its retries are
+ * exhausted, or the failure is not retryable); cancelling [run]'s caller stops waiting but does not cancel the session.
+ */
+public interface Supervisor {
+    /**
+     * Runs [agent] on [input] as session [sessionId] and returns its output, running it again after crashes until it
+     * completes or the supervisor gives up.
+     */
+    public suspend fun <I, O> run(
+        agent: SupervisedAgent<I, O>,
+        sessionId: String,
+        input: I,
+    ): O
+}
+
+/**
+ * An agent a [Supervisor] can run on any node. Register the same agent, under the same [name], on every node that may
+ * run its sessions: a distributed supervisor sends a session to a node by name, with its input serialized by [input].
+ *
+ * [run] must start the agent with `sessionId` as Koog's session id (`agent.run(input, sessionId)`), so that a later
+ * attempt restores the same session.
+ */
+public class SupervisedAgent<I, O>(
+    public val name: String,
+    public val input: KSerializer<I>,
+    public val output: KSerializer<O>,
+    public val run: suspend (input: I, sessionId: String) -> O,
+)
+
+/**
+ * The attempt of a supervised session running in this coroutine context. Its [number] is the epoch the session's
+ * durable program runs acquire their journals with.
+ */
+public data class Attempt(
+    val sessionId: String,
+    val number: Long,
+) : AbstractCoroutineContextElement(Attempt) {
+    /** The key of [Attempt] in a coroutine context. */
+    public companion object Key : CoroutineContext.Key<Attempt>
+}
+
+/** The supervisor gave up on session [sessionId] after [attempts] attempts; [cause] is the last attempt's failure. */
+public class SupervisedSessionFailedException(
+    public val sessionId: String,
+    public val attempts: Long,
+    cause: Throwable?,
+) : IllegalStateException("Supervised session $sessionId failed after $attempts attempts", cause)
