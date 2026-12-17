@@ -1,0 +1,50 @@
+import dev.detekt.gradle.Detekt
+import org.jetbrains.kotlin.gradle.ExperimentalKotlinGradlePluginApi
+import org.jetbrains.kotlin.gradle.dsl.ReturnValueCheckerMode
+
+// What the examples share: OpenCode Go as the LLM for their live runs.
+plugins {
+    kotlin("jvm")
+    id("dev.detekt")
+    `java-library`
+}
+
+kotlin {
+    jvmToolchain(27)
+
+    @OptIn(ExperimentalKotlinGradlePluginApi::class)
+    returnValueCheckerMode = ReturnValueCheckerMode.Full
+
+    compilerOptions {
+        allWarningsAsErrors = true
+        extraWarnings = true
+        progressiveMode = true
+    }
+}
+
+dependencies {
+    // The OpenAI client (OpenCode Go speaks Chat Completions); its executor and model types are in this API.
+    api(libs.koog.agents)
+}
+
+detekt {
+    buildUponDefaultConfig = true
+    config.setFrom(rootProject.file("config/detekt/detekt.yml"))
+    basePath = rootProject.layout.projectDirectory
+    parallel = true
+}
+
+tasks.withType<Detekt>().configureEach {
+    reports {
+        checkstyle.required = false
+        html.required = false
+        markdown.required = false
+        sarif.required = true
+    }
+}
+
+// `check` runs the type-resolving detekt task; the plain `detekt` task lacks type info and would duplicate it.
+tasks.named("check") {
+    setDependsOn(dependsOn.filterNot { it is TaskProvider<*> && it.name == "detekt" })
+    dependsOn("detektMain")
+}

@@ -1,4 +1,4 @@
-package dev.alessandrojcm.calculator
+package dev.alessandrojcm.examples.support
 
 import ai.koog.http.client.HttpClientFactoryResolver
 import ai.koog.http.client.KoogHttpClient
@@ -15,11 +15,14 @@ import kotlinx.serialization.json.Json
 import java.util.UUID
 
 /**
- * OpenCode Go, reached through its OpenAI Chat Completions endpoint.
+ * OpenCode Go, reached through its OpenAI Chat Completions endpoint, for the examples' live runs.
  *
- * Go serves DeepSeek on Chat Completions, but its responses omit `system_fingerprint`, which Koog's
+ * Go serves its models on Chat Completions, but some responses omit `system_fingerprint`, which Koog's
  * `DeepSeekLLMClient` requires. Koog's [OpenAILLMClient] parses them, so models are declared under
  * [LLMProvider.OpenAI] with [LLMCapability.OpenAIEndpoint.Completions] to route requests to Chat Completions.
+ *
+ * List the models and their prices with `curl https://opencode.ai/inference/go/v1/models`. Live runs draw from a
+ * shared allowance: keep them on the cheapest model with tool calling and few in number.
  *
  * See https://opencode.ai/docs/console/harnesses#base-urls and https://opencode.ai/docs/console/go/#endpoints.
  */
@@ -28,14 +31,18 @@ object OpenCodeGo {
 
     private const val BASE_URL = "https://opencode.ai/inference/go/openai"
     private const val CHAT_COMPLETIONS_PATH = "v1/chat/completions"
-    private const val USER_AGENT = "koog-codemode-calculator-example/0.1.0"
+    private const val USER_AGENT = "koog-codemode-examples/0.1.0"
     private const val SESSION_HEADER = "x-opencode-session"
 
-    /** The cheapest DeepSeek model on Go with tool calling, and the one with the largest Go allowance. */
-    val deepSeekV41Flash: LLModel =
+    /** A model Go serves on Chat Completions, with tool calling. */
+    fun model(
+        id: String,
+        contextLength: Long,
+        maxOutputTokens: Long,
+    ): LLModel =
         LLModel(
             provider = LLMProvider.OpenAI,
-            id = "deepseek-v4.1-flash",
+            id = id,
             capabilities =
                 listOf(
                     LLMCapability.Completion,
@@ -44,9 +51,15 @@ object OpenCodeGo {
                     LLMCapability.ToolChoice,
                     LLMCapability.OpenAIEndpoint.Completions,
                 ),
-            contextLength = 1_000_000,
-            maxOutputTokens = 384_000,
+            contextLength = contextLength,
+            maxOutputTokens = maxOutputTokens,
         )
+
+    /** The cheapest model on Go with tool calling on Chat Completions (USD 0.07 in, 0.281 out per million tokens). */
+    val hy4Flash: LLModel = model("hy4-flash", contextLength = 1_048_576, maxOutputTokens = 65_536)
+
+    /** The cheapest DeepSeek model on Go with tool calling, which the calculator example was measured with. */
+    val deepSeekV41Flash: LLModel = model("deepseek-v4.1-flash", contextLength = 1_000_000, maxOutputTokens = 384_000)
 
     /**
      * Deterministic sampling, parallel tool calls, and low reasoning effort: DeepSeek reasons by default and
@@ -58,6 +71,18 @@ object OpenCodeGo {
             parallelToolCalls = true,
             reasoningEffort = ReasoningEffort.LOW,
         )
+
+    /** Deterministic sampling and parallel tool calls, with the model's default reasoning, for models without `low`. */
+    val defaultReasoningParams: LLMParams =
+        OpenAIChatParams(
+            temperature = 0.0,
+            parallelToolCalls = true,
+        )
+
+    /** [API_KEY_ENV] from the environment, as `fnox exec` provides it, or an error saying how to set it. */
+    fun apiKey(): String =
+        System.getenv(API_KEY_ENV)
+            ?: error("Set $API_KEY_ENV (run through a mise task, which loads it from the keychain with fnox).")
 
     /**
      * Builds an executor for Go. Go expects clients to identify themselves and to send one stable session ID per

@@ -25,6 +25,7 @@ kotlin {
 
 dependencies {
     implementation(project(":"))
+    implementation(project(":examples:support"))
     // The OpenAI client (OpenCode Go speaks Chat Completions) and the event handler feature.
     implementation(libs.koog.agents)
     // AskUser and SayToUser, as in the notebook.

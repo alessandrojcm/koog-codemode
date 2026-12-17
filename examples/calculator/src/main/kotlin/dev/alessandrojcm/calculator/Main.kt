@@ -2,6 +2,7 @@ package dev.alessandrojcm.calculator
 
 import ai.koog.agents.features.eventHandler.feature.handleEvents
 import ai.koog.utils.io.use
+import dev.alessandrojcm.examples.support.OpenCodeGo
 
 /** The two prompts from the original notebook; the expected value is about -33.333. */
 private val demoPrompts =

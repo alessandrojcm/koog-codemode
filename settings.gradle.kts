@@ -25,6 +25,8 @@ include(":ffi")
 // The examples, built and tested with the library: the calculator, and durable code mode failing over between nodes.
 include(":examples:calculator")
 include(":examples:durable")
+// What the examples share: OpenCode Go for live runs.
+include(":examples:support")
 
 // The adapter modules are named after their artifacts, so that a composite build (`includeBuild`), which substitutes
 // projects by `group:projectName`, resolves `dev.alessandrojcm:koog-codemode-<adapter>` with no substitution rules.
