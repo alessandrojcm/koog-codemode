@@ -39,6 +39,11 @@ coroutines:
 exceptions:
   NotImplementedDeclaration:
     active: true
+  TooGenericExceptionCaught:
+    # A SnapshotStore is the user's code over their own storage, and its contract (ADR 0003) is that any failure is
+    # logged and the run carries on: snapshots only save time. So a catch whose variable is named `storeFailure` may
+    # catch Exception; keep that to the snapshot store calls. The rest is detekt's default.
+    allowedExceptionNameRegex: '_|(ignore|expected|storeFailure).*'
 
 potential-bugs:
   CastNullableToNonNullableType:

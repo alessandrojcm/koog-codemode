@@ -161,7 +161,7 @@ public class CodeModeTool(
                         val _ = fatal.await()
                         runtime.abort()
                     }
-                val outcome = runtime.executeAbortable(code, journal?.runId)
+                val outcome = journal?.execute(runtime, code) ?: runtime.abortingOnCancel { execute(code, null) }
                 abortOnFailure.cancel()
                 coroutineContext.cancelChildren()
                 if (fatal.isCompleted) throw fatal.await()
@@ -216,15 +216,13 @@ private suspend fun AIAgentEnvironment.callTool(
 }
 
 /**
- * Runs [code], ending the run when the caller is cancelled: the native run does not notice the coroutine awaiting it
- * being cancelled, so this aborts it and waits for it to stop. Aborting a run that has finished does nothing.
+ * Runs [run], one of this runtime's runs, ending it when the caller is cancelled: the native run does not notice the
+ * coroutine awaiting it being cancelled, so this aborts it and waits for it to stop. Aborting a run that has finished
+ * does nothing.
  */
-private suspend fun CodeModeRuntime.executeAbortable(
-    code: String,
-    runId: String?,
-): ProgramOutcome =
+internal suspend fun <T> CodeModeRuntime.abortingOnCancel(run: suspend CodeModeRuntime.() -> T): T =
     coroutineScope {
-        val running = async { execute(code, runId) }
+        val running = async { run() }
         try {
             running.await()
         } finally {
