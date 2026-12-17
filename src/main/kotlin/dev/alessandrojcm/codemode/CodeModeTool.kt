@@ -3,6 +3,7 @@ package dev.alessandrojcm.codemode
 import ai.koog.agents.core.environment.AIAgentEnvironment
 import ai.koog.agents.core.environment.ToolResultKind
 import ai.koog.agents.core.tools.SimpleTool
+import ai.koog.agents.core.tools.ToolCallMetadata
 import ai.koog.agents.core.tools.ToolDescriptor
 import ai.koog.agents.core.tools.ToolParameterDescriptor
 import ai.koog.agents.core.tools.ToolParameterType
@@ -10,17 +11,24 @@ import ai.koog.agents.core.tools.annotations.LLMDescription
 import ai.koog.prompt.message.MessagePart
 import ai.koog.serialization.kotlinx.toKotlinxJsonElement
 import ai.koog.serialization.typeToken
+import dev.alessandrojcm.codemode.durable.CallResult
+import dev.alessandrojcm.codemode.durable.DurableProgramRun
+import dev.alessandrojcm.codemode.durable.JournaledRun
+import dev.alessandrojcm.codemode.durable.toOutcome
 import dev.alessandrojcm.codemode.ffi.CodeModeRuntime
 import dev.alessandrojcm.codemode.ffi.ProgramOutcome
-import dev.alessandrojcm.codemode.ffi.ToolCallException
 import dev.alessandrojcm.codemode.ffi.ToolHost
+import dev.alessandrojcm.codemode.ffi.ToolReply
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 import kotlinx.serialization.Serializable
-import java.util.UUID
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 
@@ -38,8 +46,13 @@ import kotlin.time.Duration.Companion.seconds
  * would tell the LLM, which the program may catch. [timeout], if not null, caps the program's own computing time; time
  * spent waiting for tools does not count.
  *
- * Calls run as children of the coroutine running [NAME], so they keep the agent's context and are cancelled with it; a
- * program then sees its pending calls fail. Calls the program never awaited are cancelled when it ends.
+ * Calls run as children of the coroutine running [NAME], so they keep the agent's context and are cancelled with it;
+ * cancelling it also ends the program. Calls the program never awaited are cancelled when it ends. Each call's
+ * [MessagePart.Tool.Call] id is its call key, `<runId>:<callId>`, which the tool also finds in its metadata under
+ * [CALL_KEY].
+ *
+ * With a [DurableProgramRun] in the coroutine context, the program run is durable: its tool results are journaled
+ * before the program receives them, and running it again replays them.
  */
 public class CodeModeTool(
     tools: List<ToolDescriptor>,
@@ -64,18 +77,79 @@ public class CodeModeTool(
             checkNotNull(currentCoroutineContext()[CodeModeEnvironment]) {
                 "$NAME runs only through nodeExecuteToolsInCodeMode, which gives it the agent's environment"
             }.environment
-        // A runtime per run: it is cheap to make, and its host is bound to this run's scope.
-        return supervisorScope {
-            val host = ScopedToolHost(this) { name, argsJson -> environment.callTool(name, argsJson) }
-            val outcome = CodeModeRuntime(toolNames, host, timeoutMs).use { it.execute(args.code) }
-            coroutineContext.cancelChildren()
-            outcome.render()
+        val durable = currentCoroutineContext()[DurableProgramRun]
+        return if (durable == null) {
+            runProgram(args.code, environment, journal = null).render()
+        } else {
+            runDurably(args.code, environment, durable)
         }
     }
+
+    /** Runs [code] durably as [durable], or returns its recorded output if it has finished. */
+    private suspend fun runDurably(
+        code: String,
+        environment: AIAgentEnvironment,
+        durable: DurableProgramRun,
+    ): String =
+        when (val acquired = JournaledRun.acquire(durable, code, toolNames)) {
+            is JournaledRun.Acquired.Finished -> {
+                acquired.output
+            }
+
+            is JournaledRun.Acquired.Running -> {
+                runProgram(code, environment, acquired.run).render().also {
+                    acquired.run.finish(it)
+                }
+            }
+        }
+
+    /**
+     * Runs [code], its calls going through [environment], and through [journal] if the run is durable. A failure to
+     * journal ends the run at once and is thrown here, rather than reaching the program.
+     */
+    private suspend fun runProgram(
+        code: String,
+        environment: AIAgentEnvironment,
+        journal: JournaledRun?,
+    ): ProgramOutcome =
+        // A runtime per run: it is cheap to make, and its host is bound to this run's scope.
+        supervisorScope {
+            val fatal = CompletableDeferred<Throwable>()
+            val host =
+                ScopedToolHost(this, fatal.takeIf { journal != null }) { callKey, name, argsJson ->
+                    val live = suspend { environment.callTool(callKey, name, argsJson) }
+                    if (journal == null) {
+                        ToolReply(seq = null, live().toOutcome())
+                    } else {
+                        // After a failure no call may run: its effect could not be journaled.
+                        if (fatal.isCompleted) throw fatal.await()
+                        journal.call(callKey, name, argsJson, live)
+                    }
+                }
+            CodeModeRuntime(toolNames, host, timeoutMs, journal?.determinism).use { runtime ->
+                val abortOnFailure =
+                    launch {
+                        val _ = fatal.await()
+                        runtime.abort()
+                    }
+                val outcome = runtime.executeAbortable(code, journal?.runId)
+                abortOnFailure.cancel()
+                coroutineContext.cancelChildren()
+                if (fatal.isCompleted) throw fatal.await()
+                outcome
+            }
+        }
 
     public companion object {
         /** The tool's name, as the LLM sees it. */
         public const val NAME: String = "run_code"
+
+        /**
+         * The key under which a tool a program calls finds its call key, `<runId>:<callId>`, in its
+         * [ToolCallMetadata]: stable across a durable run's replays, so a tool can dedupe on it. Koog's
+         * [MessagePart.Tool.Call] for the call has it as its id too.
+         */
+        public const val CALL_KEY: String = "koog.codemode.callKey"
 
         /** [CodeModeTool]'s default cap on a program's own computing time. */
         public val DEFAULT_TIMEOUT: Duration = 10.seconds
@@ -84,32 +158,65 @@ public class CodeModeTool(
 
 /**
  * Runs a program's call as the agent runs the LLM's: decoded, executed, encoded and reported to Koog's features by the
- * environment. Its result reaches the program as the tool's result JSON; a failure, as what the LLM would read.
+ * environment. The call's id is its [callKey], which the tool also finds in its metadata under [CodeModeTool.CALL_KEY].
+ * The program receives the tool's result JSON, or a failure with what the LLM would read.
  */
 private suspend fun AIAgentEnvironment.callTool(
+    callKey: String,
     name: String,
     argsJson: String,
-): String {
-    val call = MessagePart.Tool.Call(id = "${CodeModeTool.NAME}-${UUID.randomUUID()}", tool = name, args = argsJson)
-    val result = executeTool(call)
+): CallResult {
+    val call = MessagePart.Tool.Call(id = callKey, tool = name, args = argsJson)
+    val result = executeTool(call, ToolCallMetadata.of(CodeModeTool.CALL_KEY to callKey))
     if (result.resultKind !is ToolResultKind.Success) {
-        throw ToolCallException.Failed(result.output)
+        return CallResult.Failure(result.output)
     }
-    return result.result?.toKotlinxJsonElement()?.toString() ?: "null"
+    return CallResult.Success(result.result?.toKotlinxJsonElement()?.toString() ?: "null")
 }
 
 /**
+ * Runs [code], ending the run when the caller is cancelled: the native run does not notice the coroutine awaiting it
+ * being cancelled, so this aborts it and waits for it to stop. Aborting a run that has finished does nothing.
+ */
+private suspend fun CodeModeRuntime.executeAbortable(
+    code: String,
+    runId: String?,
+): ProgramOutcome =
+    coroutineScope {
+        val running = async { execute(code, runId) }
+        try {
+            running.await()
+        } finally {
+            abort()
+        }
+    }
+
+/**
  * Runs each call in [scope] instead of where UniFFI calls [call]: a `GlobalScope` coroutine of its own, which here only
- * waits. In a supervisor scope a failed call fails only its own `await`, which UniFFI hands to the program.
+ * waits. In a supervisor scope a failed call fails only its own `await`, which UniFFI hands to the program. If
+ * [failures] is not null, a call that fails other than by cancellation also completes it.
  */
 private class ScopedToolHost(
     private val scope: CoroutineScope,
-    private val invoke: suspend (name: String, argsJson: String) -> String,
+    private val failures: CompletableDeferred<Throwable>?,
+    private val invoke: suspend (callKey: String, name: String, argsJson: String) -> ToolReply,
 ) : ToolHost {
     override suspend fun call(
+        callKey: String,
         name: String,
         argsJson: String,
-    ): String = scope.async { invoke(name, argsJson) }.await()
+    ): ToolReply {
+        val running = scope.async { invoke(callKey, name, argsJson) }
+        if (failures != null) {
+            val _ =
+                running.invokeOnCompletion { cause ->
+                    if (cause != null && cause !is CancellationException) {
+                        val _ = failures.complete(cause)
+                    }
+                }
+        }
+        return running.await()
+    }
 }
 
 /** What the LLM reads back: the value as JSON or the error, then anything the program logged. */

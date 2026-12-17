@@ -1,0 +1,372 @@
+package dev.alessandrojcm.codemode
+
+import ai.koog.agents.core.environment.AIAgentEnvironment
+import ai.koog.agents.core.environment.GenericAgentEnvironment
+import ai.koog.agents.core.environment.ReceivedToolResult
+import ai.koog.agents.core.tools.ToolBase
+import ai.koog.agents.core.tools.ToolCallMetadata
+import ai.koog.agents.core.tools.ToolRegistry
+import ai.koog.prompt.message.MessagePart
+import ai.koog.serialization.kotlinx.KotlinxSerializer
+import ai.koog.serialization.typeToken
+import dev.alessandrojcm.codemode.durable.CallResult
+import dev.alessandrojcm.codemode.durable.DurableProgramRun
+import dev.alessandrojcm.codemode.durable.FencedOutException
+import dev.alessandrojcm.codemode.durable.InMemoryJournalStore
+import dev.alessandrojcm.codemode.durable.JournalHeader
+import dev.alessandrojcm.codemode.durable.JournalRecord
+import dev.alessandrojcm.codemode.durable.JournalStore
+import dev.alessandrojcm.codemode.durable.ProgramMismatchException
+import dev.alessandrojcm.codemode.durable.ReplayDivergedException
+import dev.alessandrojcm.codemode.durable.programHash
+import io.github.oshai.kotlinlogging.KotlinLogging
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertNotEquals
+import kotlin.test.assertNull
+import kotlin.time.Duration.Companion.seconds
+
+/**
+ * One tool, `step`, that returns the name it is given, after waiting for that name's gate when one is set. It records
+ * the names it was called with and the call keys it found in its metadata.
+ */
+private class Steps(
+    vararg gated: String,
+) : ToolBase<Steps.Args, String>(typeToken<Args>(), typeToken<String>(), "step", "Returns its name.") {
+    @Serializable
+    data class Args(
+        val name: String,
+    )
+
+    val gates = ConcurrentHashMap(gated.associateWith { CompletableDeferred<Unit>() })
+    val started = MutableStateFlow(emptyList<String>())
+    val calls: List<String> get() = started.value
+    val keys = ConcurrentLinkedQueue<String>()
+
+    override suspend fun execute(
+        args: Args,
+        metadata: ToolCallMetadata,
+    ): String {
+        started.update { it + args.name }
+        keys += (metadata[CodeModeTool.CALL_KEY] as? String).orEmpty()
+        gates[args.name]?.await()
+        return args.name
+    }
+}
+
+/** Koog's own environment over [steps], recording the id of each call it runs. */
+private class StepsEnvironment(
+    steps: Steps,
+) : AIAgentEnvironment {
+    private val environment =
+        GenericAgentEnvironment(
+            agentId = "test",
+            logger = KotlinLogging.logger {},
+            toolRegistry = ToolRegistry { tool(steps) },
+            serializer = KotlinxSerializer(),
+        )
+    val callIds = ConcurrentLinkedQueue<String>()
+
+    override suspend fun executeTool(toolCall: MessagePart.Tool.Call): ReceivedToolResult =
+        executeTool(toolCall, ToolCallMetadata.EMPTY)
+
+    override suspend fun executeTool(
+        toolCall: MessagePart.Tool.Call,
+        metadata: ToolCallMetadata,
+    ): ReceivedToolResult {
+        callIds += toolCall.id
+        return environment.executeTool(toolCall, metadata)
+    }
+
+    override suspend fun reportProblem(exception: Throwable) = environment.reportProblem(exception)
+}
+
+private class SimulatedCrash : RuntimeException("simulated crash")
+
+/**
+ * An in-memory store that counts appends and can crash where a run would record its output, as a node dying after the
+ * program ended but before its output was journaled.
+ */
+private class ObservedStore(
+    private val store: JournalStore = InMemoryJournalStore(),
+) : JournalStore by store {
+    val appends = MutableStateFlow(0)
+    var crashOnFinish = false
+    var unrecordedOutput: String? = null
+
+    override suspend fun append(
+        runId: String,
+        epoch: Long,
+        record: JournalRecord,
+    ) {
+        store.append(runId, epoch, record)
+        appends.update { it + 1 }
+    }
+
+    override suspend fun finish(
+        runId: String,
+        epoch: Long,
+        output: String,
+    ) {
+        if (crashOnFinish) {
+            unrecordedOutput = output
+            throw SimulatedCrash()
+        }
+        store.finish(runId, epoch, output)
+    }
+
+    suspend fun records(runId: String = RUN_ID): List<JournalRecord> = checkNotNull(read(runId)).records
+}
+
+private const val RUN_ID = "run-1"
+
+/** Runs [program] as [nodeExecuteToolsInCodeMode] would, durably under [runId] in [store]. */
+private suspend fun runDurably(
+    program: String,
+    steps: Steps,
+    store: JournalStore,
+    runId: String = RUN_ID,
+    environment: AIAgentEnvironment = StepsEnvironment(steps),
+): String {
+    val codeMode = CodeModeTool(listOf(steps.descriptor))
+    return withContext(CodeModeEnvironment(environment) + DurableProgramRun(store, runId)) {
+        codeMode.execute(CodeModeTool.Args(program.trimIndent()))
+    }
+}
+
+class DurableCodeModeTest {
+    /** Three calls in parallel, then one depending on all of them. */
+    private val parallelProgram =
+        """
+        const [a, b, c] = await Promise.all([
+          tools.step({ name: "a" }), tools.step({ name: "b" }), tools.step({ name: "c" }),
+        ])
+        const d = await tools.step({ name: a + b + c })
+        return [a, b, c, d]
+        """
+
+    @Test
+    fun `a run that died during Promise all resumes without repeating the calls it journaled`() =
+        runTest(timeout = 20.seconds) {
+            val store = ObservedStore()
+            // c never finishes the first time: the run dies with a and b journaled and c in flight.
+            val first = Steps("c")
+            val crashed = launch { val _ = runDurably(parallelProgram, first, store) }
+            val _ = store.appends.first { it == 2 }
+            crashed.cancel()
+            crashed.join()
+            assertEquals(listOf("a", "b"), store.records().map { it.result.json() }.sorted())
+
+            // A fresh runtime and fresh tools resume the run from the journal.
+            val second = Steps()
+            val resumed = runDurably(parallelProgram, second, store)
+
+            val uninterrupted = runDurably(parallelProgram, Steps(), InMemoryJournalStore())
+            assertEquals(uninterrupted, resumed)
+            assertEquals("""["a","b","c","abc"]""", resumed)
+            assertEquals(listOf("a", "b", "c"), first.calls.sorted())
+            assertEquals(listOf("c", "abc"), second.calls, "only c, in flight at the crash, and d run again")
+            val journal = checkNotNull(store.read(RUN_ID))
+            assertEquals(2, journal.epoch)
+            assertEquals(resumed, journal.output)
+            assertEquals(listOf(0L, 1L, 2L, 3L), journal.records.map { it.seq })
+            assertEquals(listOf(0L, 1L, 2L, 3L), journal.records.map { it.callId }.sorted())
+        }
+
+    @Test
+    fun `tools get the call key in their metadata and as the call's id`() =
+        runTest {
+            val steps = Steps()
+            val environment = StepsEnvironment(steps)
+
+            val _ = runDurably(parallelProgram, steps, InMemoryJournalStore(), "keyed", environment)
+
+            val expected = (0..3).map { "keyed:$it" }
+            assertEquals(expected, steps.keys.sorted())
+            assertEquals(expected, environment.callIds.sorted())
+        }
+
+    /** Starts the slow call first, so a replay answering in call order would make it win. */
+    private val raceProgram =
+        """
+        const slow = tools.step({ name: "slow" })
+        const fast = tools.step({ name: "fast" })
+        const winner = await Promise.race([slow, fast])
+        await Promise.all([slow, fast])
+        return winner
+        """
+
+    @Test
+    fun `a replay of Promise race picks the original winner, though replayed calls answer in call order`() =
+        runTest(timeout = 20.seconds) {
+            val store = ObservedStore()
+            val first = Steps("slow")
+            // slow finishes only once fast has been journaled, so fast wins the first time.
+            val _ =
+                launch {
+                    val _ = store.appends.first { it == 1 }
+                    val _ = first.gates.getValue("slow").complete(Unit)
+                }
+            store.crashOnFinish = true
+            val _ = assertFailsWith<SimulatedCrash> { runDurably(raceProgram, first, store) }
+            assertEquals("\"fast\"", store.unrecordedOutput)
+            assertEquals(listOf("fast", "slow"), store.records().map { it.result.json() })
+
+            // Both calls are journaled: the replay answers slow (call 0) before fast (call 1).
+            store.crashOnFinish = false
+            val second = Steps()
+            val replayed = runDurably(raceProgram, second, store)
+
+            assertEquals("\"fast\"", replayed)
+            assertEquals(emptyList(), second.calls)
+        }
+
+    @Test
+    fun `a resumed Promise race keeps its journaled winner when the live call is now faster`() =
+        runTest(timeout = 20.seconds) {
+            val store = ObservedStore()
+            // The run dies with fast journaled and slow still running.
+            val first = Steps("slow")
+            val crashed = launch { val _ = runDurably(raceProgram, first, store) }
+            val _ = store.appends.first { it == 1 }
+            crashed.cancel()
+            crashed.join()
+
+            // This time slow answers at once, live, and was called first.
+            val second = Steps()
+            val resumed = runDurably(raceProgram, second, store)
+
+            assertEquals("\"fast\"", resumed)
+            assertEquals(listOf("slow"), second.calls)
+        }
+
+    @Test
+    fun `Math random, crypto and Date now give the same values on replay`() =
+        runTest(timeout = 20.seconds) {
+            val program =
+                """
+                const before = [Math.random(), Date.now(), crypto.randomUUID()]
+                await tools.step({ name: "x" })
+                return [...before, Math.random(), Date.now()]
+                """
+            val store = ObservedStore()
+            store.crashOnFinish = true
+            val _ = assertFailsWith<SimulatedCrash> { runDurably(program, Steps(), store) }
+            store.crashOnFinish = false
+
+            val replayed = runDurably(program, Steps(), store)
+
+            assertEquals(store.unrecordedOutput, replayed)
+            val values = Json.parseToJsonElement(replayed).jsonArray
+            val startEpochMs = checkNotNull(store.read(RUN_ID)).header.startEpochMs
+            assertEquals(startEpochMs, values[1].jsonPrimitive.long)
+            assertEquals(startEpochMs, values[4].jsonPrimitive.long, "Date.now does not advance within a run")
+            assertNotEquals(values[0], values[3])
+            val otherRun = runDurably(program, Steps(), InMemoryJournalStore(), "another-run")
+            assertNotEquals(replayed, otherRun, "each run gets a seed of its own")
+        }
+
+    @Test
+    fun `a finished run returns its output without running again`() =
+        runTest {
+            val store = InMemoryJournalStore()
+            val first = runDurably(parallelProgram, Steps(), store)
+
+            val steps = Steps()
+            val again = runDurably(parallelProgram, steps, store)
+
+            assertEquals(first, again)
+            assertEquals(emptyList(), steps.calls)
+        }
+
+    @Test
+    fun `a run whose owner was fenced out fails instead of delivering`() =
+        runTest(timeout = 20.seconds) {
+            val store = ObservedStore()
+            val steps = Steps("a")
+            val stale =
+                launch {
+                    val _ =
+                        assertFailsWith<FencedOutException> {
+                            runDurably("""return await tools.step({ name: "a" })""", steps, store)
+                        }
+                }
+            // Another owner takes the run over while a is running.
+            val _ = steps.started.first { "a" in it }
+            val takeover = store.acquire(checkNotNull(store.read(RUN_ID)).header, epoch = null)
+            val _ = steps.gates.getValue("a").complete(Unit)
+            stale.join()
+
+            assertEquals(2, takeover.epoch)
+            assertEquals(emptyList(), store.records())
+            assertNull(store.read(RUN_ID)?.output)
+        }
+
+    @Test
+    fun `another program under a journaled run id is rejected without taking the run over`() =
+        runTest {
+            val store = InMemoryJournalStore()
+            val _ = runDurably("""return tools.step({ name: "a" })""", Steps(), store)
+
+            val _ =
+                assertFailsWith<ProgramMismatchException> {
+                    runDurably("""return tools.step({ name: "b" })""", Steps(), store)
+                }
+
+            assertEquals(1, store.read(RUN_ID)?.epoch)
+        }
+
+    @Test
+    fun `a replay that calls something other than the journal recorded fails`() =
+        runTest {
+            val program = """return tools.step({ name: "a" })"""
+            val store = InMemoryJournalStore()
+            val header = JournalHeader(RUN_ID, programHash(program, listOf("step")), seed = 1, startEpochMs = 0)
+            val epoch = store.acquire(header, epoch = null).epoch
+            store.append(RUN_ID, epoch, JournalRecord(0, 0, "step", """{"name":"b"}""", CallResult.Success("\"b\"")))
+
+            val _ = assertFailsWith<ReplayDivergedException> { runDurably(program, Steps(), store) }
+        }
+
+    @Test
+    fun `holding results for delivery order does not stall parallel calls`() =
+        runTest(timeout = 20.seconds) {
+            val program =
+                """
+                return Promise.all([tools.step({ name: "a" }), tools.step({ name: "b" }), tools.step({ name: "c" })])
+                """
+            val store = ObservedStore()
+            val steps = Steps("a", "b")
+            val run = launch { assertEquals("""["a","b","c"]""", runDurably(program, steps, store)) }
+
+            // c, called last, is journaled while a and b still run; then b, then a.
+            val _ = store.appends.first { it == 1 }
+            val _ = steps.gates.getValue("b").complete(Unit)
+            val _ = store.appends.first { it == 2 }
+            val _ = steps.gates.getValue("a").complete(Unit)
+            run.join()
+
+            assertEquals(listOf("c", "b", "a"), store.records().map { it.result.json() })
+        }
+}
+
+private fun CallResult.json(): String =
+    when (this) {
+        is CallResult.Success -> Json.parseToJsonElement(json).jsonPrimitive.content
+        is CallResult.Failure -> message
+    }
