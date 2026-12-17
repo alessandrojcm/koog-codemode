@@ -28,6 +28,8 @@ include(":examples:calculator")
 include(":examples:tone")
 include(":examples:guesser")
 include(":examples:durable")
+// Koog's Banking notebook, ported to code mode with durable transfers.
+include(":examples:banking")
 // What the examples share: OpenCode Go for live runs.
 include(":examples:support")
 
