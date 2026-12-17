@@ -90,6 +90,7 @@ pub struct ProgramError {
 pub struct CodeModeRuntime {
     runtime: Runtime,
     abort: Abort,
+    sequencers: Arc<Sequencers>,
 }
 
 #[uniffi::export]
@@ -104,40 +105,15 @@ impl CodeModeRuntime {
         timeout_ms: Option<u64>,
         determinism: Option<Determinism>,
     ) -> Arc<Self> {
-        let mut runtime = Runtime::make()
-            .globals(move |_run| {
-                // Per run: delivery order is counted within one run.
-                let sequencer = Arc::new(Sequencer::default());
-                let tools = tool_names.iter().map(|name| {
-                    let function = tool_function(name.clone(), Arc::clone(&host), Arc::clone(&sequencer));
-                    (name.clone(), HostValue::from(function))
-                });
-                [("tools", HostValue::object(tools))]
-            })
-            .limits(Limits {
-                timeout_ms,
-                ..Limits::default()
-            });
-        if let Some(determinism) = determinism {
-            // Milliseconds since 1970 are exact in an f64 for the next 285,000 years.
-            let start = determinism.start_epoch_ms as f64;
-            runtime = runtime
-                .random(SeededRandom::new(determinism.seed))
-                .clock(FixedClock::utc(start));
-        }
-        Arc::new(Self {
-            runtime,
-            abort: Abort::default(),
-        })
+        Self::make(tool_names, host, timeout_ms, determinism, true)
     }
 
     /// Compiles and runs `code`. Top-level `await` and `return` are allowed; a syntax error is a failed outcome, not
     /// an exception. `run_id` names the run's call keys; a random one by default.
     pub async fn execute(&self, code: String, run_id: Option<String>) -> ProgramOutcome {
-        let options = match run_id {
-            Some(id) => ProgramOptions::new().run_id(id),
-            None => ProgramOptions::new(),
-        };
+        let run_id = run_id.unwrap_or_else(new_run_id);
+        let _sequencer = self.sequencers.hold(&run_id);
+        let options = ProgramOptions::new().run_id(run_id.clone());
         let mut program = std::pin::pin!(self.runtime.execute_async(code.as_str(), &options));
         // Dropping the program drops its pending host calls with it.
         let finished = poll_fn(|cx| {
@@ -177,6 +153,50 @@ impl CodeModeRuntime {
     pub fn abort(&self) {
         self.abort.request();
     }
+}
+
+impl CodeModeRuntime {
+    /// [`CodeModeRuntime::new`], choosing whether long stretches of compute move to a worker thread
+    /// ([`Runtime::offload`]); `new` leaves psychoscript's default, `true`. Tests turn it off to decide exactly what a
+    /// poll of the run does.
+    fn make(
+        tool_names: Vec<String>,
+        host: Arc<dyn ToolHost>,
+        timeout_ms: Option<u64>,
+        determinism: Option<Determinism>,
+        offload: bool,
+    ) -> Arc<Self> {
+        let sequencers = Arc::new(Sequencers::default());
+        let run_sequencers = Arc::clone(&sequencers);
+        let mut runtime = Runtime::make()
+            // Called for each run, and again whenever psychoscript restores a run into a fresh VM.
+            .globals(move |run| {
+                let sequencer = run_sequencers.of(run.id());
+                let tools = tool_names.iter().map(|name| {
+                    let function = tool_function(name.clone(), Arc::clone(&host), Arc::clone(&sequencer));
+                    (name.clone(), HostValue::from(function))
+                });
+                [("tools", HostValue::object(tools))]
+            })
+            .limits(Limits {
+                timeout_ms,
+                ..Limits::default()
+            })
+            .offload(offload);
+        if let Some(determinism) = determinism {
+            // Milliseconds since 1970 are exact in an f64 for the next 285,000 years.
+            let start = determinism.start_epoch_ms as f64;
+            runtime = runtime
+                .random(SeededRandom::new(determinism.seed))
+                .clock(FixedClock::utc(start));
+        }
+        Arc::new(Self {
+            runtime,
+            abort: Abort::default(),
+            sequencers,
+        })
+    }
+
 }
 
 fn failed(kind: &str, message: String) -> ProgramOutcome {
@@ -271,6 +291,61 @@ impl Sequencer {
     }
 }
 
+/// The [`Sequencer`] of each run in progress, by run id. A run's sequencer outlives the VM it started in: psychoscript
+/// builds a run's globals again when it restores the run into a fresh VM (a resume, or its round-trip test mode), and
+/// the turn must carry on where it was, not start again at 0.
+#[derive(Default)]
+struct Sequencers {
+    runs: Mutex<HashMap<String, Arc<Sequencer>>>,
+    /// How many times a run's globals were built, which tests compare with the runs they made.
+    #[cfg(test)]
+    built: std::sync::atomic::AtomicUsize,
+}
+
+impl Sequencers {
+    fn lock(&self) -> MutexGuard<'_, HashMap<String, Arc<Sequencer>>> {
+        self.runs.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// `run_id`'s sequencer, made on first use.
+    fn of(&self, run_id: &str) -> Arc<Sequencer> {
+        #[cfg(test)]
+        self.built.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Arc::clone(self.lock().entry(run_id.to_owned()).or_default())
+    }
+
+    /// Keeps `run_id`'s sequencer until the guard is dropped, when the run has ended.
+    fn hold<'a>(&'a self, run_id: &'a str) -> impl Drop + 'a {
+        struct Held<'a>(&'a Sequencers, &'a str);
+        impl Drop for Held<'_> {
+            fn drop(&mut self) {
+                self.0.lock().remove(self.1);
+            }
+        }
+        Held(self, run_id)
+    }
+}
+
+/// A run id for a run given none: 32 hex digits, unique within the process and unlikely to repeat across processes.
+fn new_run_id() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let count = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_nanos());
+    // `RandomState` is seeded randomly per process.
+    let half = |salt: u64| {
+        let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+        hasher.write_u64(salt);
+        hasher.write_u64(count);
+        hasher.write_u128(nanos);
+        hasher.finish()
+    };
+    format!("{:016x}{:016x}", half(1), half(2))
+}
+
 /// A request to end a run, checked each time the run is polled.
 #[derive(Default)]
 struct Abort {
@@ -301,3 +376,6 @@ impl Abort {
         }
     }
 }
+
+#[cfg(test)]
+mod delivery_order_tests;
