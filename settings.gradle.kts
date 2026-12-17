@@ -30,6 +30,8 @@ include(":examples:guesser")
 include(":examples:durable")
 // Koog's Banking notebook, ported to code mode with durable transfers.
 include(":examples:banking")
+// Koog's SubgraphWithTask project generator in code mode, with durable side effects.
+include(":examples:projectgen")
 // What the examples share: OpenCode Go for live runs.
 include(":examples:support")
 

@@ -96,3 +96,15 @@ usage = '''
 arg "[request]" help="User request; omit to run the notebook demo prompts"
 '''
 run = 'fnox exec -- gradle --quiet :examples:banking:run --args="${usage_request:-}"'
+
+[tasks.projectgen]
+description = "Run the project generator example against OpenCode Go (key from fnox), in a temporary directory"
+usage = '''
+flag "--deepseek" help="Use DeepSeek V4.1 Flash instead of Hy4 Flash"
+arg "[request]" help="The project to generate; omit for a Kotlin hello-world app"
+'''
+run = '''
+args="${usage_request:-}"
+if [ "${usage_deepseek:-false}" = "true" ]; then args="--deepseek $args"; fi
+fnox exec -- gradle --quiet :examples:projectgen:run --args="$args"
+'''
