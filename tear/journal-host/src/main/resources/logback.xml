@@ -1,0 +1,13 @@
+<configuration>
+    <!-- zonky logs initdb's and postgres's output at INFO; only warnings matter, on stderr, which tear attaches to a
+         failure. -->
+    <appender name="STDERR" class="ch.qos.logback.core.ConsoleAppender">
+        <target>System.err</target>
+        <encoder>
+            <pattern>%d{HH:mm:ss.SSS} %-5level %logger{36} - %msg%n</pattern>
+        </encoder>
+    </appender>
+    <root level="WARN">
+        <appender-ref ref="STDERR"/>
+    </root>
+</configuration>

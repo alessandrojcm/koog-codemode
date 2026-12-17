@@ -1,0 +1,2 @@
+dev.alessandrojcm.codemode.tear.journal.InMemoryFactory
+dev.alessandrojcm.codemode.tear.journal.JdbcFactory

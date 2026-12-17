@@ -49,6 +49,37 @@ PSYCHOSCRIPT_ROUNDTRIP=0 cargo test --release --locked --quiet
 PSYCHOSCRIPT_ROUNDTRIP=1 cargo test --release --locked --quiet
 '''
 
+[tasks."tear:fetch"]
+description = "Unpack tear's Kotlin host helper (tear 0.4.0's source, checked by hash) into tear/build for tear/journal-host"
+run = '''
+set -eu
+dir=tear/build/tear-0.4.0
+if [ -d "$dir/hosts/kotlin" ]; then exit 0; fi
+mkdir -p tear/build
+archive=tear/build/tear-0.4.0.tar.gz
+curl -fsSL -o "$archive" https://github.com/anomalyco/tear/archive/refs/tags/v0.4.0.tar.gz
+sum=$( (sha256sum "$archive" 2>/dev/null || shasum -a 256 "$archive") | cut -d' ' -f1)
+if [ "$sum" != "72aa43bdb9f40b0cd5470c9356ceb56b3edf2977276dd062fcfeb8c998a3e4ce" ]; then
+  echo "tear's source archive has SHA-256 $sum, not the one pinned in mise.toml" >&2
+  exit 1
+fi
+tar -xzf "$archive" -C tear/build tear-0.4.0/hosts/kotlin
+rm "$archive"
+'''
+
+[tasks."tear:journal"]
+description = "tear model test of the JournalStore contract (tear/journal-host) against one store"
+depends = ["tear:fetch"]
+tools = { "github:anomalyco/tear" = "0.4.0" }
+usage = '''
+arg "[store]" default="in-memory" help="The store's JournalStoreFactory name: in-memory, jdbc, or one you add"
+arg "[runs]" default="200" help="Trials to run"
+'''
+run = '''
+gradle --quiet -p tear/journal-host installDist
+tear test --host "tear/journal-host/build/install/journal-host/bin/journal-host ${usage_store}" --runs "${usage_runs}"
+'''
+
 [tasks.calculator]
 description = "Run the calculator example against OpenCode Go (key from fnox)"
 usage = '''
