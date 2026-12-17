@@ -22,10 +22,11 @@ rootProject.name = "koog-codemode"
 // The native library and its generated UniFFI bindings: an implementation detail of the root project, the library.
 include(":ffi")
 
-// The examples, built and tested with the library: the calculator, a tone-analysis fan-out, and durable code mode
-// failing over between nodes.
+// The examples, built and tested with the library: the calculator, a tone-analysis fan-out, the number-guessing agent,
+// and durable code mode failing over between nodes.
 include(":examples:calculator")
 include(":examples:tone")
+include(":examples:guesser")
 include(":examples:durable")
 // What the examples share: OpenCode Go for live runs.
 include(":examples:support")
