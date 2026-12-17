@@ -4,6 +4,8 @@ gradle = "9.9.4"
 ktlint = "2.0.0"
 # Builds the native library (ffi/rust): psychoscript and its UniFFI bindings.
 rust = "1.100.1"
+# Loads OPENCODE_KEY (from the keychain, see fnox.toml) for the calculator example's live runs.
+fnox = "1.53.0"
 
 [env]
 # Keep Gradle output terse and stable for humans and agents alike.
@@ -34,3 +36,23 @@ run = "gradle --quiet test"
 description = "The gate: format check, compile, lint and test. Run before declaring work done."
 depends = ["fmt:check"]
 run = "gradle --quiet check"
+
+[tasks.calculator]
+description = "Run the calculator example against OpenCode Go (key from fnox)"
+usage = '''
+flag "--code-mode" help="Have the agent write one program that calls the tools instead of calling them one by one"
+arg "[expression]" help="Expression to evaluate; omit to run the notebook demo prompts"
+'''
+run = '''
+args="${usage_expression:-}"
+if [ "${usage_code_mode:-false}" = "true" ]; then args="--code-mode $args"; fi
+fnox exec -- gradle --quiet :examples:calculator:run --args="$args"
+'''
+
+[tasks."calculator:compare"]
+description = "Solve one problem with and without code mode against OpenCode Go, comparing time, tokens and tool calls"
+usage = '''
+arg "[runs]" help="Runs per mode (default 3)"
+arg "[modes]..." help="Modes to run: TOOL_CALLING, CODE_MODE (default both)"
+'''
+run = 'fnox exec -- gradle --quiet :examples:calculator:compare --args="${usage_runs:-} ${usage_modes:-}"'

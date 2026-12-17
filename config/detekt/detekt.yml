@@ -71,10 +71,12 @@ style:
         value: 'STOPSHIP'
   ForbiddenMethodCall:
     active: true
+    # The example's CLI entry points own stdout; the library and everything else must return values or log.
+    excludes: ['**/examples/*/src/main/**/Main.kt', '**/examples/*/src/main/**/Compare.kt']
     methods:
-      - reason: 'A library does not own stdout. Return a value or use a logger.'
+      - reason: 'Only the CLI entry points of examples (Main.kt, Compare.kt) write to stdout. Return a value or log.'
         value: 'kotlin.io.print'
-      - reason: 'A library does not own stdout. Return a value or use a logger.'
+      - reason: 'Only the CLI entry points of examples (Main.kt, Compare.kt) write to stdout. Return a value or log.'
         value: 'kotlin.io.println'
       - reason: 'Blocks a thread. Use structured concurrency (suspend functions) instead.'
         value: 'kotlinx.coroutines.runBlocking'

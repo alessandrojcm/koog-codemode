@@ -8,7 +8,7 @@ tracing and OpenTelemetry see it like any other tool call.
 
 When a task has many dependent steps, this saves most of the LLM round trips. On a 40-step arithmetic problem with
 DeepSeek V4.1 Flash, code mode took 3 LLM calls instead of 39. It ran about 13 times faster and cost about 11 to 16
-times less.
+times less. The [calculator example](#example) reproduces this.
 
 ## Use
 
@@ -57,6 +57,25 @@ Telling the LLM in the system prompt to do all of its work in one program for `r
 Each program call appears as its own tool event and `execute_tool <name>` span, in the same node as the `run_code`
 call, not nested under it.
 
+## Example
+
+`examples/calculator` ports Koog's Calculator notebook. It runs either with plain tool calling, as the notebook does,
+or in code mode, against [OpenCode Go](https://opencode.ai/docs/console/go/). It shows a complete setup: the tool
+registry, a code-mode subgraph, and event handlers that print each tool call, including the calls a program makes.
+Its tests use Koog's mock executor and need no network.
+
+Live runs need an OpenCode Go key in `OPENCODE_KEY`. The mise tasks read it from the keychain through fnox
+(`fnox.toml`):
+
+```sh
+mise run calculator --code-mode "(10 + 20) * (5 + 5) / (2 - 11)"
+mise run calculator:compare 3   # one multi-step problem, 3 runs per mode
+```
+
+Without mise, run `OPENCODE_KEY=... ./gradlew :examples:calculator:run --args="--code-mode <expression>"`. For the
+comparison, run `:examples:calculator:compare --args="<runs> [TOOL_CALLING|CODE_MODE]"`. The comparison prints wall
+time, LLM calls, tool calls, tokens and an estimated cost for each run.
+
 ## Depend on it
 
 Nothing is published. Use it through a Gradle composite build: check this repository out next to your project, then
@@ -83,6 +102,7 @@ system property `koog.codemode.library` at a `koog_codemode` library built for t
 ## Layout
 
 - `src/`: the Koog API.
+- `examples/calculator`: the calculator example.
 - `ffi/`: the native library. `ffi/rust` is a Rust crate wrapping psychoscript. Its Kotlin bindings are generated
   with UniFFI's JNI backend at build time, and `NativeLibrary` loads the library from the JAR.
 
