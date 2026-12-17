@@ -25,8 +25,14 @@ include(":ffi")
 // The calculator example, built and tested with the library.
 include(":examples:calculator")
 
-// The Temporal supervisor adapter, published as koog-codemode-temporal.
-include(":temporal")
+// The adapter modules are named after their artifacts, so that a composite build (`includeBuild`), which substitutes
+// projects by `group:projectName`, resolves `dev.alessandrojcm:koog-codemode-<adapter>` with no substitution rules.
+// Their directories keep the short names.
+
+// The Temporal supervisor adapter.
+include(":koog-codemode-temporal")
+project(":koog-codemode-temporal").projectDir = file("temporal")
 
 // The JDBC (PostgreSQL) journal and snapshot stores, for durable program runs shared by several nodes.
-include(":jdbc")
+include(":koog-codemode-jdbc")
+project(":koog-codemode-jdbc").projectDir = file("jdbc")

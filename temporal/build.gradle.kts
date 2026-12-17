@@ -3,7 +3,8 @@ import org.jetbrains.kotlin.gradle.ExperimentalKotlinGradlePluginApi
 import org.jetbrains.kotlin.gradle.dsl.ReturnValueCheckerMode
 
 // The Temporal supervisor adapter (ADR 0002): runs each supervised agent session as a Temporal workflow with one
-// heartbeating activity, so any worker node can take a session over when the node running it dies.
+// heartbeating activity, so any worker node can take a session over when the node running it dies. Other builds use it
+// as `dev.alessandrojcm:koog-codemode-temporal` (the project's name; see settings.gradle.kts).
 plugins {
     kotlin("jvm")
     kotlin("plugin.serialization")
@@ -13,11 +14,6 @@ plugins {
 
 group = "dev.alessandrojcm"
 version = "0.1.0"
-
-// Published as `dev.alessandrojcm:koog-codemode-temporal`; the project path stays `:temporal`.
-base {
-    archivesName = "koog-codemode-temporal"
-}
 
 kotlin {
     jvmToolchain(27)

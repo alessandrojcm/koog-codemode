@@ -31,8 +31,8 @@ agent again. Cancelling `run`'s caller stops waiting and leaves the session runn
 ## How it works
 
 - A session is one workflow, with id `koog-codemode-session:<sessionId>`. It schedules one activity, which runs the
-  agent with `Attempt(sessionId, n)` in its coroutine context. `n` is Temporal's activity attempt number and is the
-  **epoch** the session's durable program runs acquire their journals with.
+  agent with `Attempt(sessionId, n, epoch = n)` in its coroutine context. `n` is Temporal's activity attempt number,
+  and also the **epoch** the session's durable program runs acquire their journals with.
 - The activity's thread heartbeats while the agent runs in a coroutine. When a node dies, its heartbeats stop and
   Temporal retries the activity on another worker after the heartbeat timeout. When Temporal cancels or times out an
   attempt, or the worker shuts down, the next heartbeat cancels the agent's coroutine.
@@ -46,14 +46,12 @@ agent again. Cancelling `run`'s caller stops waiting and leaves the session runn
 
 ## Depend on it
 
-Through a composite build, as for the library. Gradle identifies included projects by project name, so substitute the
-artifact explicitly:
+Through a composite build, as for the library (see the main README). With `includeBuild("../koog-codemode")` in your
+settings, add:
 
 ```kotlin
-includeBuild("../koog-codemode") {
-    dependencySubstitution {
-        substitute(module("dev.alessandrojcm:koog-codemode-temporal")).using(project(":temporal"))
-    }
+dependencies {
+    implementation("dev.alessandrojcm:koog-codemode-temporal:0.1.0")
 }
 ```
 

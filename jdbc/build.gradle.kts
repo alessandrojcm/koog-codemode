@@ -3,7 +3,7 @@ import org.jetbrains.kotlin.gradle.ExperimentalKotlinGradlePluginApi
 import org.jetbrains.kotlin.gradle.dsl.ReturnValueCheckerMode
 
 // The JDBC adapter: a JournalStore and a SnapshotStore on PostgreSQL, for durable program runs shared by several
-// nodes. Other builds use it as `dev.alessandrojcm:koog-codemode-jdbc`.
+// nodes. Other builds use it as `dev.alessandrojcm:koog-codemode-jdbc` (the project's name; see settings.gradle.kts).
 plugins {
     kotlin("jvm")
     id("dev.detekt")
@@ -12,10 +12,6 @@ plugins {
 
 group = "dev.alessandrojcm"
 version = "0.1.0"
-
-base {
-    archivesName = "koog-codemode-jdbc"
-}
 
 kotlin {
     jvmToolchain(27)
