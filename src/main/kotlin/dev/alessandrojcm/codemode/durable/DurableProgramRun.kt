@@ -1,11 +1,22 @@
 package dev.alessandrojcm.codemode.durable
 
+import ai.koog.agents.core.tools.ToolDescriptor
+import ai.koog.agents.core.tools.ToolParameterDescriptor
+import ai.koog.agents.core.tools.ToolParameterType
 import dev.alessandrojcm.codemode.ffi.Determinism
 import dev.alessandrojcm.codemode.ffi.ToolOutcome
 import dev.alessandrojcm.codemode.ffi.ToolReply
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 import kotlin.random.Random
@@ -46,7 +57,9 @@ internal class JournaledRun private constructor(
     journal: Journal,
 ) {
     val runId: String = journal.header.runId
-    private val epoch = journal.epoch
+
+    /** The epoch this process acquired the run with. */
+    val epoch: Long = journal.epoch
     val determinism = Determinism(journal.header.seed.toULong(), journal.header.startEpochMs)
 
     /** The journal's records by call id: the calls replay answers. */
@@ -55,6 +68,15 @@ internal class JournaledRun private constructor(
     /** Serializes appends, so seqs are assigned in the order records reach the journal. */
     private val appending = Mutex()
     private var nextSeq = journal.records.size.toLong()
+
+    private val replayedCalls = AtomicInteger()
+    private val liveCalls = AtomicInteger()
+
+    /** How many calls the journal has answered so far, without running them. */
+    val replayedCount: Int get() = replayedCalls.get()
+
+    /** How many calls have run live and been appended so far. */
+    val liveCount: Int get() = liveCalls.get()
 
     init {
         journal.records.forEachIndexed { index, record ->
@@ -87,6 +109,7 @@ internal class JournaledRun private constructor(
                     "the journal has ${recorded.tool}(${recorded.argsJson}), the program called $tool($argsJson)",
                 )
             }
+            val _ = replayedCalls.incrementAndGet()
             return reply(recorded.seq, recorded.result)
         }
         val result = live()
@@ -97,6 +120,7 @@ internal class JournaledRun private constructor(
                 nextSeq = seq + 1
                 seq
             }
+        val _ = liveCalls.incrementAndGet()
         return reply(seq, result)
     }
 
@@ -110,9 +134,10 @@ internal class JournaledRun private constructor(
 
     /** What acquiring a run found. */
     sealed interface Acquired {
-        /** The run had finished with [output]. */
+        /** The run had finished with [output]; acquiring it raised its epoch to [epoch]. */
         data class Finished(
             val output: String,
+            val epoch: Long,
         ) : Acquired
 
         /** The run is this process's to execute, replaying its journal. */
@@ -122,13 +147,13 @@ internal class JournaledRun private constructor(
     }
 
     companion object {
-        /** Acquires [durable]'s run for [code] with [toolNames]. */
+        /** Acquires [durable]'s run for [code] with [tools]. */
         suspend fun acquire(
             durable: DurableProgramRun,
             code: String,
-            toolNames: Collection<String>,
+            tools: Collection<ToolDescriptor>,
         ): Acquired {
-            val hash = programHash(code, toolNames)
+            val hash = programHash(code, tools)
             // Checked before acquiring too, so a mismatched program does not fence out the run's rightful owner.
             durable.store.read(durable.runId)?.checkProgram(hash)
             val header =
@@ -136,10 +161,8 @@ internal class JournaledRun private constructor(
             val journal = durable.store.acquire(header, durable.epoch)
             journal.checkProgram(hash)
             val output = journal.output
-            return if (output !=
-                null
-            ) {
-                Acquired.Finished(output)
+            return if (output != null) {
+                Acquired.Finished(output, journal.epoch)
             } else {
                 Acquired.Running(JournaledRun(durable.store, journal))
             }
@@ -164,16 +187,74 @@ internal fun CallResult.toOutcome(): ToolOutcome =
         is CallResult.Failure -> ToolOutcome.Failure(message)
     }
 
-/** SHA-256 of the program text and the set of tool names it may call. */
+/**
+ * SHA-256 of the program text and the schemas of the tools it may call: each tool's name and its parameters' names,
+ * whether they are required, and their types. Descriptions are left out, so rewording a tool's documentation does
+ * not strand its journaled runs; renaming a tool or changing a parameter does. Neither the order of [tools] nor the
+ * order of a tool's or an object's parameters changes the hash.
+ */
 internal fun programHash(
     code: String,
-    toolNames: Collection<String>,
+    tools: Collection<ToolDescriptor>,
 ): String {
-    val digest = MessageDigest.getInstance("SHA-256")
-    digest.update(code.toByteArray())
-    toolNames.toSortedSet().forEach { name ->
-        digest.update(0)
-        digest.update(name.toByteArray())
-    }
-    return digest.digest().toHexString()
+    val schema =
+        buildJsonObject {
+            put("program", code)
+            put("tools", JsonArray(tools.sortedBy { it.name }.map { it.schema() }))
+        }
+    return MessageDigest.getInstance("SHA-256").digest(schema.toString().toByteArray()).toHexString()
 }
+
+private fun ToolDescriptor.schema(): JsonElement =
+    buildJsonObject {
+        put("name", name)
+        put("required", requiredParameters.schema())
+        put("optional", optionalParameters.schema())
+    }
+
+private fun List<ToolParameterDescriptor>.schema(): JsonElement =
+    JsonArray(
+        sortedBy { it.name }.map { parameter ->
+            buildJsonArray {
+                add(JsonPrimitive(parameter.name))
+                add(parameter.type.schema())
+            }
+        },
+    )
+
+private fun ToolParameterType.schema(): JsonElement =
+    when (this) {
+        ToolParameterType.String,
+        ToolParameterType.Null,
+        ToolParameterType.Integer,
+        ToolParameterType.Float,
+        ToolParameterType.Boolean,
+        -> {
+            JsonPrimitive(name)
+        }
+
+        is ToolParameterType.Enum -> {
+            buildJsonObject {
+                put("enum", JsonArray(entries.sorted().map(::JsonPrimitive)))
+            }
+        }
+
+        is ToolParameterType.List -> {
+            buildJsonObject { put("items", itemsType.schema()) }
+        }
+
+        is ToolParameterType.AnyOf -> {
+            buildJsonObject {
+                put("anyOf", JsonArray(types.map { it.type.schema() }.sortedBy { it.toString() }))
+            }
+        }
+
+        is ToolParameterType.Object -> {
+            buildJsonObject {
+                put("properties", properties.schema())
+                put("required", JsonArray(requiredProperties.sorted().map(::JsonPrimitive)))
+                put("additionalProperties", additionalProperties?.let(::JsonPrimitive) ?: JsonNull)
+                put("additionalPropertiesType", additionalPropertiesType?.schema() ?: JsonNull)
+            }
+        }
+    }

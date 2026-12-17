@@ -9,7 +9,7 @@ One execution of an LLM-written program, inside a single code-mode node, identif
 _Avoid_: execution, job
 
 **Run id**:
-The identity of one **program run**, unique per `run_code` call; planned as `<sessionId>:<run_code tool-call id>`.
+The identity of one **program run**, unique per `run_code` call: `<sessionId>:<run_code tool-call id>`.
 _Avoid_: execution id, workflow id, session id
 
 **Call key**:

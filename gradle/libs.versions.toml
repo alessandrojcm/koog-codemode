@@ -21,6 +21,7 @@ koog-agents-core = { module = "ai.koog:agents-core", version.ref = "koog" }
 koog-agents-test = { module = "ai.koog:agents-test", version.ref = "koog" }
 koog-agents-features-event-handler = { module = "ai.koog:agents-features-event-handler", version.ref = "koog" }
 koog-agents-features-opentelemetry = { module = "ai.koog:agents-features-opentelemetry", version.ref = "koog" }
+koog-agents-features-snapshot = { module = "ai.koog:agents-features-snapshot", version.ref = "koog" }
 kotlinx-coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "coroutines" }
 kotlinx-coroutines-test = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-test", version.ref = "coroutines" }
 temporal-sdk = { module = "io.temporal:temporal-sdk", version.ref = "temporal" }

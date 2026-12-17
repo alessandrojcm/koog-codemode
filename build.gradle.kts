@@ -36,6 +36,8 @@ dependencies {
     api(libs.kotlinx.coroutines.core)
     // The FFI types stay off consumers' compile classpath.
     implementation(project(":ffi"))
+    // Only ProgramRunSpanAdapter uses it, and only agents that install OpenTelemetry load that class.
+    compileOnly(libs.koog.agents.features.opentelemetry)
 
     testFixturesApi(kotlin("test-junit5"))
     testFixturesApi(libs.kotlinx.coroutines.test)
@@ -45,6 +47,7 @@ dependencies {
     testImplementation(libs.koog.agents.test)
     testImplementation(libs.koog.agents.features.event.handler)
     testImplementation(libs.koog.agents.features.opentelemetry)
+    testImplementation(libs.koog.agents.features.snapshot)
 }
 
 tasks.test {
