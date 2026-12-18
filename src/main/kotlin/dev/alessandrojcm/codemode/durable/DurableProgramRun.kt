@@ -42,7 +42,9 @@ import kotlin.time.Clock
  *
  * On replay, a call whose call key is journaled gets its recorded result without the tool running, in the recorded
  * delivery order; the first call with no record, and every call after it, runs live and is appended. A run that
- * finished returns its recorded output without running at all. `Math.random`, `crypto` and `Date.now` come from the
+ * finished returns its recorded output without running at all, even when [epoch] is too low to acquire it: a finished
+ * journal takes no more writes, so there is no owner to fence. Call keys are `<runId>:<generation>:<callId>`, with the
+ * [generation][JournalHeader.generation] of the run's journal. `Math.random`, `crypto` and `Date.now` come from the
  * journal's header, so they give the same values on replay; `Date.now` never advances during a run.
  *
  * Each execution acquires the run with a new epoch, fencing out any earlier owner: [epoch] `null` takes the next one,
@@ -106,6 +108,12 @@ internal class JournaledRun private constructor(
 ) {
     val runId: String = journal.header.runId
 
+    /**
+     * What every call key of this run starts with, `<runId>:<generation>`: the generation tells this journal's calls
+     * from those of a journal the run id had before it was deleted.
+     */
+    private val keyPrefix: String = "$runId:${journal.header.generation}"
+
     /** The epoch this process acquired the run with. */
     val epoch: Long = journal.epoch
     val determinism = Determinism(journal.header.seed.toULong(), journal.header.startEpochMs)
@@ -127,6 +135,7 @@ internal class JournaledRun private constructor(
     private val appended = mutableListOf<JournalRecord>()
 
     private val replayedCalls = AtomicInteger()
+    private val startedCalls = AtomicInteger()
     private val liveCalls = AtomicInteger()
 
     /** How many calls the journal has answered so far, without running them. */
@@ -134,6 +143,9 @@ internal class JournaledRun private constructor(
 
     /** How many calls have run live and been appended so far. */
     val liveCount: Int get() = liveCalls.get()
+
+    /** How many calls started to run live but have no record yet: still running, failed to append, or cut off. */
+    val unjournaledCount: Int get() = startedCalls.get() - liveCalls.get()
 
     /** How many results the snapshot this run resumed from had delivered, once it has started from one. */
     @Volatile
@@ -213,6 +225,7 @@ internal class JournaledRun private constructor(
             val _ = replayedCalls.incrementAndGet()
             return reply(recorded.seq, recorded.result)
         }
+        val _ = startedCalls.incrementAndGet()
         val result = live()
         val seq =
             appending.withLock {
@@ -241,12 +254,12 @@ internal class JournaledRun private constructor(
         val durable =
             if (snapshotting == null) {
                 val options = DurableOptions(journaled.toULong(), snapshotEvery = null, resume = null)
-                runtime.abortingOnCancel { executeDurable(code, runId, options, NoSnapshots) }
+                runtime.abortingOnCancel { executeDurable(code, keyPrefix, options, NoSnapshots) }
             } else {
                 val options = snapshotting.options(journaled)
                 snapshotting
                     .writing({ nextSeq }) { sink ->
-                        runtime.abortingOnCancel { executeDurable(code, runId, options, sink) }
+                        runtime.abortingOnCancel { executeDurable(code, keyPrefix, options, sink) }
                     }.also { snapshotting.started(it.start) }
             }
         (durable.start as? RunStart.FromSnapshot)?.let { resumedFromSnapshot = it.delivered.toLong() }
@@ -289,14 +302,17 @@ internal class JournaledRun private constructor(
     }
 
     private fun callIdOf(callKey: String): Long {
-        val prefix = "$runId:"
+        val prefix = "$keyPrefix:"
         check(callKey.startsWith(prefix)) { "Call key $callKey does not belong to program run $runId" }
         return callKey.removePrefix(prefix).toLong()
     }
 
     /** What acquiring a run found. */
     sealed interface Acquired {
-        /** The run had finished with [result]; acquiring it raised its epoch to [epoch]. */
+        /**
+         * The run had finished with [result]. Acquiring it raised its epoch to [epoch]; or, if the acquire was fenced
+         * out, [epoch] is the run's current one.
+         */
         data class Finished(
             val result: ProgramResult,
             val epoch: Long,
@@ -320,7 +336,14 @@ internal class JournaledRun private constructor(
             durable.store.read(durable.runId)?.checkProgram(hash)
             val header =
                 JournalHeader(durable.runId, hash, Random.nextLong(), Clock.System.now().toEpochMilliseconds())
-            val journal = durable.store.acquire(header, durable.epoch)
+            val journal =
+                try {
+                    durable.store.acquire(header, durable.epoch)
+                } catch (fenced: FencedOutException) {
+                    // A finished run takes no more writes, so its output is safe to return to an owner whose epoch is
+                    // too low: an attempt numbered by a supervisor after an operator abandoned the run, for example.
+                    durable.store.read(durable.runId)?.takeIf { it.output != null } ?: throw fenced
+                }
             journal.checkProgram(hash)
             val output = journal.output
             return if (output != null) {

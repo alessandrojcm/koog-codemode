@@ -84,7 +84,8 @@ class BillingAgentTest {
             val (crashed, recovered) = process.reports.toList()
             assertIs<SimulatedCrash>(crashed.failure)
             // A live call counts once its result is journaled, so edsger's, in flight at the crash, doesn't.
-            assertEquals(ProgramRunReport(RUN_ID, 1, null, 0, 3, false, crashed.failure), crashed)
+            // The charge of edsger was in flight: applied, but cut off before the journal had it.
+            assertEquals(ProgramRunReport(RUN_ID, 1, null, 0, 3, false, crashed.failure, unjournaledCalls = 1), crashed)
             // The snapshot asked for after two results stops the run at its next step, by which time alan's result
             // may have arrived too: it covers two results or three. The journal replays whatever it doesn't cover.
             val snapshot = checkNotNull(recovered.resumedFromSnapshot)
@@ -115,12 +116,12 @@ class BillingAgentTest {
             assertEquals(2, second.llmCalls.get())
             assertEquals(INVOICES.map { it.first }, second.customers(1))
             assertEquals(ProgramRunReport(RUN_ID, 1, null, 0, 5, false, null), second.reports.single())
-            // The ledger caught the repeats only because the mock LLM gave the program's run_code call the same id,
-            // and so its calls the same keys. A real LLM gives a new id, and these four would be charged again.
-            assertEquals(
-                listOf(true, true, true, true, false),
-                second.executions.map { it.outcome.duplicate },
-            )
-            assertTrue(ledger.charges.all { it.idempotencyKey.startsWith(RUN_ID) })
+            // The new journal has a generation of its own, so its call keys are new although the mock LLM gave the
+            // run_code call the same id: the ledger can't tell the repeats, and the four customers charged before the
+            // crash are charged again. That is what losing the journal costs.
+            assertEquals(List(5) { false }, second.executions.map { it.outcome.duplicate })
+            val charged = second.executions.size + CRASH_AT_CHARGE
+            assertEquals(charged, ledger.charges.size)
+            assertTrue(ledger.charges.all { it.idempotencyKey.startsWith("$RUN_ID:") })
         }
 }

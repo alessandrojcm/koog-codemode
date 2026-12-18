@@ -91,7 +91,8 @@ class ToneAgentTest {
             assertEquals(CodeModeTool.NAME, toolsStarted.first())
             assertEquals(TONE_TOOLS.associateWith { 6 }, toolsStarted.drop(1).groupingBy { it }.eachCount())
 
-            // Each inner call's id is its call key, `<runId>:<callId>`: one program run, calls numbered from 0.
+            // Each inner call's id is its call key, `<runId>:<callId>` outside durable mode: one program run, calls
+            // numbered from 0.
             assertEquals(1, innerCallIds.map { it.substringBeforeLast(':') }.toSet().size)
             assertEquals((0..17).toSet(), innerCallIds.map { it.substringAfterLast(':').toInt() }.toSet())
 

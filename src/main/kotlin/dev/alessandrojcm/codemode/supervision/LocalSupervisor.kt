@@ -1,5 +1,6 @@
 package dev.alessandrojcm.codemode.supervision
 
+import dev.alessandrojcm.codemode.durable.DurableCodeModeSetupException
 import dev.alessandrojcm.codemode.durable.FencedOutException
 import dev.alessandrojcm.codemode.durable.ProgramMismatchException
 import dev.alessandrojcm.codemode.durable.ReplayDivergedException
@@ -43,7 +44,7 @@ import kotlin.coroutines.cancellation.CancellationException
  *
  * @param maxAttempts how many attempts a session gets per [run] that starts it, at least 1.
  * @param retryOn whether a failed attempt is worth retrying; by default, any failure but a fenced-out, mismatched or
- *   diverged program run (see [isRetryable]).
+ *   diverged program run, or durable code mode wired wrong (see [isRetryable]).
  * @param scope where sessions run; by default, a scope of this supervisor's own on [Dispatchers.Default].
  */
 public class LocalSupervisor(
@@ -136,11 +137,17 @@ public class LocalSupervisor(
 
         /**
          * [LocalSupervisor]'s default retry predicate: `false` if [failure] or one of its causes is a
-         * [FencedOutException] (a later attempt owns the run), a [ProgramMismatchException] or a
-         * [ReplayDivergedException] (running again would fail the same way); `true` for anything else.
+         * [FencedOutException] (a later attempt owns the run), a [ProgramMismatchException], a
+         * [ReplayDivergedException] or a [DurableCodeModeSetupException] (running again would fail the same way);
+         * `true` for anything else.
          */
         public fun isRetryable(failure: Throwable): Boolean =
             generateSequence(failure) { it.cause.takeIf { cause -> cause !== it } }
-                .none { it is FencedOutException || it is ProgramMismatchException || it is ReplayDivergedException }
+                .none {
+                    it is FencedOutException ||
+                        it is ProgramMismatchException ||
+                        it is ReplayDivergedException ||
+                        it is DurableCodeModeSetupException
+                }
     }
 }

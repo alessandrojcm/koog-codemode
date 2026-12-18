@@ -1,9 +1,10 @@
 package dev.alessandrojcm.codemode.durable
 
 /**
- * A [JournalStore] in this process's memory, the default: program runs survive a crashed or cancelled run within the
- * process, with no other infrastructure, and are lost with the process. It keeps every journal until [delete] removes
- * it; [DurableRuns.deleteFinished] removes the finished ones in bulk.
+ * A [JournalStore] in this process's memory: program runs survive a crashed or cancelled run within the process, with
+ * no other infrastructure, and are lost with the process. Give every agent instance that may recover a session the
+ * same instance. It keeps every journal until [delete] removes it; [DurableRuns.deleteFinished] removes the finished
+ * ones in bulk.
  */
 public class InMemoryJournalStore : JournalStore {
     private val journals = mutableMapOf<String, Journal>()
@@ -35,6 +36,9 @@ public class InMemoryJournalStore : JournalStore {
             check(journal.records.none { it.seq == record.seq }) {
                 "Program run $runId already has a record with seq ${record.seq}"
             }
+            check(journal.records.none { it.callId == record.callId }) {
+                "Program run $runId already has a record of call ${record.callId}"
+            }
             journals[runId] = journal.copy(records = journal.records + record)
         }
 
@@ -59,6 +63,22 @@ public class InMemoryJournalStore : JournalStore {
                 checkNotNull(journal.output) { "Program run $runId has not finished; abandon it before deleting it" }
             val _ = journals.remove(runId)
             true
+        }
+
+    override suspend fun deleteFinished(
+        prefix: String,
+        startedBeforeEpochMs: Long,
+    ): List<String> =
+        synchronized(lock) {
+            val deleted =
+                journals.values
+                    .filter { journal ->
+                        journal.header.runId.startsWith(prefix) &&
+                            journal.output != null &&
+                            journal.header.startEpochMs < startedBeforeEpochMs
+                    }.map { it.header.runId }
+            val _ = journals.keys.removeAll(deleted.toSet())
+            deleted
         }
 
     /** [runId]'s journal, if [epoch] may still write to it. */

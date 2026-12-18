@@ -60,7 +60,10 @@ The arguments and the result are kept as strings, so they read back byte for byt
 
 Nothing expires. Journals stay until you delete them (`RedisJournalStore.delete`, or the library's `DurableRuns`), and a
 finished run's snapshots are deleted by the library. `runIds` finds runs with `SCAN`, matching the run hashes of the
-prefix, so it walks the whole keyspace: use it for operations, not on a hot path.
+prefix, so it walks the whole keyspace: use it for operations, not on a hot path. `SCAN` isn't atomic, so a run created
+or deleted during it may or may not be listed, as the `JournalStore` contract allows. `deleteFinished` lists runs that
+way, then runs the delete script on each with the cutoff, without reading any records. The store takes a plain
+connection, standalone or Sentinel: it doesn't run on Redis Cluster, where `SCAN` would see one node only.
 
 ## Fencing and atomicity
 
@@ -152,12 +155,13 @@ Without mise, start any Redis and run `REDIS_URL=redis://localhost:6379 ./gradle
 Docker, or a Docker that runs Windows containers, they skip. On Colima, OrbStack or Rancher Desktop, the build points
 Testcontainers at the Docker CLI's current context when `DOCKER_HOST` is unset.
 
-- `RedisJournalStoreContractTest`, `RedisSnapshotStoreContractTest`: the library's contract suites.
+- `RedisJournalStoreContractTest`, `RedisSnapshotStoreContractTest`: the library's contract suites, including that a
+  caller with no dispatcher never resumes on Lettuce's event loop.
+- `RedisJournalStoreNodesTest`: the library's `JournalStoreNodesContract`. Two nodes with their own clients race
+  acquire, append, finish and delete over 40 runs, with null and explicit epochs. Each round leaves exactly one owner,
+  and every append that returned is in the journal. A stale owner's writes all land before the takeover or not at all,
+  reads during appends are consistent snapshots, and the stored keys always agree with each other.
 - `RedisJournalStoreTest`:
-  - Two nodes with their own clients race acquire, append and finish over 40 runs, with null and explicit epochs.
-    Each round leaves exactly one owner, and every append that returned is in the journal. A stale owner's writes all
-    land before the takeover or not at all, and the stored keys always agree with each other.
-  - Reads during appends are consistent snapshots.
   - Epochs above 2^53 stay exact, and `Long.MAX_VALUE` can't overflow.
   - Run ids with braces get keys of their own, and text and bytes round-trip exactly.
   - Script failures write nothing: out of memory (`maxmemory 1`), a key of the wrong type, and scripts flushed from

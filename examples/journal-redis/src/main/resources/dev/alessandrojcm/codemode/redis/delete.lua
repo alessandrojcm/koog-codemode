@@ -1,11 +1,13 @@
 #!lua
--- RedisJournalStore.delete: remove a run's journal if the run has finished.
+-- RedisJournalStore.delete and deleteFinished: remove a run's journal if the run has finished, and, for
+-- deleteFinished, started before a cutoff.
 --
 -- KEYS[1]  the run's hash
 -- KEYS[2]  the run's records
 -- KEYS[3]  the run's index
+-- ARGV[1]  the cutoff, in milliseconds since the Unix epoch: delete only a run whose startEpochMs is less; '' for any
 --
--- Returns {'ok'}, {'missing'} or {'running'}. Only {'ok'} deleted anything.
+-- Returns {'ok'}, {'missing'}, {'running'} or {'kept'} (started at or after the cutoff). Only {'ok'} deleted anything.
 
 local run, records, index = KEYS[1], KEYS[2], KEYS[3]
 
@@ -19,6 +21,11 @@ if redis.call('EXISTS', run) == 0 then
 end
 if redis.call('HEXISTS', run, 'output') == 0 then
   return {'running'}
+end
+-- Start times are milliseconds since 1970, far below 2^53, so Lua's doubles compare them exactly.
+local cutoff = ARGV[1]
+if cutoff ~= nil and cutoff ~= '' and tonumber(redis.call('HGET', run, 'startEpochMs')) >= tonumber(cutoff) then
+  return {'kept'}
 end
 
 redis.call('DEL', run, records, index)

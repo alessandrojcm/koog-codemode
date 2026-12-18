@@ -17,6 +17,7 @@ import ai.koog.prompt.llm.LLModel
 import ai.koog.prompt.params.LLMParams
 import ai.koog.utils.io.use
 import dev.alessandrojcm.codemode.CodeModeTool
+import dev.alessandrojcm.codemode.durable.InMemoryCallKeyLedger
 import dev.alessandrojcm.codemode.durable.ProgramRunReport
 import dev.alessandrojcm.codemode.supervision.Attempt
 import dev.alessandrojcm.codemode.supervision.LocalSupervisor
@@ -161,7 +162,7 @@ class ProjectGeneratorAgentTest {
             val crashed = AtomicBoolean()
             val llmCalls = AtomicInteger()
             val reports = ConcurrentLinkedQueue<ProgramRunReport>()
-            val ledger = EffectLedger()
+            val ledger = InMemoryCallKeyLedger()
             // The node dies once build.gradle.kts is written and recorded, before create_file answers: the call is in
             // flight, its result not journaled.
             val onEffect: suspend (Effect) -> Unit = { effect ->
@@ -194,7 +195,8 @@ class ProjectGeneratorAgentTest {
             val runId = "$SESSION:$GENERATE_CALL_ID"
             val (died, resumed) = reports.filter { it.runId == runId }
             assertIs<NodeCrash>(died.failure)
-            assertEquals(ProgramRunReport(runId, 1, null, 0, 2, false, died.failure), died)
+            // create_file(build.gradle.kts) ran but was cut off before its result reached the journal.
+            assertEquals(ProgramRunReport(runId, 1, null, 0, 2, false, died.failure, unjournaledCalls = 1), died)
             // The journal answered the first two calls; create_file(build.gradle.kts) ran again, answered by the
             // ledger with its first result, and the last call ran for the first time.
             assertEquals(ProgramRunReport(runId, 2, null, 2, 2, false, null), resumed)
@@ -203,7 +205,7 @@ class ProjectGeneratorAgentTest {
     @Test
     fun `Koog's own subgraphWithTask can't run run_code, so the LLM only reads an error`() =
         runTest {
-            val tools = ProjectGeneratorTools(root, EffectLedger())
+            val tools = ProjectGeneratorTools(root, InMemoryCallKeyLedger())
             val codeMode = CodeModeTool(tools.all.map { it.descriptor })
             val executor =
                 getMockExecutor {

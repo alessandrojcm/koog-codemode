@@ -27,6 +27,7 @@ import ai.koog.serialization.typeToken
 import ai.koog.utils.io.use
 import dev.alessandrojcm.codemode.durable.CallResult
 import dev.alessandrojcm.codemode.durable.DurableCodeMode
+import dev.alessandrojcm.codemode.durable.DurableCodeModeSetupException
 import dev.alessandrojcm.codemode.durable.FencedOutException
 import dev.alessandrojcm.codemode.durable.InMemoryJournalStore
 import dev.alessandrojcm.codemode.durable.InMemorySnapshotStore
@@ -45,6 +46,7 @@ import dev.alessandrojcm.codemode.supervision.LocalSupervisor
 import dev.alessandrojcm.codemode.supervision.SupervisedAgent
 import dev.alessandrojcm.codemode.supervision.SupervisedSessionFailedException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
@@ -145,6 +147,7 @@ private class Session(
     val journal: JournalStore = InMemoryJournalStore(),
     private val snapshots: SnapshotStore? = null,
     private val idCalls: Boolean = false,
+    private val persistence: Boolean = true,
     toolCalls: MockExecutorDSLBuilder.(CodeModeTool) -> Unit = {
         mockLLMToolCall(it, CodeModeTool.Args(PROGRAM), CALL_ID) onRequestEquals QUESTION
     },
@@ -174,7 +177,7 @@ private class Session(
                     tool(codeMode)
                 },
             installFeatures = {
-                install(Persistence) { storage = checkpoints }
+                if (persistence) install(Persistence) { storage = checkpoints }
                 install(DurableCodeMode) {
                     journal = this@Session.journal
                     snapshots = this@Session.snapshots
@@ -191,6 +194,16 @@ private class Session(
         listener: ProgramRunListener? = null,
         installFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
     ): String = agent(listener, installFeatures).use { it.run(QUESTION, SESSION) }
+
+    /** Runs the session under a [LocalSupervisor] in [scope], each attempt with a fresh agent. */
+    suspend fun supervise(scope: CoroutineScope): String =
+        LocalSupervisor(scope = scope).run(
+            SupervisedAgent("speller", String.serializer(), String.serializer()) { input, sessionId ->
+                agent().use { it.run(input, sessionId) }
+            },
+            SESSION,
+            QUESTION,
+        )
 
     private fun strategy() =
         strategy<String, String>("durable-code-mode") {
@@ -249,7 +262,8 @@ class DurableCodeModeAgentTest {
             assertEquals(listOf("a", "b", "c", "d").map { """{"name":"$it"}""" }, journal.records.map { it.argsJson })
             val (crashed, resumed) = session.reports.toList()
             assertIs<NodeCrash>(crashed.failure)
-            assertEquals(ProgramRunReport(RUN_ID, 1, null, 0, 2, false, crashed.failure), crashed)
+            // c was running when the node crashed: it ran, but only attempt 2 journaled it.
+            assertEquals(ProgramRunReport(RUN_ID, 1, null, 0, 2, false, crashed.failure, unjournaledCalls = 1), crashed)
             assertEquals(ProgramRunReport(RUN_ID, 2, null, 2, 2, false, null), resumed)
         }
 
@@ -337,17 +351,73 @@ class DurableCodeModeAgentTest {
         }
 
     @Test
-    fun `a run_code call without a tool-call id fails the agent run`() =
+    fun `a run_code call without a tool-call id fails the session at once, without retries`() =
         runTest(timeout = 30.seconds) {
             val session =
                 Session { codeMode ->
                     mockLLMToolCall(codeMode, CodeModeTool.Args(PROGRAM)) onRequestEquals QUESTION
                 }
 
-            val failure = assertFailsWith<IllegalStateException> { session.run() }
+            val failure = assertFailsWith<SupervisedSessionFailedException> { session.supervise(backgroundScope) }
 
-            assertEquals(true, failure.message?.contains("tool-call ids"), failure.message)
+            assertEquals(1, failure.attempts, "a missing id is not worth retrying")
+            val cause = assertIs<DurableCodeModeSetupException>(failure.cause)
+            assertEquals(true, cause.message?.contains("tool-call ids"), cause.message)
             assertEquals(emptyList(), session.letters.calls)
+        }
+
+    @Test
+    fun `durable code mode without Persistence fails the session at once, without retries`() =
+        runTest(timeout = 30.seconds) {
+            val session = Session(persistence = false)
+
+            val failure = assertFailsWith<SupervisedSessionFailedException> { session.supervise(backgroundScope) }
+
+            assertEquals(1, failure.attempts)
+            val cause = assertIs<DurableCodeModeSetupException>(failure.cause)
+            assertEquals(true, cause.message?.contains("Persistence"), cause.message)
+            assertEquals(emptyList(), session.letters.calls)
+            assertEquals(emptyList(), session.journal.runIds(""))
+        }
+
+    @Test
+    fun `a tool-call id reused by a later LLM response fails the agent run instead of replaying the first run`() =
+        runTest(timeout = 30.seconds) {
+            val session =
+                Session { codeMode ->
+                    mockLLMToolCall(codeMode, CodeModeTool.Args(PROGRAM), CALL_ID) onRequestEquals QUESTION
+                    // A provider that numbers tool calls per response gives the next one the same id.
+                    // The mock gives a tool call an id only for an exact match: the first program's result.
+                    mockLLMToolCall(codeMode, CodeModeTool.Args(PROGRAM), CALL_ID) onRequestEquals "\"abcd\""
+                }
+
+            val failure = assertFailsWith<DurableCodeModeSetupException> { session.run() }
+
+            assertEquals(true, failure.message?.contains("'$CALL_ID'"), failure.message)
+            assertEquals(listOf("a", "b", "c", "d"), session.letters.calls)
+            assertEquals(listOf(RUN_ID), session.journal.runIds(""))
+        }
+
+    @Test
+    fun `durable code mode without a journal store fails to install`() =
+        runTest(timeout = 30.seconds) {
+            val session = Session()
+
+            val failure =
+                assertFailsWith<IllegalArgumentException> {
+                    AIAgent(
+                        promptExecutor = getMockExecutor { mockLLMAnswer("done").asDefaultResponse },
+                        agentConfig = AIAgentConfig(prompt("test") {}, model, maxAgentIterations = 20),
+                        strategy = strategy<String, String>("empty") { edge(nodeStart forwardTo nodeFinish) },
+                        toolRegistry = ToolRegistry { tool(session.codeMode) },
+                        installFeatures = {
+                            install(Persistence) { storage = session.checkpoints }
+                            install(DurableCodeMode) {}
+                        },
+                    ).use { it.run(QUESTION, SESSION) }
+                }
+
+            assertEquals(true, failure.message?.contains("journal"), failure.message)
         }
 
     @Test

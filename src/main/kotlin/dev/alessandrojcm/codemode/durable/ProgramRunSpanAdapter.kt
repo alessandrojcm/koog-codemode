@@ -47,11 +47,12 @@ public class ProgramRunSpanAdapter(
 
     override fun onBeforeSpanFinished(span: GenAIAgentSpan) {
         if (span.type == SpanType.EXECUTE_TOOL) {
-            // A durable run's run id is `<agent run id>:<run_code tool-call id>`, the span's conversation and call ids.
+            // A durable run's run id comes from the agent run id and the run_code tool-call id: the span's conversation
+            // and call ids.
             val conversation = span.attributes.firstNotNullOfOrNull { (it as? GenAIAttributes.Conversation.Id)?.id }
             val callId = span.attributes.firstNotNullOfOrNull { (it as? GenAIAttributes.Tool.Call.Id)?.id }
             if (conversation != null && callId != null) {
-                reports.remove("$conversation:$callId")?.let { span.addAttributes(it.attributes()) }
+                reports.remove(DurableRuns.runId(conversation, callId))?.let { span.addAttributes(it.attributes()) }
             }
         }
         delegate?.onBeforeSpanFinished(span)

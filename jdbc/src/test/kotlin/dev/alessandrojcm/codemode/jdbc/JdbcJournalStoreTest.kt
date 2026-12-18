@@ -5,8 +5,6 @@ import dev.alessandrojcm.codemode.durable.FencedOutException
 import dev.alessandrojcm.codemode.durable.Journal
 import dev.alessandrojcm.codemode.durable.JournalHeader
 import dev.alessandrojcm.codemode.durable.JournalRecord
-import dev.alessandrojcm.codemode.durable.JournalStore
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
@@ -23,10 +21,12 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
-import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.seconds
 
-/** What the JournalStore contract can't check with one store: several nodes on one database, and failing writes. */
+/**
+ * What the JournalStore contracts can't check: failing writes, and the order of statements waiting on each other's
+ * locks. The node races are in [JdbcJournalStoreNodesTest].
+ */
 class JdbcJournalStoreTest {
     private fun header(runId: String): JournalHeader = JournalHeader(runId, "hash", 42, 1_700_000_000_000)
 
@@ -34,126 +34,6 @@ class JdbcJournalStoreTest {
         seq: Long,
         node: String = "node",
     ): JournalRecord = JournalRecord(seq, seq, node, """{"seq":$seq}""", CallResult.Success("$seq"))
-
-    /** What one node did as the owner of a run, the way the library would: replay, append the rest, finish. */
-    private data class Attempt(
-        val node: String,
-        val appended: Int,
-        val finished: Boolean,
-        val fencedOut: Boolean,
-        val foundFinished: Boolean,
-    )
-
-    private suspend fun JournalStore.runAs(
-        node: String,
-        runId: String,
-        epoch: Long?,
-        start: CompletableDeferred<Unit>,
-    ): Attempt {
-        start.await()
-        val journal =
-            try {
-                acquire(header(runId), epoch)
-            } catch (_: FencedOutException) {
-                null
-            }
-        return when {
-            journal == null -> Attempt(node, 0, finished = false, fencedOut = true, foundFinished = false)
-            journal.output != null -> Attempt(node, 0, finished = false, fencedOut = false, foundFinished = true)
-            else -> own(node, journal)
-        }
-    }
-
-    /** Appends [CALLS] records to the [acquired] run, then finishes it, until fenced out. */
-    private suspend fun JournalStore.own(
-        node: String,
-        acquired: Journal,
-    ): Attempt {
-        val runId = acquired.header.runId
-        val journal = acquired
-        var appended = 0
-        return try {
-            repeat(CALLS) {
-                append(runId, journal.epoch, record(journal.records.size.toLong() + it, node))
-                appended++
-            }
-            finish(runId, journal.epoch, node)
-            Attempt(node, appended, finished = true, fencedOut = false, foundFinished = false)
-        } catch (_: FencedOutException) {
-            Attempt(node, appended, finished = false, fencedOut = true, foundFinished = false)
-        }
-    }
-
-    private suspend fun twoNodes(block: suspend (JdbcJournalStore, JdbcJournalStore) -> Unit) {
-        val prefix = freshTables()
-        TestPostgres.pool(size = 4).use { a ->
-            TestPostgres.pool(size = 4).use { b ->
-                block(JdbcJournalStore(a, prefix), JdbcJournalStore(b, prefix))
-            }
-        }
-    }
-
-    @Test
-    fun `two nodes racing over a run leave exactly one owner, and the other writes nothing once fenced out`() =
-        runTest(timeout = 120.seconds) {
-            twoNodes { a, b ->
-                repeat(ROUNDS) { round ->
-                    val runId = "race-$round"
-                    val start = CompletableDeferred<Unit>()
-                    val attempts =
-                        withContext(TestPostgres.threads) {
-                            val first = async { a.runAs("a", runId, epoch = null, start) }
-                            val second = async { b.runAs("b", runId, epoch = null, start) }
-                            start.complete(Unit)
-                            listOf(first, second).awaitAll()
-                        }
-
-                    val journal = checkNotNull(a.read(runId))
-                    val winners = attempts.filter { it.finished }
-                    assertEquals(1, winners.size, "round $round: $attempts")
-                    val winner = winners.single()
-                    val loser = attempts.single { it != winner }
-                    assertTrue(loser.fencedOut || loser.foundFinished, "round $round: $attempts")
-                    assertEquals(winner.node, journal.output)
-                    assertEquals(2, journal.epoch)
-                    assertEquals(journal.records.indices.map { it.toLong() }, journal.records.map { it.seq })
-                    // Every append that returned is in the journal, and nothing else: the loser's writes stop at
-                    // the takeover, and they all come before the winner's.
-                    assertEquals(winner.appended, journal.records.count { it.tool == winner.node })
-                    assertEquals(loser.appended, journal.records.count { it.tool == loser.node })
-                    assertEquals(
-                        journal.records.sortedBy { if (it.tool == loser.node) 0 else 1 },
-                        journal.records,
-                    )
-                }
-            }
-        }
-
-    @Test
-    fun `two nodes racing for one explicit epoch leave exactly one owner`() =
-        runTest(timeout = 120.seconds) {
-            twoNodes { a, b ->
-                repeat(ROUNDS) { round ->
-                    val runId = "explicit-$round"
-                    val start = CompletableDeferred<Unit>()
-                    val attempts =
-                        withContext(TestPostgres.threads) {
-                            val first = async { a.runAs("a", runId, epoch = 7, start) }
-                            val second = async { b.runAs("b", runId, epoch = 7, start) }
-                            start.complete(Unit)
-                            listOf(first, second).awaitAll()
-                        }
-
-                    val journal = checkNotNull(b.read(runId))
-                    val winner = attempts.single { it.finished }
-                    val loser = attempts.single { !it.finished }
-                    assertEquals(Attempt(loser.node, 0, false, fencedOut = true, foundFinished = false), loser)
-                    assertEquals(7, journal.epoch)
-                    assertEquals(winner.node, journal.output)
-                    assertEquals(List(CALLS) { record(it.toLong(), winner.node) }, journal.records)
-                }
-            }
-        }
 
     @Test
     fun `a statement timeout mid-write writes nothing and leaves the journal usable`() =
@@ -228,17 +108,6 @@ class JdbcJournalStoreTest {
         }
 
     @Test
-    fun `a call id is journaled once`() =
-        runTest {
-            val store = JdbcJournalStore(TestPostgres.shared, freshTables())
-            val epoch = store.acquire(header("run"), epoch = null).epoch
-            store.append("run", epoch, record(0))
-
-            val _ = assertFailsWith<IllegalStateException> { store.append("run", epoch, record(1).copy(callId = 0)) }
-            assertEquals(listOf(record(0)), store.read("run")?.records)
-        }
-
-    @Test
     fun `failure messages and outputs with NUL characters round-trip`() =
         runTest {
             val prefix = freshTables()
@@ -287,15 +156,6 @@ class JdbcJournalStoreTest {
                     rows.getString(1) to rows.getString(2)
                 }
             }
-        }
-
-    @Test
-    fun `an explicit epoch below 1 is fenced out of a new run`() =
-        runTest {
-            val store = JdbcJournalStore(TestPostgres.shared, freshTables())
-
-            val _ = assertFailsWith<FencedOutException> { store.acquire(header("run"), epoch = 0) }
-            assertNull(store.read("run"))
         }
 
     @Test
@@ -447,8 +307,6 @@ class JdbcJournalStoreTest {
     }
 
     private companion object {
-        const val ROUNDS = 40
-        const val CALLS = 3
         const val QUERY_CANCELED = "57014"
         const val POLLS = 200
         const val POLL_INTERVAL_MS = 25L

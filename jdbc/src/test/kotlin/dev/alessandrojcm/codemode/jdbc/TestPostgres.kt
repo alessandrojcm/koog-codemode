@@ -46,6 +46,20 @@ object TestPostgres {
     /** A pool most tests share. */
     val shared: HikariDataSource by lazy { pool() }
 
+    /** Two small pools standing in for two nodes, which the node race tests share; closed when the JVM exits. */
+    val nodes: Pair<HikariDataSource, HikariDataSource> by lazy {
+        (pool(size = NODE_POOL_SIZE) to pool(size = NODE_POOL_SIZE)).also { (a, b) ->
+            Runtime.getRuntime().addShutdownHook(
+                Thread {
+                    a.close()
+                    b.close()
+                },
+            )
+        }
+    }
+
+    private const val NODE_POOL_SIZE = 4
+
     /** A new pool of its own, standing in for another node. Close it when done. */
     fun pool(
         size: Int = 8,

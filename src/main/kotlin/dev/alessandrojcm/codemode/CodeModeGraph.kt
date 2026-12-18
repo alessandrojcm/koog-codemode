@@ -36,7 +36,7 @@ public fun nodeExecuteToolsInCodeMode(name: String? = null): AIAgentNodeDelegate
         // Koog runs a tool in the coroutine that asks for it, so the tool finds the environment in its context.
         withContext(CodeModeEnvironment(environment)) {
             val results =
-                durable?.executeTools(environment, runId, calls.toolCalls)
+                durable?.executeTools(this@node, calls.toolCalls)
                     ?: environment.executeTools(calls.toolCalls)
             ReceivedToolResults(results.map { it.withProgramFailure() })
         }

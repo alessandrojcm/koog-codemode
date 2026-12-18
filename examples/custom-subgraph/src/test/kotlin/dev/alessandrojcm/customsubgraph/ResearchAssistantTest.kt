@@ -219,7 +219,7 @@ class ResearchAssistantTest {
             val runId = "$SESSION:$CALL_ID"
             val (crash, recovery) = reports.toList()
             assertIs<NodeCrash>(crash.failure)
-            assertEquals(ProgramRunReport(runId, 1, null, 0, 3, false, crash.failure), crash)
+            assertEquals(ProgramRunReport(runId, 1, null, 0, 3, false, crash.failure, unjournaledCalls = 1), crash)
             assertEquals(ProgramRunReport(runId, 2, null, 3, 1, false, null), recovery)
             // The program was asked for once; attempt 2 took it from its checkpoint.
             assertEquals(1, llmCalls.count { CodeModeTool.NAME in it.tools })

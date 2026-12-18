@@ -12,6 +12,8 @@ import ai.koog.agents.core.dsl.extension.onTextMessage
 import ai.koog.agents.core.dsl.extension.onToolCalls
 import ai.koog.agents.core.tools.ToolRegistry
 import ai.koog.agents.features.eventHandler.feature.handleEvents
+import ai.koog.agents.snapshot.feature.Persistence
+import ai.koog.agents.snapshot.providers.InMemoryPersistenceStorageProvider
 import ai.koog.agents.testing.tools.getMockExecutor
 import ai.koog.prompt.dsl.prompt
 import ai.koog.prompt.llm.LLMCapability
@@ -129,6 +131,7 @@ private suspend fun observe(
                 },
             installFeatures = {
                 if (durable != null) {
+                    install(Persistence) { storage = InMemoryPersistenceStorageProvider() }
                     install(DurableCodeMode) {
                         durable()
                         onProgramRun { observed.reports += it }

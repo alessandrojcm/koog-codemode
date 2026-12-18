@@ -1,5 +1,6 @@
 package dev.alessandrojcm.codemode.temporal
 
+import dev.alessandrojcm.codemode.durable.DurableCodeModeSetupException
 import dev.alessandrojcm.codemode.durable.FencedOutException
 import dev.alessandrojcm.codemode.durable.ProgramMismatchException
 import dev.alessandrojcm.codemode.durable.ReplayDivergedException
@@ -68,9 +69,10 @@ public class TemporalSupervisorOptions(
  *   to [maximumInterval], until [maxAttempts] attempts have run. Then the session fails.
  * - A failure whose exception, or any exception in its cause chain, is an instance of one of [nonRetryableExceptions]
  *   (matched by class name, superclasses included) ends the session at once. The library's durable failures are always
- *   non-retryable, whatever this set holds: [FencedOutException], [ProgramMismatchException] and
- *   [ReplayDivergedException]. Retrying them cannot succeed: they mean a later attempt owns the session, or the
- *   program or its journal no longer match.
+ *   non-retryable, whatever this set holds: [FencedOutException], [ProgramMismatchException],
+ *   [ReplayDivergedException] and [DurableCodeModeSetupException]. Retrying them cannot succeed: they mean a later
+ *   attempt owns the session, the program or its journal no longer match, or the agent is wired so that no attempt
+ *   can recover its program runs.
  *
  * The defaults: 10 attempts, waiting 1 second after the first failure and doubling up to 1 minute.
  *
@@ -99,7 +101,12 @@ public class SessionRetryPolicy(
 
     private companion object {
         val DURABLE_FAILURES: Set<KClass<out Throwable>> =
-            setOf(FencedOutException::class, ProgramMismatchException::class, ReplayDivergedException::class)
+            setOf(
+                FencedOutException::class,
+                ProgramMismatchException::class,
+                ReplayDivergedException::class,
+                DurableCodeModeSetupException::class,
+            )
     }
 }
 

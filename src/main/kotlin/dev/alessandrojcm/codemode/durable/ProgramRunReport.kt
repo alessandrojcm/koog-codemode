@@ -4,9 +4,10 @@ package dev.alessandrojcm.codemode.durable
  * What one execution of a durable program run did, reported by [DurableCodeMode] when it ends. Replayed calls emit no
  * Koog tool events or spans, because they don't run; this report is how a recovered run shows up.
  *
- * @property runId the program run's run id, `<agent run id>:<run_code tool-call id>`.
+ * @property runId the program run's run id, [DurableRuns.runId] of the agent run id and the `run_code` tool-call id.
  * @property epoch the epoch this execution acquired the run with, or `null` if it stopped before acquiring it (for
- *   example with [ProgramMismatchException], or a store error in `acquire`).
+ *   example with [ProgramMismatchException], or a store error in `acquire`). For a run that had finished but whose
+ *   epoch was already above the one this execution asked for, the run's current epoch.
  * @property resumedFromSnapshot how many results the snapshot this execution resumed from had delivered, or `null` if
  *   it did not resume from one: it started the program from the beginning (replaying the journal, if any), returned a
  *   recorded output, or stopped before the program started. The native library reports where a run started when the
@@ -14,11 +15,16 @@ package dev.alessandrojcm.codemode.durable
  *   not made again, so [replayedCalls] does not count them.
  * @property replayedCalls how many tool calls the journal answered without running them, after the snapshot if it
  *   resumed from one.
- * @property liveCalls how many tool calls ran live and were appended to the journal.
+ * @property liveCalls how many tool calls ran live and were appended to the journal. A call whose result never reached
+ *   the journal is not among them, but among [unjournaledCalls].
  * @property returnedRecordedOutput `true` if the run had already finished, so its recorded output was returned and the
  *   program did not run at all.
  * @property failure why the execution stopped the agent run, or `null` if it delivered an output to the LLM. A tool's
  *   own failure is a result the program sees, not a failure here.
+ * @property unjournaledCalls how many tool calls started to run live without their result reaching the journal: the
+ *   execution stopped while they ran, their append failed, or the program ended without awaiting them. Their tools
+ *   may have applied their effects, and a recovery that makes them again runs them with the same call keys (see
+ *   [CodeModeTool.CALL_KEY][dev.alessandrojcm.codemode.CodeModeTool.CALL_KEY]).
  */
 public data class ProgramRunReport(
     val runId: String,
@@ -28,6 +34,7 @@ public data class ProgramRunReport(
     val liveCalls: Int,
     val returnedRecordedOutput: Boolean,
     val failure: Throwable?,
+    val unjournaledCalls: Int = 0,
 ) {
     /**
      * `true` if this execution resumed a run an earlier one had started: it resumed from a snapshot, replayed calls or

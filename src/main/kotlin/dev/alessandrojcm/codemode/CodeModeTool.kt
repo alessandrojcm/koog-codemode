@@ -66,8 +66,8 @@ import kotlin.time.Duration
  *
  * Calls run as children of the coroutine running [NAME], so they keep the agent's context and are cancelled with it;
  * cancelling it also ends the program. Calls the program never awaited are cancelled when it ends. Each call's
- * [MessagePart.Tool.Call] id is its call key, `<runId>:<callId>`, which the tool also finds in its metadata under
- * [CALL_KEY].
+ * [MessagePart.Tool.Call] id is its call key, `<runId>:<callId>` (`<runId>:<generation>:<callId>` in a durable run),
+ * which the tool also finds in its metadata under [CALL_KEY].
  *
  * With a [DurableProgramRun] in the coroutine context, the program run is durable: its tool results are journaled
  * before the program receives them, and running it again replays them. Its program hash covers the program text and
@@ -231,11 +231,34 @@ public class CodeModeTool(
         public const val NAME: String = "run_code"
 
         /**
-         * The key under which a tool a program calls finds its call key, `<runId>:<callId>`, in its
-         * [ToolCallMetadata]: stable across a durable run's replays, so a tool can dedupe on it. Koog's
-         * [MessagePart.Tool.Call] for the call has it as its id too.
+         * The key under which a tool a program calls finds its call key in its [ToolCallMetadata] (read it with
+         * [callKeyOf]). Koog's [MessagePart.Tool.Call] for the call has it as its id too.
+         *
+         * In a durable program run the call key is `<runId>:<generation>:<callId>`: the run id, the
+         * [generation][dev.alessandrojcm.codemode.durable.JournalHeader.generation] of its journal, and the call's
+         * place in program order. Recovery runs the call that was in flight when the run died again, with the same call
+         * key, so a tool with side effects dedupes on it, with a
+         * [CallKeyLedger][dev.alessandrojcm.codemode.durable.CallKeyLedger] for example. Four rules apply:
+         * - **Return the original result.** A call key seen before must get the result the first call returned, not
+         *   just skip the effect: otherwise the recovered program may take another path, or diverge from its journal.
+         * - **Only a [ai.koog.agents.core.tools.ToolBase] sees the key.** Koog passes the call's metadata to
+         *   `ToolBase.execute(args, metadata)`; `@Tool` methods of a `ToolSet` and [Tool] subclasses don't receive it,
+         *   so they can't dedupe.
+         * - **A crash between the effect and its record repeats the effect.** They are two steps unless the tool's
+         *   storage writes both in one transaction.
+         * - **The key is stable only in durable code mode.** It takes `DurableCodeMode` installed with a shared
+         *   journal store, Koog's `Persistence` restoring the LLM response that made the `run_code` call, and the same
+         *   session id. Without `DurableCodeMode` each execution gets a random run id, so no key ever repeats. A run
+         *   deleted with [DurableRuns.delete][dev.alessandrojcm.codemode.durable.DurableRuns.delete] and run again
+         *   gets a new generation, so its calls run again rather than matching the deleted run's.
          */
         public const val CALL_KEY: String = "koog.codemode.callKey"
+
+        /**
+         * The call key [metadata] carries under [CALL_KEY], or `null` if it has none: the call didn't come from a
+         * code-mode program.
+         */
+        public fun callKeyOf(metadata: ToolCallMetadata): String? = metadata[CALL_KEY] as? String
 
         /** [CodeModeLimits]' default timeout: wall-clock time from the program's start, tool waits included. */
         public val DEFAULT_TIMEOUT: Duration = CodeModeLimits.DEFAULT_TIMEOUT

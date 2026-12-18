@@ -18,13 +18,26 @@ public data class JournalHeader(
     val programHash: String,
     val seed: Long,
     val startEpochMs: Long,
-)
+) {
+    /**
+     * Which of the journals [runId] has had this is: the [seed] as 16 hex digits, drawn at random when the journal was
+     * created. A run id deleted with [DurableRuns.delete] and run again gets a new journal, and with it a new
+     * generation, so its call keys, `<runId>:<generation>:<callId>`, differ from the deleted run's.
+     */
+    val generation: String get() = seed.toULong().toString(GENERATION_RADIX).padStart(GENERATION_DIGITS, '0')
+
+    private companion object {
+        const val GENERATION_RADIX = 16
+        const val GENERATION_DIGITS = 16
+    }
+}
 
 /**
  * One tool call's result, as the program received it.
  *
- * @property callId the call's place in program order: the `n`th host call the program made, from 0. With the run id it
- *   forms the call key `<runId>:<callId>`.
+ * @property callId the call's place in program order: the `n`th host call the program made, from 0. With the run id
+ *   and the journal's [generation][JournalHeader.generation] it forms the call key `<runId>:<generation>:<callId>`.
+ *   A journal records each call id at most once.
  * @property seq the call's place in delivery order: the `n`th result released to the program, from 0. A journal's
  *   records have the seqs `0` to `size - 1`, in order.
  * @property tool the name of the tool called.
@@ -95,3 +108,12 @@ public class ReplayDivergedException(
     public val callId: Long,
     detail: String,
 ) : IllegalStateException("Program run $runId diverged from its journal at call $callId: $detail")
+
+/**
+ * Durable code mode is wired so that it could not recover a program run, or would recover the wrong one: Koog's
+ * `Persistence` is missing, the LLM gave a `run_code` call no tool-call id, or reused one. Running the agent again
+ * fails the same way, so the supervisors don't retry it; fix the agent's setup instead.
+ */
+public class DurableCodeModeSetupException(
+    message: String,
+) : IllegalStateException(message)

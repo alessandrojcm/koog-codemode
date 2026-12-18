@@ -30,7 +30,9 @@ connection pool, for JDBC), in rounds of up to three actions at once. After ever
 the journals against what earlier rounds established: one owner per epoch, epochs rise, a fenced or finished owner
 can't write, journals hold exactly the acknowledged appends in contiguous `seq` order, the first header and the
 finish's output stick, reads are prefixes that include every earlier append, and `runIds` lists exactly the runs that
-have a journal. Deleting runs isn't modelled: the contract suite (`JournalStoreContract`) covers `delete`.
+have a journal. Deleting runs isn't modelled, since the model's facts assume each run has one journal for the whole
+trial: the contract suites (`JournalStoreContract`, `JournalStoreNodesContract`) cover `delete` and `deleteFinished`,
+including deletes racing acquires, appends and finishes.
 
 ```sh
 mise run tear:journal                      # in-memory store, gated mode, 200 trials, --schedule random
