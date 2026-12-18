@@ -22,13 +22,13 @@ import ai.koog.prompt.llm.LLMProvider
 import ai.koog.prompt.llm.LLModel
 import ai.koog.prompt.message.MessagePart
 import ai.koog.utils.io.use
-import dev.alessandrojcm.codemode.durable.CallResult
 import dev.alessandrojcm.codemode.durable.DurableCodeMode
 import dev.alessandrojcm.codemode.durable.DurableProgramRun
 import dev.alessandrojcm.codemode.durable.InMemoryJournalStore
 import dev.alessandrojcm.codemode.durable.JournalHeader
-import dev.alessandrojcm.codemode.durable.JournalRecord
 import dev.alessandrojcm.codemode.durable.ProgramRunReport
+import dev.alessandrojcm.codemode.durable.RecordedCall
+import dev.alessandrojcm.codemode.durable.RecordedResult
 import dev.alessandrojcm.codemode.durable.programHash
 import dev.alessandrojcm.codemode.testing.mockLLMProgram
 import kotlinx.coroutines.test.runTest
@@ -46,6 +46,7 @@ import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Instant
 
 private const val QUESTION = "Run it"
 private const val SESSION = "session-1"
@@ -306,7 +307,7 @@ class ProgramResultTest {
 
             val failure = assertFailed(observed, "ExecutionFailure")
             assertNull(observed.reports.single().failure, "a failed program doesn't stop the agent run")
-            val output = checkNotNull(journal.read("$SESSION:$CALL_ID")?.output)
+            val output = checkNotNull(journal.read("$SESSION:$CALL_ID")?.programResultJson)
             assertEquals(failure, programResultJson.decodeFromString(ProgramResult.serializer(), output))
         }
 
@@ -340,9 +341,19 @@ class ProgramResultTest {
             val program = "await tools.plus({ a: 1, b: 2 })\nawait tools.plus({ a: 2, b: 2 })\nthrow new Error('boom')"
             // The journal of an execution that died after the first call.
             val header =
-                JournalHeader("run", programHash(program, tools.map { it.descriptor }), seed = 1, startEpochMs = 0)
+                JournalHeader(
+                    "run",
+                    programHash(program, tools.map { it.descriptor }),
+                    randomSeed = 1,
+                    startedAt = Instant.fromEpochMilliseconds(0),
+                )
             val epoch = store.claim(header, epoch = null).epoch
-            store.recordCall("run", epoch, JournalRecord(0, 0, "plus", """{"a":1,"b":2}""", CallResult.Success("3.0")))
+            store
+                .recordCall(
+                    "run",
+                    epoch,
+                    RecordedCall(0, 0, "plus", """{"a":1,"b":2}""", RecordedResult.Returned("3.0")),
+                )
 
             val failure =
                 withContext(DurableProgramRun(store, "run")) {

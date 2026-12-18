@@ -13,7 +13,7 @@ How a **program run** ended, as `run_code`'s result: its value as JSON, or its e
 _Avoid_: output (for the result itself), outcome
 
 **Completed call**:
-A tool call of a **program run** whose tool returned before the run ended, with its arguments and result or error; a failed **program result** lists them, since their effects took place. For a durable run, its **journal**'s records.
+A tool call of a **program run** whose tool returned before the run ended, with its arguments and result or error; a failed **program result** lists them, since their effects took place. For a durable run, its **journal**'s recorded calls.
 _Avoid_: partial result
 
 **Run id**:
@@ -25,7 +25,7 @@ A named value a code-mode tool computes from the agent's context for each **prog
 _Avoid_: binding (psychoscript's mechanism underneath), argument, parameter
 
 **Program call**:
-Where one tool call of a **program run** came from, as the tool reads it from its metadata: the code-mode tool and its call's tool-call id, the **run id**, the **call key** and the call id (`ProgramCall`).
+Where one tool call of a **program run** came from, as the tool reads it from its metadata: the code-mode tool and its call's tool-call id, the **run id**, the **call key** and the call index (`ProgramCall`).
 _Avoid_: parent call, origin
 
 **Generation**:
@@ -33,7 +33,7 @@ Which of the **journals** a **run id** has had: drawn at random when the journal
 _Avoid_: version, incarnation
 
 **Call key**:
-`<runId>:<generation>:<callId>`, the identity of one tool call of a **program run**, and its tool-call id in Koog's events; stable across attempts only in a durable run, where it is also the idempotency key a **call-key ledger** dedupes on.
+`<runId>:<generation>:<callIndex>`, the identity of one tool call of a **program run**, and its tool-call id in Koog's events; stable across attempts only in a durable run, where it is also the idempotency key a **call-key ledger** dedupes on.
 _Avoid_: tool call id, request id
 
 **Call-key ledger**:
@@ -45,7 +45,7 @@ The append-only record of a **program run**'s delivered tool results, in **deliv
 _Avoid_: log, history, event store
 
 **Delivery order**:
-The order in which tool results were released to the program, recorded as `seq`, one per call; distinct from call order (`callId`).
+The order in which tool results were released to the program, recorded as each call's `deliveryIndex`; distinct from call order (`callIndex`).
 _Avoid_: completion order
 
 **Replay**:

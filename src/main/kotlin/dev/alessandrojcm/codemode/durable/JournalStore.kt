@@ -9,7 +9,7 @@ import kotlin.time.Instant
  * one backend racing each other, as nodes do.
  *
  * A store only keeps journals and fences owners. Replay, sequencing and recovery live in the library: the store never
- * interprets a record, assigns a `seq` or decides what to replay.
+ * interprets a recorded call, assigns a delivery index or decides what to replay.
  *
  * ## Capability
  *
@@ -21,15 +21,16 @@ import kotlin.time.Instant
  * ## Invariants
  *
  * For each run id, until [delete] removes its journal:
- * - The [header][JournalHeader], every field of it including a `null` [JournalHeader.codeModeTool], is written by the
- *   first [claim] and never changes.
+ * - The [header][JournalHeader], every field of it including a `null` [JournalHeader.codeModeToolName], is written by
+ *   the first [claim] and never changes.
  * - The epoch only increases. A run with no journal is at epoch 0, so its first [claim] returns 1, or an explicit
  *   epoch of at least 1. Every [claim] returns a new epoch, greater than every epoch returned before for the run, so
  *   two owners never hold the same epoch. Epochs are positive [Long]s: a claim past [Long.MAX_VALUE] fails with the
  *   store's own error and changes nothing.
  * - Recorded calls are appended, never changed or removed, and are returned in the order they were recorded. The
- *   library records `seq` `0, 1, 2, …` in that order; a store may rely on it, for example to use `seq` as a sort key.
- *   A journal holds each `seq` and each `callId` at most once: the store rejects a call that repeats either.
+ *   library records [delivery indexes][RecordedCall.deliveryIndex] `0, 1, 2, …` in that order; a store may rely on it,
+ *   for example to use the delivery index as a sort key. A journal holds each delivery index and each
+ *   [call index][RecordedCall.callIndex] at most once: the store rejects a call that repeats either.
  * - Once complete, a journal never changes again, apart from the epoch [claim] still raises.
  *
  * [delete] removes a complete journal entirely, and the run id is then as if it was never claimed: a later [claim]
@@ -61,9 +62,9 @@ import kotlin.time.Instant
  *
  * - [FencedOutException] from [recordCall] or [complete] when the epoch is not the run's current one, or the run has
  *   finished, and from [claim] when an explicit epoch is not greater than the current one. Nothing is written.
- * - [IllegalStateException], and never its subclass [FencedOutException], from [recordCall] for a run id that was
- *   never claimed or a `seq` or `callId` already in the journal, from [complete] for a run id that was never claimed,
- *   and from [delete] for a run that hasn't finished. Nothing is written.
+ * - [IllegalStateException], and never its subclass [FencedOutException], from [recordCall] for a run id that was never
+ *   claimed or a delivery index or call index already in the journal, from [complete] for a run id that was never
+ *   claimed, and from [delete] for a run that hasn't finished. Nothing is written.
  * - Anything else (I/O, timeouts) propagates as the store's own exception. The library then abandons the program run
  *   without releasing the result whose write failed; a later claim replays the journal as stored. A store whose
  *   failed write may still have happened (a timeout after commit) is safe: the call is either in the journal, and is
@@ -96,7 +97,7 @@ public interface JournalStore {
     public suspend fun recordCall(
         runId: String,
         epoch: Long,
-        call: JournalRecord,
+        call: RecordedCall,
     )
 
     /**
@@ -130,7 +131,7 @@ public interface JournalStore {
 
     /**
      * Deletes, as [delete] does, every finished run whose id starts with [prefix] (as for [listRunIds]) and that
-     * [started][JournalHeader.startEpochMs] before [startedBefore], and returns their ids. Runs that haven't finished
+     * [started][JournalHeader.startedAt] before [startedBefore], and returns their ids. Runs that haven't finished
      * are kept.
      *
      * The default lists the runs with [listRunIds], reads each and deletes those that qualify, which reads every
@@ -140,14 +141,12 @@ public interface JournalStore {
     public suspend fun deleteFinishedBefore(
         prefix: String,
         startedBefore: Instant,
-    ): List<String> {
-        val cutoff = startedBefore.toEpochMilliseconds()
-        return listRunIds(prefix).filter { runId ->
+    ): List<String> =
+        listRunIds(prefix).filter { runId ->
             val journal = read(runId)
             journal != null &&
-                journal.output != null &&
-                journal.header.startEpochMs < cutoff &&
+                journal.programResultJson != null &&
+                journal.header.startedAt < startedBefore &&
                 delete(runId)
         }
-    }
 }

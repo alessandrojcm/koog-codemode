@@ -23,7 +23,7 @@ public class InMemoryJournalStore : JournalStore {
             if (next <= currentEpoch) {
                 throw FencedOutException(header.runId, next, "the run is already at epoch $currentEpoch")
             }
-            val claimed = current?.copy(epoch = next) ?: Journal(header, next, emptyList(), output = null)
+            val claimed = current?.copy(epoch = next) ?: Journal(header, next, emptyList(), programResultJson = null)
             journals[header.runId] = claimed
             claimed
         }
@@ -31,17 +31,17 @@ public class InMemoryJournalStore : JournalStore {
     override suspend fun recordCall(
         runId: String,
         epoch: Long,
-        call: JournalRecord,
+        call: RecordedCall,
     ): Unit =
         synchronized(lock) {
             val journal = owned(runId, epoch)
-            check(journal.records.none { it.seq == call.seq }) {
-                "Program run $runId already has a record with seq ${call.seq}"
+            check(journal.calls.none { it.deliveryIndex == call.deliveryIndex }) {
+                "Program run $runId already has a record with seq ${call.deliveryIndex}"
             }
-            check(journal.records.none { it.callId == call.callId }) {
-                "Program run $runId already has a record of call ${call.callId}"
+            check(journal.calls.none { it.callIndex == call.callIndex }) {
+                "Program run $runId already has a record of call ${call.callIndex}"
             }
-            journals[runId] = journal.copy(records = journal.records + call)
+            journals[runId] = journal.copy(calls = journal.calls + call)
         }
 
     override suspend fun complete(
@@ -50,7 +50,7 @@ public class InMemoryJournalStore : JournalStore {
         programResultJson: String,
     ): Unit =
         synchronized(lock) {
-            journals[runId] = owned(runId, epoch).copy(output = programResultJson)
+            journals[runId] = owned(runId, epoch).copy(programResultJson = programResultJson)
         }
 
     override suspend fun read(runId: String): Journal? = synchronized(lock) { journals[runId] }
@@ -62,7 +62,9 @@ public class InMemoryJournalStore : JournalStore {
         synchronized(lock) {
             val journal = journals[runId] ?: return false
             val _ =
-                checkNotNull(journal.output) { "Program run $runId has not finished; abandon it before deleting it" }
+                checkNotNull(journal.programResultJson) {
+                    "Program run $runId has not finished; abandon it before deleting it"
+                }
             val _ = journals.remove(runId)
             true
         }
@@ -72,13 +74,12 @@ public class InMemoryJournalStore : JournalStore {
         startedBefore: Instant,
     ): List<String> =
         synchronized(lock) {
-            val cutoff = startedBefore.toEpochMilliseconds()
             val deleted =
                 journals.values
                     .filter { journal ->
                         journal.header.runId.startsWith(prefix) &&
-                            journal.output != null &&
-                            journal.header.startEpochMs < cutoff
+                            journal.programResultJson != null &&
+                            journal.header.startedAt < startedBefore
                     }.map { it.header.runId }
             val _ = journals.keys.removeAll(deleted.toSet())
             deleted
@@ -93,7 +94,7 @@ public class InMemoryJournalStore : JournalStore {
         if (journal.epoch != epoch) {
             throw FencedOutException(runId, epoch, "the run is at epoch ${journal.epoch}")
         }
-        if (journal.output != null) {
+        if (journal.programResultJson != null) {
             throw FencedOutException(runId, epoch, "the run has finished")
         }
         return journal

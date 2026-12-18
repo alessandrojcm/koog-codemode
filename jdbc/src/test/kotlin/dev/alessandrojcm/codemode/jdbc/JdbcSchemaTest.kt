@@ -8,6 +8,7 @@ import kotlinx.coroutines.withContext
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.time.Instant
 
 class JdbcSchemaTest {
     private fun tablesWith(prefix: String): Set<String> =
@@ -72,7 +73,7 @@ class JdbcSchemaTest {
 
             JdbcSchema.create(TestPostgres.shared, prefix)
             val store = JdbcJournalStore(TestPostgres.shared, prefix)
-            val journal = store.claim(JournalHeader("run", "hash", 1, 2), epoch = null)
+            val journal = store.claim(JournalHeader("run", "hash", 1, Instant.fromEpochMilliseconds(2)), epoch = null)
 
             assertEquals(journal, store.read("run"))
             assertEquals(setOf("$schema.cm_runs", "$schema.cm_records", "$schema.cm_snapshots"), tablesWith(prefix))
@@ -95,9 +96,20 @@ class JdbcSchemaTest {
 
             JdbcSchema.create(TestPostgres.shared, prefix)
             val store = JdbcJournalStore(TestPostgres.shared, prefix)
-            val journal = store.claim(JournalHeader("run", "hash", 1, 2, codeModeTool = "run_code"), epoch = null)
+            val journal =
+                store
+                    .claim(
+                        JournalHeader(
+                            "run",
+                            "hash",
+                            1,
+                            Instant.fromEpochMilliseconds(2),
+                            codeModeToolName = "run_code",
+                        ),
+                        epoch = null,
+                    )
 
-            assertEquals("run_code", checkNotNull(store.read("run")).header.codeModeTool)
+            assertEquals("run_code", checkNotNull(store.read("run")).header.codeModeToolName)
             assertEquals(journal, store.read("run"))
         }
 

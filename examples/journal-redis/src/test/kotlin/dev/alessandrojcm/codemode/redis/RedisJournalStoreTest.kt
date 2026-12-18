@@ -1,8 +1,8 @@
 package dev.alessandrojcm.codemode.redis
 
-import dev.alessandrojcm.codemode.durable.CallResult
 import dev.alessandrojcm.codemode.durable.FencedOutException
 import dev.alessandrojcm.codemode.durable.Journal
+import dev.alessandrojcm.codemode.durable.RecordedResult
 import dev.alessandrojcm.codemode.redis.Journals.header
 import dev.alessandrojcm.codemode.redis.Journals.record
 import io.lettuce.core.RedisCommandExecutionException
@@ -59,7 +59,7 @@ class RedisJournalStoreTest {
             runIds.forEachIndexed { i, runId ->
                 val journal = checkNotNull(store.read(runId))
                 assertEquals((i + 1).toLong(), journal.epoch)
-                assertEquals(listOf(record(0, node = "run $i")), journal.records)
+                assertEquals(listOf(record(0, node = "run $i")), journal.calls)
             }
             assertEquals(
                 runIds.size * 3,
@@ -159,10 +159,10 @@ class RedisJournalStoreTest {
             val epoch = store.claim(header("run"), epoch = null).epoch
             val failure =
                 record(0).copy(
-                    argsJson = """{ "text" : "tab\t, \"quote\", é" }""",
-                    result = CallResult.Failure("bad \u0000 input, ü, 🚀"),
+                    argumentsJson = """{ "text" : "tab\t, \"quote\", é" }""",
+                    result = RecordedResult.Threw("bad \u0000 input, ü, 🚀"),
                 )
-            val success = record(1).copy(result = CallResult.Success("1.50"))
+            val success = record(1).copy(result = RecordedResult.Returned("1.50"))
             store.recordCall("run", epoch, failure)
             store.recordCall("run", epoch, success)
             store.complete("run", epoch, "out\u0000put\n")

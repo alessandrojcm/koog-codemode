@@ -1,11 +1,11 @@
 package dev.alessandrojcm.codemode.tear.journal
 
-import dev.alessandrojcm.codemode.durable.CallResult
 import dev.alessandrojcm.codemode.durable.FencedOutException
 import dev.alessandrojcm.codemode.durable.Journal
 import dev.alessandrojcm.codemode.durable.JournalHeader
-import dev.alessandrojcm.codemode.durable.JournalRecord
 import dev.alessandrojcm.codemode.durable.JournalStore
+import dev.alessandrojcm.codemode.durable.RecordedCall
+import dev.alessandrojcm.codemode.durable.RecordedResult
 import dev.tear.host.TearHostApp
 import dev.tear.host.json.JsonNull
 import dev.tear.host.json.JsonValue
@@ -21,6 +21,7 @@ import kotlinx.coroutines.runBlocking
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import kotlin.time.Instant
 
 /**
  * The system under test: [JournalStore]s shared by several nodes, each acting as a program run's owner does. A node
@@ -167,9 +168,18 @@ class JournalNodes(
     ): JsonValue {
         // Each node brings a header of its own: the store must keep the first one.
         val journal =
-            store.claim(JournalHeader(run, programHash = "program of $node", seed = 1, startEpochMs = 0), epoch)
+            store
+                .claim(
+                    JournalHeader(
+                        run,
+                        programHash = "program of $node",
+                        randomSeed = 1,
+                        startedAt = Instant.fromEpochMilliseconds(0),
+                    ),
+                    epoch,
+                )
         owner.epoch = journal.epoch
-        owner.nextSeq = journal.records.size.toLong()
+        owner.nextSeq = journal.calls.size.toLong()
         return journal.toJson()
     }
 
@@ -182,12 +192,12 @@ class JournalNodes(
         val epoch = owner.epoch ?: return skip
         val seq = owner.nextSeq
         val record =
-            JournalRecord(
-                callId = seq,
-                seq = seq,
+            RecordedCall(
+                callIndex = seq,
+                deliveryIndex = seq,
                 tool = node,
-                argsJson = """{"epoch":$epoch}""",
-                result = CallResult.Success("\"$node@$epoch#$seq\""),
+                argumentsJson = """{"epoch":$epoch}""",
+                result = RecordedResult.Returned("\"$node@$epoch#$seq\""),
             )
         store.recordCall(run, epoch, record)
         owner.nextSeq = seq + 1
@@ -244,16 +254,16 @@ class JournalNodes(
                 "header" to jsonStr(header.programHash),
                 "records" to
                     jsonArr(
-                        records.map { record ->
-                            val writtenAt = Regex("\"epoch\":(\\d+)").find(record.argsJson)?.groupValues?.get(1)
+                        calls.map { record ->
+                            val writtenAt = Regex("\"epoch\":(\\d+)").find(record.argumentsJson)?.groupValues?.get(1)
                             jsonObj(
-                                "seq" to jsonLong(record.seq),
+                                "seq" to jsonLong(record.deliveryIndex),
                                 "node" to jsonStr(record.tool),
                                 "epoch" to jsonLong(checkNotNull(writtenAt).toLong()),
                             )
                         },
                     ),
-                "output" to (output?.let(::jsonStr) ?: JsonNull),
+                "output" to (programResultJson?.let(::jsonStr) ?: JsonNull),
             )
     }
 }

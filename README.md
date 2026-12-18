@@ -263,7 +263,7 @@ With it:
 - **Spans.** A program's `execute_tool` spans are children of its `execute_tool run_code` span, so two programs run in
   parallel from one LLM response show as two trees.
 - **Events.** A program call's `executionInfo` is the code-mode call's, one step down: its `partName` is the code-mode
-  call's `eventId`. And its tool-call id, the call key `<runId>:<generation>:<callId>`, starts with the run id, which
+  call's `eventId`. And its tool-call id, the call key `<runId>:<generation>:<callIndex>`, starts with the run id, which
   comes from the code-mode call's tool-call id (`DurableRuns.runId(sessionId, toolCallId)`, as in durable mode).
 - **Metadata.** A tool reads where its call came from with `CodeModeTool.programCallOf(metadata)`: a `ProgramCall` with
   the code-mode tool's name, its call's tool-call id, the run id, the call key and the call id.
@@ -290,9 +290,9 @@ Durable code mode makes a program run recoverable instead.
   `ProgramMismatchException`; a replay that departs from the journal fails with `ReplayDivergedException`. The inputs
   are part of the program hash rather than journaled, so a recovery must compute the same values, as an input taken
   from the agent's input or a checkpointed node's output does. The journal's header also names the code-mode tool that
-  ran the program (`JournalHeader.codeModeTool`).
+  ran the program (`JournalHeader.codeModeToolName`).
 - **At least once for the call in flight.** A call that was running when the node died runs again on recovery. Each
-  call has a stable call key, `<runId>:<generation>:<callId>`, the same in every attempt, which a tool reads from its
+  call has a stable call key, `<runId>:<generation>:<callIndex>`, the same in every attempt, which a tool reads from its
   `ToolCallMetadata` with `CodeModeTool.callKeyOf` to apply its effect once (see
   [Tools with side effects](#tools-with-side-effects)). The generation is drawn when the run's journal is created, so a
   run deleted and run again gets new call keys.
@@ -434,7 +434,7 @@ were. `DurableRuns(journal, snapshots)`, given the stores the agents use, inspec
 
 ```kotlin
 val runs = DurableRuns(journals, snapshotStore)
-runs.runsOf("order-42").forEach { run -> println("${run.runId}: ${run.journal.records.size} calls, ${run.result}") }
+runs.runsOf("order-42").forEach { run -> println("${run.runId}: ${run.journal.calls.size} calls, ${run.result}") }
 runs.abandon("order-42:call-1", "The order system is down; tell the user.")
 runs.delete("order-42:call-1") // a finished or abandoned run only, once the supervisor has stopped
 runs.deleteFinishedBefore(Clock.System.now() - 30.days) // retention

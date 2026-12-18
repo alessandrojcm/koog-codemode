@@ -12,9 +12,9 @@ import ai.koog.utils.io.use
 import dev.alessandrojcm.codemode.ProgramFailureException
 import dev.alessandrojcm.codemode.durable.DurableStorage
 import dev.alessandrojcm.codemode.durable.InMemoryJournalStore
-import dev.alessandrojcm.codemode.durable.JournalRecord
 import dev.alessandrojcm.codemode.durable.JournalStore
 import dev.alessandrojcm.codemode.durable.ProgramRunReport
+import dev.alessandrojcm.codemode.durable.RecordedCall
 import dev.alessandrojcm.codemode.supervision.LocalSupervisor
 import dev.alessandrojcm.codemode.testing.mockLLMProgram
 import kotlinx.coroutines.test.runTest
@@ -250,10 +250,10 @@ class BankingAgentTest {
             assertEquals(1, recovered.replayedCalls)
             assertEquals(1, recovered.liveCalls)
             val journaled = checkNotNull(journal.read(RUN_ID))
-            assertEquals(listOf("getContacts", "sendMoney"), journaled.records.map { it.tool })
+            assertEquals(listOf("getContacts", "sendMoney"), journaled.calls.map { it.tool })
             assertTrue(
                 "Money was sent" in
-                    journaled.records
+                    journaled.calls
                         .last()
                         .result
                         .toString(),
@@ -277,7 +277,7 @@ private class CrashesAfterFirstSendMoney(
     override suspend fun recordCall(
         runId: String,
         epoch: Long,
-        call: JournalRecord,
+        call: RecordedCall,
     ) {
         if (call.tool == "sendMoney" && crashed.compareAndSet(false, true)) throw SimulatedCrash()
         delegate.recordCall(runId, epoch, call)

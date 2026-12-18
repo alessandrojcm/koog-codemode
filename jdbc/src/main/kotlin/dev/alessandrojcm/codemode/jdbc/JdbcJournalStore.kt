@@ -1,11 +1,11 @@
 package dev.alessandrojcm.codemode.jdbc
 
-import dev.alessandrojcm.codemode.durable.CallResult
 import dev.alessandrojcm.codemode.durable.FencedOutException
 import dev.alessandrojcm.codemode.durable.Journal
 import dev.alessandrojcm.codemode.durable.JournalHeader
-import dev.alessandrojcm.codemode.durable.JournalRecord
 import dev.alessandrojcm.codemode.durable.JournalStore
+import dev.alessandrojcm.codemode.durable.RecordedCall
+import dev.alessandrojcm.codemode.durable.RecordedResult
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.serialization.json.Json
@@ -61,8 +61,8 @@ import kotlin.time.Instant
  * ## Errors
  *
  * As the [JournalStore] contract says, plus: an append is rejected with [IllegalStateException] when the journal
- * already holds a record with its `seq` or its call id; and any other database failure, including a statement timeout
- * or a lost connection, propagates as the driver's [SQLException], with nothing written.
+ * already holds a call with its delivery index or call index; and any other database failure, including a statement
+ * timeout or a lost connection, propagates as the driver's [SQLException], with nothing written.
  *
  * ## Text encoding
  *
@@ -110,7 +110,7 @@ public class JdbcJournalStore(
     override suspend fun recordCall(
         runId: String,
         epoch: Long,
-        call: JournalRecord,
+        call: RecordedCall,
     ): Unit =
         dataSource.transaction(dispatcher) { connection ->
             val (outcome, result) = call.result.encode()
@@ -132,10 +132,10 @@ public class JdbcJournalStore(
                                 .bind(
                                     runId,
                                     epoch,
-                                    call.seq,
-                                    call.callId,
+                                    call.deliveryIndex,
+                                    call.callIndex,
                                     call.tool,
-                                    call.argsJson,
+                                    call.argumentsJson,
                                     outcome,
                                     result,
                                 ).executeUpdate()
@@ -143,8 +143,8 @@ public class JdbcJournalStore(
                 } catch (e: SQLException) {
                     if (e.sqlState == UNIQUE_VIOLATION) {
                         throw IllegalStateException(
-                            "Program run $runId already has a record with seq ${call.seq} or call id " +
-                                "${call.callId}",
+                            "Program run $runId already has a record with seq ${call.deliveryIndex} or call id " +
+                                "${call.callIndex}",
                             e,
                         )
                     }
@@ -226,8 +226,14 @@ public class JdbcJournalStore(
             """.trimIndent(),
         ).use { statement ->
             statement
-                .bind(header.runId, header.programHash, header.seed, header.startEpochMs, header.codeModeTool, epoch)
-                .executeUpdate() == 1
+                .bind(
+                    header.runId,
+                    header.programHash,
+                    header.randomSeed,
+                    header.startedAt.toEpochMilliseconds(),
+                    header.codeModeToolName,
+                    epoch,
+                ).executeUpdate() == 1
         }
 
     /** Why a conditional write to [runId] at [epoch] matched no row; always throws. */
@@ -275,21 +281,21 @@ public class JdbcJournalStore(
                 runId,
                 getString("program_hash"),
                 getLong("seed"),
-                getLong("start_epoch_ms"),
+                Instant.fromEpochMilliseconds(getLong("start_epoch_ms")),
                 getString("code_mode_tool"),
             )
         val epoch = getLong("epoch")
         val output: String? = getString("output")?.let(::decodeText)
-        val journalRecords = mutableListOf<JournalRecord>()
+        val journalRecords = mutableListOf<RecordedCall>()
         do {
             val seq = getLong("seq")
             if (!wasNull()) {
                 journalRecords +=
-                    JournalRecord(
-                        callId = getLong("call_id"),
-                        seq = seq,
+                    RecordedCall(
+                        callIndex = getLong("call_id"),
+                        deliveryIndex = seq,
                         tool = getString("tool"),
-                        argsJson = getString("args_json"),
+                        argumentsJson = getString("args_json"),
                         result = decode(getString("outcome"), getString("result")),
                     )
             }
@@ -301,19 +307,19 @@ public class JdbcJournalStore(
         const val SUCCESS = "success"
         const val FAILURE = "failure"
 
-        fun CallResult.encode(): Pair<String, String> =
+        fun RecordedResult.encode(): Pair<String, String> =
             when (this) {
-                is CallResult.Success -> SUCCESS to json
-                is CallResult.Failure -> FAILURE to encodeText(message)
+                is RecordedResult.Returned -> SUCCESS to json
+                is RecordedResult.Threw -> FAILURE to encodeText(message)
             }
 
         fun decode(
             outcome: String,
             result: String,
-        ): CallResult =
+        ): RecordedResult =
             when (outcome) {
-                SUCCESS -> CallResult.Success(result)
-                FAILURE -> CallResult.Failure(decodeText(result))
+                SUCCESS -> RecordedResult.Returned(result)
+                FAILURE -> RecordedResult.Threw(decodeText(result))
                 else -> error("Unknown journal record outcome '$outcome'")
             }
 

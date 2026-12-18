@@ -79,9 +79,9 @@ import kotlin.coroutines.cancellation.CancellationException
  * running, in the recorded delivery order; the first call with no record, and every call after it, runs live and is
  * appended. A run that finished returns its recorded output without running at all, even when its epoch is too low to
  * claim it: a finished journal takes no more writes, so there is no owner to fence. Call keys are
- * `<runId>:<generation>:<callId>`, with the [generation][JournalHeader.generation] of the run's journal. `Math.random`,
- * `crypto` and `Date.now` come from the journal's header, so they give the same values on replay; `Date.now` never
- * advances during a run.
+ * `<runId>:<generation>:<callIndex>`, with the [generation][JournalHeader.generation] of the run's journal.
+ * `Math.random`, `crypto` and `Date.now` come from the journal's header, so they give the same values on replay;
+ * `Date.now` never advances during a run.
  *
  * The run fails, instead of handing the program an error, when the journal cannot be written ([FencedOutException]
  * or the store's own failure), when the run id's journal belongs to another program ([ProgramMismatchException]), or

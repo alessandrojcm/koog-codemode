@@ -104,7 +104,7 @@ internal class Snapshotting private constructor(
             val store = durable.snapshots ?: return null
             // A snapshot covers at least one result, so a run with an empty journal has none worth reading.
             val latest =
-                if (journal.records.isEmpty()) {
+                if (journal.calls.isEmpty()) {
                     null
                 } else {
                     logFailure("read the latest snapshot of program run ${durable.runId}") {
@@ -121,7 +121,7 @@ internal class Snapshotting private constructor(
                     runId != journal.header.runId -> "belongs to program run $runId"
                     build != SNAPSHOT_BUILD -> "was written by psychoscript build $build, not $SNAPSHOT_BUILD"
                     delivered <= 0 -> "covers no results"
-                    delivered > journal.records.size -> "covers $delivered results, more than the journal holds"
+                    delivered > journal.calls.size -> "covers $delivered results, more than the journal holds"
                     else -> return true
                 }
             logger.warn {

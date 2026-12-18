@@ -60,12 +60,18 @@ abstract class JournalStoreContract(
         }
 
     private fun header(runId: String = "run-1"): JournalHeader =
-        JournalHeader(runId, "hash", 42, 1_700_000_000_000, codeModeTool = "run_code")
+        JournalHeader(
+            runId,
+            "hash",
+            42,
+            Instant.fromEpochMilliseconds(1_700_000_000_000),
+            codeModeToolName = "run_code",
+        )
 
     private fun record(
         seq: Long,
         callId: Long = seq,
-    ): JournalRecord = JournalRecord(callId, seq, "plus", """{"a":$seq,"b":1}""", CallResult.Success("${seq + 1}"))
+    ): RecordedCall = RecordedCall(callId, seq, "plus", """{"a":$seq,"b":1}""", RecordedResult.Returned("${seq + 1}"))
 
     @Test
     fun `the first claim creates the journal at epoch 1`() =
@@ -74,7 +80,7 @@ abstract class JournalStoreContract(
 
             val journal = store.claim(header(), epoch = null)
 
-            assertEquals(Journal(header(), epoch = 1, records = emptyList(), output = null), journal)
+            assertEquals(Journal(header(), epoch = 1, calls = emptyList(), programResultJson = null), journal)
             assertEquals(journal, store.read("run-1"))
         }
 
@@ -82,7 +88,7 @@ abstract class JournalStoreContract(
     fun `a header without a code-mode tool keeps none`() =
         runTest {
             val store = newStore()
-            val header = header().copy(codeModeTool = null)
+            val header = header().copy(codeModeToolName = null)
 
             val journal = store.claim(header, epoch = null)
 
@@ -104,9 +110,13 @@ abstract class JournalStoreContract(
             store.recordCall("run-1", first.epoch, record(0))
 
             val second =
-                store.claim(header().copy(seed = 7, programHash = "other", codeModeTool = "other"), epoch = null)
+                store
+                    .claim(
+                        header().copy(randomSeed = 7, programHash = "other", codeModeToolName = "other"),
+                        epoch = null,
+                    )
 
-            assertEquals(Journal(header(), epoch = 2, records = listOf(record(0)), output = null), second)
+            assertEquals(Journal(header(), epoch = 2, calls = listOf(record(0)), programResultJson = null), second)
         }
 
     @Test
@@ -130,8 +140,8 @@ abstract class JournalStoreContract(
 
             records.forEach { store.recordCall("run-1", epoch, it) }
 
-            assertEquals(records, store.read("run-1")?.records)
-            assertEquals(records, store.claim(header(), epoch = null).records)
+            assertEquals(records, store.read("run-1")?.calls)
+            assertEquals(records, store.claim(header(), epoch = null).calls)
         }
 
     @Test
@@ -139,11 +149,11 @@ abstract class JournalStoreContract(
         runTest {
             val store = newStore()
             val epoch = store.claim(header(), epoch = null).epoch
-            val failure = JournalRecord(0, 0, "divide", """{"a":1,"b":0}""", CallResult.Failure("Division by zero"))
+            val failure = RecordedCall(0, 0, "divide", """{"a":1,"b":0}""", RecordedResult.Threw("Division by zero"))
 
             store.recordCall("run-1", epoch, failure)
 
-            assertEquals(listOf(failure), store.read("run-1")?.records)
+            assertEquals(listOf(failure), store.read("run-1")?.calls)
         }
 
     @Test
@@ -157,10 +167,10 @@ abstract class JournalStoreContract(
             val _ = assertFailsWith<FencedOutException> { store.recordCall("run-1", stale, record(1)) }
             val _ = assertFailsWith<FencedOutException> { store.complete("run-1", stale, "done") }
 
-            assertEquals(listOf(record(0)), store.read("run-1")?.records)
-            assertNull(store.read("run-1")?.output)
+            assertEquals(listOf(record(0)), store.read("run-1")?.calls)
+            assertNull(store.read("run-1")?.programResultJson)
             store.recordCall("run-1", current, record(1))
-            assertEquals(listOf(record(0), record(1)), store.read("run-1")?.records)
+            assertEquals(listOf(record(0), record(1)), store.read("run-1")?.calls)
         }
 
     @Test
@@ -170,7 +180,7 @@ abstract class JournalStoreContract(
             val epoch = store.claim(header(), epoch = null).epoch
 
             val _ = assertFailsWith<FencedOutException> { store.recordCall("run-1", epoch + 1, record(0)) }
-            assertEquals(emptyList(), store.read("run-1")?.records)
+            assertEquals(emptyList(), store.read("run-1")?.calls)
         }
 
     @Test
@@ -181,7 +191,7 @@ abstract class JournalStoreContract(
             store.recordCall("run-1", epoch, record(0))
 
             assertIllegalState { store.recordCall("run-1", epoch, record(0, callId = 5)) }
-            assertEquals(listOf(record(0)), store.read("run-1")?.records)
+            assertEquals(listOf(record(0)), store.read("run-1")?.calls)
         }
 
     @Test
@@ -192,7 +202,7 @@ abstract class JournalStoreContract(
             store.recordCall("run-1", epoch, record(0))
 
             assertIllegalState { store.recordCall("run-1", epoch, record(1, callId = 0)) }
-            assertEquals(listOf(record(0)), store.read("run-1")?.records)
+            assertEquals(listOf(record(0)), store.read("run-1")?.calls)
             store.recordCall("run-1", epoch, record(1))
         }
 
@@ -229,8 +239,8 @@ abstract class JournalStoreContract(
             val _ = assertFailsWith<FencedOutException> { store.recordCall("run-1", epoch, record(1)) }
             val _ = assertFailsWith<FencedOutException> { store.complete("run-1", epoch, "again") }
             val reclaimed = store.claim(header(), epoch = null)
-            assertEquals("done", reclaimed.output)
-            assertEquals(listOf(record(0)), reclaimed.records)
+            assertEquals("done", reclaimed.programResultJson)
+            assertEquals(listOf(record(0)), reclaimed.calls)
             val _ = assertFailsWith<FencedOutException> { store.recordCall("run-1", reclaimed.epoch, record(1)) }
         }
 
@@ -244,9 +254,9 @@ abstract class JournalStoreContract(
 
             store.complete("two", two, "done")
 
-            assertEquals(listOf(record(0)), store.read("one")?.records)
-            assertNull(store.read("one")?.output)
-            assertEquals(emptyList(), store.read("two")?.records)
+            assertEquals(listOf(record(0)), store.read("one")?.calls)
+            assertNull(store.read("one")?.programResultJson)
+            assertEquals(emptyList(), store.read("two")?.calls)
             assertEquals(1, store.claim(header("three"), epoch = null).epoch)
         }
 
@@ -288,7 +298,7 @@ abstract class JournalStoreContract(
             val (appended, newEpoch) = outcomes
             // Either the append landed before the takeover, or it was fenced out and wrote nothing.
             val expected = if (appended) listOf(record(0, callId = 7)) else emptyList()
-            assertEquals(expected, store.read("run-1")?.records)
+            assertEquals(expected, store.read("run-1")?.calls)
             assertEquals(old + 1, newEpoch)
         }
 
@@ -332,10 +342,13 @@ abstract class JournalStoreContract(
             assertEquals(emptyList(), store.listRunIds(""))
             assertIllegalState { store.recordCall("run-1", epoch, record(1)) }
             assertIllegalState { store.complete("run-1", epoch, "again") }
-            val again = store.claim(header().copy(seed = 7), epoch = null)
-            assertEquals(Journal(header().copy(seed = 7), epoch = 1, records = emptyList(), output = null), again)
+            val again = store.claim(header().copy(randomSeed = 7), epoch = null)
+            assertEquals(
+                Journal(header().copy(randomSeed = 7), epoch = 1, calls = emptyList(), programResultJson = null),
+                again,
+            )
             store.recordCall("run-1", again.epoch, record(0, callId = 3))
-            assertEquals(listOf(record(0, callId = 3)), store.read("run-1")?.records)
+            assertEquals(listOf(record(0, callId = 3)), store.read("run-1")?.calls)
         }
 
     @Test
@@ -348,7 +361,7 @@ abstract class JournalStoreContract(
             assertIllegalState { val _ = store.delete("run-1") }
             assertEquals(false, store.delete("missing"))
 
-            assertEquals(Journal(header(), epoch, listOf(record(0)), output = null), store.read("run-1"))
+            assertEquals(Journal(header(), epoch, listOf(record(0)), programResultJson = null), store.read("run-1"))
             store.recordCall("run-1", epoch, record(1))
         }
 
@@ -379,7 +392,10 @@ abstract class JournalStoreContract(
                 startedAt: Long,
                 finished: Boolean,
             ) {
-                val epoch = store.claim(header(runId).copy(startEpochMs = startedAt), epoch = null).epoch
+                val epoch =
+                    store
+                        .claim(header(runId).copy(startedAt = Instant.fromEpochMilliseconds(startedAt)), epoch = null)
+                        .epoch
                 store.recordCall(runId, epoch, record(0))
                 if (finished) store.complete(runId, epoch, "done")
             }
@@ -420,15 +436,15 @@ abstract class JournalStoreContract(
                 val (deleted, claimed) =
                     withContext(concurrency) {
                         val delete = async { store.delete(runId) }
-                        val claim = async { store.claim(header(runId).copy(seed = 7), epoch = null) }
+                        val claim = async { store.claim(header(runId).copy(randomSeed = 7), epoch = null) }
                         delete.await() to claim.await()
                     }
 
                 assertTrue(deleted, "round $round")
                 val after = store.read(runId)
-                if (claimed.output == null) {
+                if (claimed.programResultJson == null) {
                     // The delete came first: the claim started the run again, with its own header.
-                    assertEquals(Journal(header(runId).copy(seed = 7), 1, emptyList(), null), claimed)
+                    assertEquals(Journal(header(runId).copy(randomSeed = 7), 1, emptyList(), null), claimed)
                     assertEquals(claimed, after)
                 } else {
                     // The claim came first and raised the finished run's epoch; the delete then removed it.

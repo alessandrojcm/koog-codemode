@@ -1,6 +1,5 @@
 package dev.alessandrojcm.codemode
 
-import dev.alessandrojcm.codemode.durable.CallResult
 import dev.alessandrojcm.codemode.durable.DurableProgramRun
 import dev.alessandrojcm.codemode.durable.DurableRuns
 import dev.alessandrojcm.codemode.durable.FencedOutException
@@ -8,9 +7,10 @@ import dev.alessandrojcm.codemode.durable.InMemoryJournalStore
 import dev.alessandrojcm.codemode.durable.InMemorySnapshotStore
 import dev.alessandrojcm.codemode.durable.Journal
 import dev.alessandrojcm.codemode.durable.JournalHeader
-import dev.alessandrojcm.codemode.durable.JournalRecord
 import dev.alessandrojcm.codemode.durable.JournalStore
 import dev.alessandrojcm.codemode.durable.ProgramSnapshot
+import dev.alessandrojcm.codemode.durable.RecordedCall
+import dev.alessandrojcm.codemode.durable.RecordedResult
 import dev.alessandrojcm.codemode.durable.programHash
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
@@ -44,20 +44,21 @@ class DurableRunsTest {
             CodeModeTool(tools).runForResult(PROGRAM, environment)
         }
 
-    /** A run of [PROGRAM] that died after its first call, started at [startEpochMs]; returns its owner's epoch. */
+    /** A run of [PROGRAM] that died after its first call, started at [startedAt]; returns its owner's epoch. */
     private suspend fun died(
         runId: String,
-        startEpochMs: Long = 0,
+        startedAt: Instant = Instant.fromEpochMilliseconds(0),
     ): Long {
         val header =
             JournalHeader(
                 runId,
                 programHash(PROGRAM, tools.map { it.descriptor }),
-                seed = 1,
-                startEpochMs = startEpochMs,
+                randomSeed = 1,
+                startedAt = startedAt,
             )
         val epoch = journal.claim(header, epoch = null).epoch
-        journal.recordCall(runId, epoch, JournalRecord(0, 0, "plus", """{"a":1,"b":2}""", CallResult.Success("3.0")))
+        journal
+            .recordCall(runId, epoch, RecordedCall(0, 0, "plus", """{"a":1,"b":2}""", RecordedResult.Returned("3.0")))
         return epoch
     }
 
@@ -74,7 +75,7 @@ class DurableRunsTest {
             assertEquals(listOf("s1:call-1", "s1:call-2"), listed.map { it.runId })
             val (running, finished) = listed
             assertNull(running.result)
-            assertEquals(1, running.journal.records.size)
+            assertEquals(1, running.journal.calls.size)
             assertEquals(ProgramResult.Success(JsonPrimitive(5)), finished.result)
             assertFalse(finished.abandoned)
             assertEquals(Instant.fromEpochMilliseconds(0), running.startedAt)
@@ -90,7 +91,8 @@ class DurableRunsTest {
 
             val _ =
                 assertFailsWith<FencedOutException> {
-                    journal.recordCall("s:call-1", stale, JournalRecord(1, 1, "plus", "{}", CallResult.Success("0")))
+                    journal
+                        .recordCall("s:call-1", stale, RecordedCall(1, 1, "plus", "{}", RecordedResult.Returned("0")))
                 }
             assertNull(snapshots.latest("s:call-1", "build"), "its snapshots are deleted")
             val abandoned = runs.runsOf("s").single()
@@ -133,11 +135,11 @@ class DurableRunsTest {
     @Test
     fun `deleteFinishedBefore deletes the finished runs that started before the cutoff`() =
         runTest {
-            val _ = died("old:running", startEpochMs = 1_000)
-            val _ = died("old:abandoned", startEpochMs = 1_000)
+            val _ = died("old:running", startedAt = Instant.fromEpochMilliseconds(1_000))
+            val _ = died("old:abandoned", startedAt = Instant.fromEpochMilliseconds(1_000))
             assertTrue(runs.abandon("old:abandoned"))
             val _ = execute("new:finished")
-            val cutoff = Instant.fromEpochMilliseconds(checkNotNull(journal.read("new:finished")).header.startEpochMs)
+            val cutoff = checkNotNull(journal.read("new:finished")).header.startedAt
 
             assertEquals(emptyList(), runs.deleteFinishedBefore(cutoff, sessionId = "new"))
             assertEquals(listOf("old:abandoned"), runs.deleteFinishedBefore(cutoff))
@@ -169,7 +171,12 @@ class DurableRunsTest {
         runTest {
             // A supervisor numbering its attempts ran attempt 1; an operator abandoned the run, taking epoch 2.
             val header =
-                JournalHeader("s:call-1", programHash(PROGRAM, tools.map { it.descriptor }), seed = 1, startEpochMs = 0)
+                JournalHeader(
+                    "s:call-1",
+                    programHash(PROGRAM, tools.map { it.descriptor }),
+                    randomSeed = 1,
+                    startedAt = Instant.fromEpochMilliseconds(0),
+                )
             val _ = journal.claim(header, epoch = 1)
             assertTrue(runs.abandon("s:call-1"))
             assertEquals(2, journal.read("s:call-1")?.epoch)

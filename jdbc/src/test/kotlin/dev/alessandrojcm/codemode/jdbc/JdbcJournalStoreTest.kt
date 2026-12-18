@@ -1,10 +1,10 @@
 package dev.alessandrojcm.codemode.jdbc
 
-import dev.alessandrojcm.codemode.durable.CallResult
 import dev.alessandrojcm.codemode.durable.FencedOutException
 import dev.alessandrojcm.codemode.durable.Journal
 import dev.alessandrojcm.codemode.durable.JournalHeader
-import dev.alessandrojcm.codemode.durable.JournalRecord
+import dev.alessandrojcm.codemode.durable.RecordedCall
+import dev.alessandrojcm.codemode.durable.RecordedResult
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
@@ -22,18 +22,20 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.Instant
 
 /**
  * What the JournalStore contracts can't check: failing writes, and the order of statements waiting on each other's
  * locks. The node races are in [JdbcJournalStoreNodesTest].
  */
 class JdbcJournalStoreTest {
-    private fun header(runId: String): JournalHeader = JournalHeader(runId, "hash", 42, 1_700_000_000_000)
+    private fun header(runId: String): JournalHeader =
+        JournalHeader(runId, "hash", 42, Instant.fromEpochMilliseconds(1_700_000_000_000))
 
     private fun record(
         seq: Long,
         node: String = "node",
-    ): JournalRecord = JournalRecord(seq, seq, node, """{"seq":$seq}""", CallResult.Success("$seq"))
+    ): RecordedCall = RecordedCall(seq, seq, node, """{"seq":$seq}""", RecordedResult.Returned("$seq"))
 
     @Test
     fun `a statement timeout mid-write writes nothing and leaves the journal usable`() =
@@ -75,7 +77,7 @@ class JdbcJournalStoreTest {
 
             assertEquals(Journal(header("run"), epoch, emptyList(), null), store.read("run"))
             store.recordCall("run", epoch, record(0))
-            assertEquals(listOf(record(0)), store.read("run")?.records)
+            assertEquals(listOf(record(0)), store.read("run")?.calls)
         }
 
     @Test
@@ -104,7 +106,7 @@ class JdbcJournalStoreTest {
 
             // The write happened: a recovery replays it rather than running the call again.
             val reclaimed = store.claim(header("run"), epoch = null)
-            assertEquals(listOf(record(0)), reclaimed.records)
+            assertEquals(listOf(record(0)), reclaimed.calls)
         }
 
     @Test
@@ -113,13 +115,13 @@ class JdbcJournalStoreTest {
             val prefix = freshTables()
             val store = JdbcJournalStore(TestPostgres.shared, prefix)
             val epoch = store.claim(header("run"), epoch = null).epoch
-            val failure = record(0).copy(result = CallResult.Failure("bad \u0000 input"))
+            val failure = record(0).copy(result = RecordedResult.Threw("bad \u0000 input"))
             store.recordCall("run", epoch, failure)
             store.complete("run", epoch, "out\u0000put")
 
             val journal = checkNotNull(store.read("run"))
-            assertEquals(listOf(failure), journal.records)
-            assertEquals("out\u0000put", journal.output)
+            assertEquals(listOf(failure), journal.calls)
+            assertEquals("out\u0000put", journal.programResultJson)
             assertEquals(
                 """"bad \u0000 input"""" to """"out\u0000put"""",
                 TestPostgres.shared.selectPair(
@@ -136,7 +138,7 @@ class JdbcJournalStoreTest {
             val epoch = store.claim(header("run"), epoch = null).epoch
             val message = """say "hi""""
             val output = "line one\nline two"
-            store.recordCall("run", epoch, record(0).copy(result = CallResult.Failure(message)))
+            store.recordCall("run", epoch, record(0).copy(result = RecordedResult.Threw(message)))
             store.complete("run", epoch, output)
 
             assertEquals(

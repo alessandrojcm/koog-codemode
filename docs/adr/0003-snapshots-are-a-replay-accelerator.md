@@ -1,6 +1,7 @@
 # Snapshots only speed up replay
 
-> `JournalStore.acquire`, `append` and `finish` have since been renamed `claim`, `recordCall` and `complete`.
+> `JournalStore.acquire`, `append` and `finish` have since been renamed `claim`, `recordCall` and `complete`, and a
+> record's `seq` is now `RecordedCall.deliveryIndex`.
 
 psychoscript can suspend a run and save the VM as bytes, but those bytes only resume on the exact build that wrote them. The journal (ADR 0001) stays the source of truth, and a snapshot only lets a recovery skip replaying the results it covers. A durable program run takes snapshots when `DurableProgramRun(store, runId, snapshots = …, snapshotEvery = …)` has a `SnapshotStore`, which `DurableCodeMode`'s `snapshots` and `snapshotEvery` settings give it; without one, recovery replays the whole journal as before. `ProgramRunReport.resumedFromSnapshot` shows when a recovery resumed from one.
 

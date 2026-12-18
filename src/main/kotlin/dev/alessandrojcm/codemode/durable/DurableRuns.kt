@@ -78,9 +78,9 @@ public class DurableRuns(
         reason: String,
     ): Boolean? {
         val current = checkNotNull(journal.read(runId)) { "Program run $runId was never claimed" }
-        val owned = if (current.output == null) journal.claim(current.header, epoch = null) else current
+        val owned = if (current.programResultJson == null) journal.claim(current.header, epoch = null) else current
         return when {
-            owned.output != null -> false
+            owned.programResultJson != null -> false
 
             // The run was deleted since the read and someone else started it again: not the run asked to be abandoned.
             owned.header != current.header -> false
@@ -99,7 +99,7 @@ public class DurableRuns(
         owned: Journal,
         reason: String,
     ): Boolean? {
-        val calls = owned.records.map { record -> completedCall(record.tool, record.argsJson, record.result) }
+        val calls = owned.calls.map { record -> completedCall(record.tool, record.argumentsJson, record.result) }
         val result = ProgramResult.Failure(ABANDONED, reason, calls = calls)
         val finished =
             try {
@@ -147,7 +147,7 @@ public class DurableRuns(
     }
 
     /**
-     * Deletes every finished run that started before [startedBefore] (its [JournalHeader.startEpochMs]), of
+     * Deletes every finished run that started before [startedBefore] (its [JournalHeader.startedAt]), of
      * [sessionId] or, if it is `null`, of every session, with its snapshots, through
      * [JournalStore.deleteFinishedBefore]. Runs that haven't finished are kept. Returns the ids of the runs it deleted.
      */
@@ -201,10 +201,10 @@ public data class DurableRun(
     public val runId: String get() = journal.header.runId
 
     /** When the run was first claimed: what `Date.now` reads in its program. */
-    public val startedAt: Instant get() = Instant.fromEpochMilliseconds(journal.header.startEpochMs)
+    public val startedAt: Instant get() = journal.header.startedAt
 
     /** How the run ended, or `null` if it hasn't finished. */
-    public val result: ProgramResult? get() = journal.output?.let { decodeOutput(runId, it) }
+    public val result: ProgramResult? get() = journal.programResultJson?.let { decodeOutput(runId, it) }
 
     /** Whether the run was [abandoned][DurableRuns.abandon]. */
     public val abandoned: Boolean get() = (result as? ProgramResult.Failure)?.kind == DurableRuns.ABANDONED

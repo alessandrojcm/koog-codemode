@@ -35,6 +35,7 @@ import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 import kotlin.random.Random
 import kotlin.time.Clock
+import kotlin.time.Instant
 
 /**
  * Makes the program run a [CodeModeTool][dev.alessandrojcm.codemode.CodeModeTool] executes in this coroutine context
@@ -82,23 +83,23 @@ internal class JournaledRun private constructor(
 
     /** The epoch this process claimed the run with. */
     val epoch: Long = journal.epoch
-    val determinism = Determinism(journal.header.seed.toULong(), journal.header.startEpochMs)
+    val determinism = Determinism(journal.header.randomSeed.toULong(), journal.header.startedAt.toEpochMilliseconds())
 
     /** The journal's records by call id: the calls replay answers. */
-    private val replayed: Map<Long, JournalRecord> = journal.records.associateBy { it.callId }
+    private val replayed: Map<Long, RecordedCall> = journal.calls.associateBy { it.callIndex }
 
     /** The journal's records as claimed, by seq. */
-    private val records: List<JournalRecord> = journal.records
+    private val records: List<RecordedCall> = journal.calls
 
     /** Serializes appends, so seqs are assigned in the order records reach the journal. */
     private val appending = Mutex()
 
     /** How many records the journal holds: read without [appending] when a snapshot is saved. */
     @Volatile
-    private var nextSeq = journal.records.size.toLong()
+    private var nextSeq = journal.calls.size.toLong()
 
     /** The records this process appended, in seq order, guarded by [appending]. */
-    private val appended = mutableListOf<JournalRecord>()
+    private val appended = mutableListOf<RecordedCall>()
 
     private val replayedCalls = AtomicInteger()
     private val startedCalls = AtomicInteger()
@@ -131,12 +132,12 @@ internal class JournaledRun private constructor(
     )
 
     init {
-        journal.records.forEachIndexed { index, record ->
-            check(record.seq == index.toLong()) {
-                "Program run $runId's journal is corrupt: record $index has seq ${record.seq}"
+        journal.calls.forEachIndexed { index, record ->
+            check(record.deliveryIndex == index.toLong()) {
+                "Program run $runId's journal is corrupt: record $index has seq ${record.deliveryIndex}"
             }
         }
-        check(replayed.size == journal.records.size) {
+        check(replayed.size == journal.calls.size) {
             "Program run $runId's journal is corrupt: it records a call twice"
         }
     }
@@ -150,7 +151,7 @@ internal class JournaledRun private constructor(
         callKey: String,
         tool: String,
         argsJson: String,
-        live: suspend () -> CallResult,
+        live: suspend () -> RecordedResult,
     ): ToolReply {
         val callId = callIdOf(callKey)
         val made = MadeCall(tool, argsJson, CompletableDeferred())
@@ -177,26 +178,26 @@ internal class JournaledRun private constructor(
         callId: Long,
         tool: String,
         argsJson: String,
-        live: suspend () -> CallResult,
+        live: suspend () -> RecordedResult,
     ): ToolReply {
         val recorded = replayed[callId]
         if (recorded != null) {
-            if (recorded.tool != tool || recorded.argsJson != argsJson) {
+            if (recorded.tool != tool || recorded.argumentsJson != argsJson) {
                 throw ReplayDivergedException(
                     runId,
                     callId,
-                    "the journal has ${recorded.tool}(${recorded.argsJson}), the program called $tool($argsJson)",
+                    "the journal has ${recorded.tool}(${recorded.argumentsJson}), the program called $tool($argsJson)",
                 )
             }
             val _ = replayedCalls.incrementAndGet()
-            return reply(recorded.seq, recorded.result)
+            return reply(recorded.deliveryIndex, recorded.result)
         }
         val _ = startedCalls.incrementAndGet()
         val result = live()
         val seq =
             appending.withLock {
                 val seq = nextSeq
-                val record = JournalRecord(callId, seq, tool, argsJson, result)
+                val record = RecordedCall(callId, seq, tool, argsJson, result)
                 store.recordCall(runId, epoch, record)
                 appended += record
                 nextSeq = seq + 1
@@ -253,7 +254,7 @@ internal class JournaledRun private constructor(
             checkNotNull(records.getOrNull(seq.toInt())) {
                 "Program run $runId waits for result $seq, which its journal does not hold"
             }
-        return ReplayDivergedException(runId, record.callId, detail)
+        return ReplayDivergedException(runId, record.callIndex, detail)
     }
 
     /**
@@ -261,7 +262,7 @@ internal class JournaledRun private constructor(
      * it once the program has ended.
      */
     suspend fun completedCalls(): List<ProgramResult.Call> =
-        appending.withLock { (records + appended).map { completedCall(it.tool, it.argsJson, it.result) } }
+        appending.withLock { (records + appended).map { completedCall(it.tool, it.argumentsJson, it.result) } }
 
     /** Records the run's [result] as its output, in JSON, and deletes its snapshots. */
     suspend fun complete(result: ProgramResult) {
@@ -304,18 +305,19 @@ internal class JournaledRun private constructor(
             val hash = programHash(code, tools, inputs)
             // Checked before claiming too, so a mismatched program does not fence out the run's rightful owner.
             durable.store.read(durable.runId)?.checkProgram(hash)
-            val startEpochMs = Clock.System.now().toEpochMilliseconds()
-            val header = JournalHeader(durable.runId, hash, Random.nextLong(), startEpochMs, codeModeTool)
+            // To the millisecond, as stores keep it, so the header read back equals this one.
+            val startedAt = Instant.fromEpochMilliseconds(Clock.System.now().toEpochMilliseconds())
+            val header = JournalHeader(durable.runId, hash, Random.nextLong(), startedAt, codeModeTool)
             val journal =
                 try {
                     durable.store.claim(header, durable.epoch)
                 } catch (fenced: FencedOutException) {
                     // A finished run takes no more writes, so its output is safe to return to an owner whose epoch is
                     // too low: an attempt numbered by a supervisor after an operator abandoned the run, for example.
-                    durable.store.read(durable.runId)?.takeIf { it.output != null } ?: throw fenced
+                    durable.store.read(durable.runId)?.takeIf { it.programResultJson != null } ?: throw fenced
                 }
             journal.checkProgram(hash)
-            val output = journal.output
+            val output = journal.programResultJson
             return if (output != null) {
                 Claimed.Finished(decodeOutput(durable.runId, output), journal.epoch)
             } else {
@@ -356,13 +358,13 @@ private object NoSnapshots : SnapshotSink {
 
 private fun reply(
     seq: Long,
-    result: CallResult,
+    result: RecordedResult,
 ): ToolReply = ToolReply(seq.toULong(), result.toOutcome())
 
-internal fun CallResult.toOutcome(): ToolOutcome =
+internal fun RecordedResult.toOutcome(): ToolOutcome =
     when (this) {
-        is CallResult.Success -> ToolOutcome.Success(json)
-        is CallResult.Failure -> ToolOutcome.Failure(message)
+        is RecordedResult.Returned -> ToolOutcome.Success(json)
+        is RecordedResult.Threw -> ToolOutcome.Failure(message)
     }
 
 /**

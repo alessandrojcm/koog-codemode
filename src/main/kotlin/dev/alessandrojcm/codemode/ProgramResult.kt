@@ -5,7 +5,7 @@ import ai.koog.agents.core.environment.ReceivedToolResult
 import ai.koog.agents.core.environment.ToolResultKind
 import ai.koog.serialization.JSONElement
 import ai.koog.serialization.kotlinx.toKotlinxJsonElement
-import dev.alessandrojcm.codemode.durable.CallResult
+import dev.alessandrojcm.codemode.durable.RecordedResult
 import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -177,15 +177,15 @@ internal val programResultJson: Json = Json { ignoreUnknownKeys = true }
 internal fun completedCall(
     tool: String,
     argsJson: String,
-    result: CallResult,
+    result: RecordedResult,
 ): ProgramResult.Call =
     when (result) {
-        is CallResult.Success -> {
+        is RecordedResult.Returned -> {
             ProgramResult
                 .Call(tool, parseJsonOrText(argsJson), result = parseJsonOrText(result.json))
         }
 
-        is CallResult.Failure -> {
+        is RecordedResult.Threw -> {
             ProgramResult.Call(tool, parseJsonOrText(argsJson), error = result.message)
         }
     }

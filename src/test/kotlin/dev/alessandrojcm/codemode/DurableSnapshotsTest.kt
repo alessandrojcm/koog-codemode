@@ -9,14 +9,14 @@ import ai.koog.agents.core.tools.ToolRegistry
 import ai.koog.prompt.message.MessagePart
 import ai.koog.serialization.kotlinx.KotlinxSerializer
 import ai.koog.serialization.typeToken
-import dev.alessandrojcm.codemode.durable.CallResult
 import dev.alessandrojcm.codemode.durable.DurableProgramRun
 import dev.alessandrojcm.codemode.durable.InMemoryJournalStore
 import dev.alessandrojcm.codemode.durable.InMemorySnapshotStore
 import dev.alessandrojcm.codemode.durable.JournalHeader
-import dev.alessandrojcm.codemode.durable.JournalRecord
 import dev.alessandrojcm.codemode.durable.JournalStore
 import dev.alessandrojcm.codemode.durable.ProgramSnapshot
+import dev.alessandrojcm.codemode.durable.RecordedCall
+import dev.alessandrojcm.codemode.durable.RecordedResult
 import dev.alessandrojcm.codemode.durable.ReplayDivergedException
 import dev.alessandrojcm.codemode.durable.SNAPSHOT_BUILD
 import dev.alessandrojcm.codemode.durable.SnapshotStore
@@ -39,6 +39,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.Instant
 
 /** One tool, `step`, returning the name it is given once that name's gate, if any, is open; it records each call. */
 private class GatedSteps(
@@ -98,7 +99,7 @@ private class CountingJournal(
     override suspend fun recordCall(
         runId: String,
         epoch: Long,
-        call: JournalRecord,
+        call: RecordedCall,
     ) {
         store.recordCall(runId, epoch, call)
         appends.update { it + 1 }
@@ -178,12 +179,12 @@ private suspend fun runDurably(
 /** A copy of [store]'s journal of [RUN_ID] in a fresh store, its records changed by [edit]. */
 private suspend fun copyJournal(
     store: JournalStore,
-    edit: (JournalRecord) -> JournalRecord = { it },
+    edit: (RecordedCall) -> RecordedCall = { it },
 ): JournalStore {
     val journal = checkNotNull(store.read(RUN_ID))
     val copy = InMemoryJournalStore()
     val epoch = copy.claim(journal.header, epoch = null).epoch
-    journal.records.forEach { copy.recordCall(RUN_ID, epoch, edit(it)) }
+    journal.calls.forEach { copy.recordCall(RUN_ID, epoch, edit(it)) }
     return copy
 }
 
@@ -223,7 +224,7 @@ class DurableSnapshotsTest {
             // records its snapshot covers can finish over it.
             val tampered =
                 copyJournal(journal) { record ->
-                    if (record.seq == 0L) record.copy(argsJson = """{"name":"tampered"}""") else record
+                    if (record.deliveryIndex == 0L) record.copy(argumentsJson = """{"name":"tampered"}""") else record
                 }
             val fromSnapshot = GatedSteps()
             val resumed = runDurably(sequential, fromSnapshot, tampered, snapshots)
@@ -419,19 +420,32 @@ class DurableSnapshotsTest {
             val program = """return await tools.step({ name: "a" })"""
             val store = InMemoryJournalStore()
             val header =
-                JournalHeader(RUN_ID, programHash(program, listOf(GatedSteps().descriptor)), seed = 1, startEpochMs = 0)
+                JournalHeader(
+                    RUN_ID,
+                    programHash(program, listOf(GatedSteps().descriptor)),
+                    randomSeed = 1,
+                    startedAt = Instant.fromEpochMilliseconds(0),
+                )
             val epoch = store.claim(header, epoch = null).epoch
             // Result 0 went to call 5, which this program never makes; call 0's result came second.
             store
-                .recordCall(RUN_ID, epoch, JournalRecord(5, 0, "step", """{"name":"x"}""", CallResult.Success("\"x\"")))
+                .recordCall(
+                    RUN_ID,
+                    epoch,
+                    RecordedCall(5, 0, "step", """{"name":"x"}""", RecordedResult.Returned("\"x\"")),
+                )
             store
-                .recordCall(RUN_ID, epoch, JournalRecord(0, 1, "step", """{"name":"a"}""", CallResult.Success("\"a\"")))
+                .recordCall(
+                    RUN_ID,
+                    epoch,
+                    RecordedCall(0, 1, "step", """{"name":"a"}""", RecordedResult.Returned("\"a\"")),
+                )
 
             val diverged =
                 assertFailsWith<ReplayDivergedException> { runDurably(program, GatedSteps(), store, snapshots = null) }
 
-            assertEquals(5, diverged.callId)
-            assertNull(store.read(RUN_ID)?.output)
+            assertEquals(5, diverged.callIndex)
+            assertNull(store.read(RUN_ID)?.programResultJson)
         }
 
     @Test
@@ -447,21 +461,29 @@ class DurableSnapshotsTest {
                 JournalHeader(
                     RUN_ID,
                     programHash(program.trimIndent(), listOf(GatedSteps().descriptor)),
-                    seed = 1,
-                    startEpochMs = 0,
+                    randomSeed = 1,
+                    startedAt = Instant.fromEpochMilliseconds(0),
                 )
             val epoch = store.claim(header, epoch = null).epoch
             // b delivered before a: impossible for this program, though each call matches its record.
             store
-                .recordCall(RUN_ID, epoch, JournalRecord(1, 0, "step", """{"name":"b"}""", CallResult.Success("\"b\"")))
+                .recordCall(
+                    RUN_ID,
+                    epoch,
+                    RecordedCall(1, 0, "step", """{"name":"b"}""", RecordedResult.Returned("\"b\"")),
+                )
             store
-                .recordCall(RUN_ID, epoch, JournalRecord(0, 1, "step", """{"name":"a"}""", CallResult.Success("\"a\"")))
+                .recordCall(
+                    RUN_ID,
+                    epoch,
+                    RecordedCall(0, 1, "step", """{"name":"a"}""", RecordedResult.Returned("\"a\"")),
+                )
 
             val diverged =
                 assertFailsWith<ReplayDivergedException> {
                     runDurably(program, GatedSteps(), store, InMemorySnapshotStore())
                 }
 
-            assertEquals(1, diverged.callId)
+            assertEquals(1, diverged.callIndex)
         }
 }

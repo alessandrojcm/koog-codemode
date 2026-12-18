@@ -26,19 +26,19 @@ import ai.koog.prompt.llm.LLMProvider
 import ai.koog.prompt.llm.LLModel
 import ai.koog.serialization.typeToken
 import ai.koog.utils.io.use
-import dev.alessandrojcm.codemode.durable.CallResult
 import dev.alessandrojcm.codemode.durable.DurableCodeMode
 import dev.alessandrojcm.codemode.durable.DurableCodeModeSetupException
 import dev.alessandrojcm.codemode.durable.FencedOutException
 import dev.alessandrojcm.codemode.durable.InMemoryJournalStore
 import dev.alessandrojcm.codemode.durable.InMemorySnapshotStore
 import dev.alessandrojcm.codemode.durable.JournalHeader
-import dev.alessandrojcm.codemode.durable.JournalRecord
 import dev.alessandrojcm.codemode.durable.JournalStore
 import dev.alessandrojcm.codemode.durable.ProgramRunListener
 import dev.alessandrojcm.codemode.durable.ProgramRunReport
 import dev.alessandrojcm.codemode.durable.ProgramRunSpanAdapter
 import dev.alessandrojcm.codemode.durable.ProgramSnapshot
+import dev.alessandrojcm.codemode.durable.RecordedCall
+import dev.alessandrojcm.codemode.durable.RecordedResult
 import dev.alessandrojcm.codemode.durable.SNAPSHOT_BUILD
 import dev.alessandrojcm.codemode.durable.SnapshotStore
 import dev.alessandrojcm.codemode.durable.programHash
@@ -68,6 +68,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.Instant
 
 private const val SESSION = "session-1"
 private const val CALL_ID = "call-1"
@@ -264,8 +265,11 @@ class DurableCodeModeAgentTest {
             assertEquals(listOf("a", "b", "c", "c", "d"), session.letters.calls)
             val journal = checkNotNull(session.journal.read(RUN_ID))
             assertEquals(2, journal.epoch, "attempt 2 owns the run")
-            assertEquals("""{"type":"success","value":"abcd"}""", journal.output)
-            assertEquals(listOf("a", "b", "c", "d").map { """{"name":"$it"}""" }, journal.records.map { it.argsJson })
+            assertEquals("""{"type":"success","value":"abcd"}""", journal.programResultJson)
+            assertEquals(
+                listOf("a", "b", "c", "d").map { """{"name":"$it"}""" },
+                journal.calls.map { it.argumentsJson },
+            )
             val (crashed, resumed) = session.reports.toList()
             assertIs<NodeCrash>(crashed.failure)
             // c was running when the node crashed: it ran, but only attempt 2 journaled it.
@@ -294,7 +298,7 @@ class DurableCodeModeAgentTest {
             assertEquals(listOf("a", "b", "c", "c", "d"), session.letters.calls)
             val journal = checkNotNull(session.journal.read(RUN_ID))
             assertEquals(2, journal.epoch, "attempt 1 of the new process took the journal's next epoch")
-            assertEquals("""{"type":"success","value":"abcd"}""", journal.output)
+            assertEquals("""{"type":"success","value":"abcd"}""", journal.programResultJson)
             assertEquals(ProgramRunReport(RUN_ID, 2, null, 2, 2, false, null), session.reports.last())
         }
 
@@ -338,7 +342,7 @@ class DurableCodeModeAgentTest {
                 session.journal
                     .read(RUN_ID)
                     ?.header
-                    ?.codeModeTool,
+                    ?.codeModeToolName,
             )
         }
 
@@ -371,10 +375,10 @@ class DurableCodeModeAgentTest {
 
             val x = checkNotNull(session.journal.read("$SESSION:call-0"))
             val y = checkNotNull(session.journal.read("$SESSION:call-1"))
-            assertEquals("""{"type":"success","value":"x"}""", x.output)
-            assertEquals(listOf("""{"name":"x"}"""), x.records.map { it.argsJson })
-            assertEquals("""{"type":"success","value":"y"}""", y.output)
-            assertEquals(listOf("""{"name":"y"}"""), y.records.map { it.argsJson })
+            assertEquals("""{"type":"success","value":"x"}""", x.programResultJson)
+            assertEquals(listOf("""{"name":"x"}"""), x.calls.map { it.argumentsJson })
+            assertEquals("""{"type":"success","value":"y"}""", y.programResultJson)
+            assertEquals(listOf("""{"name":"y"}"""), y.calls.map { it.argumentsJson })
             assertEquals(setOf("$SESSION:call-0", "$SESSION:call-1"), session.reports.map { it.runId }.toSet())
         }
 
@@ -467,8 +471,8 @@ class DurableCodeModeAgentTest {
 
             assertEquals(2, takeover.epoch)
             assertEquals(1, session.llmCalls.get(), "the failure never went back to the LLM")
-            assertEquals(emptyList(), checkNotNull(session.journal.read(RUN_ID)).records)
-            assertNull(session.journal.read(RUN_ID)?.output)
+            assertEquals(emptyList(), checkNotNull(session.journal.read(RUN_ID)).calls)
+            assertNull(session.journal.read(RUN_ID)?.programResultJson)
             assertIs<FencedOutException>(session.reports.single().failure)
         }
 
@@ -478,16 +482,22 @@ class DurableCodeModeAgentTest {
         runTest(timeout = 30.seconds) {
             val session = Session()
             // An earlier attempt journaled a and b.
-            val header = JournalHeader(RUN_ID, programHash(PROGRAM, listOf(session.letters.descriptor)), 1, 0)
+            val header =
+                JournalHeader(
+                    RUN_ID,
+                    programHash(PROGRAM, listOf(session.letters.descriptor)),
+                    1,
+                    Instant.fromEpochMilliseconds(0),
+                )
             val epoch = session.journal.claim(header, epoch = null).epoch
             listOf("a", "b").forEachIndexed { i, name ->
                 val record =
-                    JournalRecord(
+                    RecordedCall(
                         i.toLong(),
                         i.toLong(),
                         "step",
                         """{"name":"$name"}""",
-                        CallResult.Success("\"$name\""),
+                        RecordedResult.Returned("\"$name\""),
                     )
                 session.journal.recordCall(RUN_ID, epoch, record)
             }

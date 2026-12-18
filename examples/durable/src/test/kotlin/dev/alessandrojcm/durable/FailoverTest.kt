@@ -191,8 +191,8 @@ class FailoverTest {
             val journals = JdbcJournalStore(pool())
             val journal = checkNotNull(journals.read(RUN_ID))
             assertEquals(2, journal.epoch)
-            assertEquals("""{"type":"success","value":36}""", journal.output)
-            assertEquals((1..8).toList(), journal.records.map { addend(it.argsJson) })
+            assertEquals("""{"type":"success","value":36}""", journal.programResultJson)
+            assertEquals((1..8).toList(), journal.calls.map { addend(it.argumentsJson) })
             assertNull(JdbcSnapshotStore(pool()).latest(RUN_ID, a.savedBuild.value), "a finished run's snapshots go")
 
             // A's zombie call finally returns: its result can't be journaled at A's old epoch, and A's run stops.
@@ -200,7 +200,7 @@ class FailoverTest {
             val fenced = a.reports.first { it.isNotEmpty() }.single()
             assertIs<FencedOutException>(fenced.failure)
             assertEquals(1, fenced.epoch)
-            assertEquals(journal.records, checkNotNull(journals.read(RUN_ID)).records, "the journal is unchanged")
+            assertEquals(journal.calls, checkNotNull(journals.read(RUN_ID)).calls, "the journal is unchanged")
         }
 
     /**

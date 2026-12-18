@@ -93,7 +93,7 @@ class BillingAgentTest {
             assertEquals(ProgramRunReport(RUN_ID, 2, snapshot, (3 - snapshot).toInt(), 2, false, null), recovered)
             val journal = checkNotNull(process.durability.journal.read(RUN_ID))
             assertEquals(2, journal.epoch)
-            assertEquals(5, journal.records.size)
+            assertEquals(5, journal.calls.size)
         }
 
     @Test

@@ -82,7 +82,7 @@ class RedisDurableAgentTest {
                 stored.hget(keys.run(runId).decodeToString(), "output"),
             )
             val records = redis.admin.assertConsistent(prefix, runId)
-            assertEquals(listOf("a", "b", "c", "d").map { """{"name":"$it"}""" }, records.map { it.argsJson })
+            assertEquals(listOf("a", "b", "c", "d").map { """{"name":"$it"}""" }, records.map { it.argumentsJson })
             assertEquals(0, stored.exists(keys.snapshots(runId).decodeToString()), "a finished run's snapshots go")
         }
 
@@ -107,7 +107,7 @@ class RedisDurableAgentTest {
             assertEquals(listOf("a", "b", "c", "c", "d"), steps.calls)
             val journal = checkNotNull(second.journal.read(runId))
             assertEquals(2, journal.epoch, "the new process took the journal's next epoch")
-            assertEquals("""{"type":"success","value":"abcd"}""", journal.output)
+            assertEquals("""{"type":"success","value":"abcd"}""", journal.programResultJson)
             val recovered = reports.last()
             assertEquals(2, recovered.epoch)
             // Whether it resumed from a snapshot or replayed a and b, it ran only c and d live.

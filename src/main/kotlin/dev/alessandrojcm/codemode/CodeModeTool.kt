@@ -15,7 +15,6 @@ import ai.koog.serialization.JSONSerializer
 import ai.koog.serialization.kotlinx.toKoogJSONElement
 import ai.koog.serialization.kotlinx.toKotlinxJsonElement
 import ai.koog.serialization.typeToken
-import dev.alessandrojcm.codemode.durable.CallResult
 import dev.alessandrojcm.codemode.durable.DurableCodeMode
 import dev.alessandrojcm.codemode.durable.DurableProgramRun
 import dev.alessandrojcm.codemode.durable.DurableRuns
@@ -23,6 +22,7 @@ import dev.alessandrojcm.codemode.durable.JournaledRun
 import dev.alessandrojcm.codemode.durable.ProgramRunReport
 import dev.alessandrojcm.codemode.durable.ProgramRunReporter
 import dev.alessandrojcm.codemode.durable.ProgramRunTally
+import dev.alessandrojcm.codemode.durable.RecordedResult
 import dev.alessandrojcm.codemode.durable.randomGeneration
 import dev.alessandrojcm.codemode.durable.toOutcome
 import dev.alessandrojcm.codemode.ffi.CodeModeRuntime
@@ -86,10 +86,10 @@ import kotlin.random.Random
  * result, failed or not, with [programResult] on the node's results, and the value with [decodeValue], without asking
  * the LLM.
  *
- * Calls run as children of the coroutine running this tool, so they keep the agent's context and are cancelled with
- * it; cancelling it also ends the program. Calls the program never awaited are cancelled when it ends. Each call's
- * [MessagePart.Tool.Call] id is its call key, `<runId>:<generation>:<callId>`, which the tool reads from its metadata
- * with [callKeyOf], and where the call came from with [programCallOf]. With [CodeModeTracing] or
+ * Calls run as children of the coroutine running this tool, so they keep the agent's context and are cancelled with it;
+ * cancelling it also ends the program. Calls the program never awaited are cancelled when it ends. Each call's
+ * [MessagePart.Tool.Call] id is its call key, `<runId>:<generation>:<callIndex>`, which the tool reads from its
+ * metadata with [callKeyOf], and where the call came from with [programCallOf]. With [CodeModeTracing] or
  * [DurableCodeMode][dev.alessandrojcm.codemode.durable.DurableCodeMode] installed, the run id comes from this call's
  * tool-call id, and the calls' events and OpenTelemetry spans sit below this call's: see [CodeModeTracing].
  *
@@ -359,7 +359,7 @@ public class CodeModeTool(
          * The call key of the call [metadata] belongs to, or `null` if the call didn't come from a code-mode program.
          * Koog's [MessagePart.Tool.Call] for the call has it as its id too.
          *
-         * The call key is `<runId>:<generation>:<callId>`: the run id, a generation, and the call's place in program
+         * The call key is `<runId>:<generation>:<callIndex>`: the run id, a generation, and the call's place in program
          * order. In a durable program run the generation is its journal's
          * ([JournalHeader.generation][dev.alessandrojcm.codemode.durable.JournalHeader.generation]); otherwise each
          * execution draws one. Recovery runs the call that was in flight when the run died again, with the same call
@@ -382,7 +382,7 @@ public class CodeModeTool(
 
         /**
          * Where the call [metadata] belongs to came from: the code-mode tool and call that ran its program, the run id,
-         * its call key and call id. `null` if the call didn't come from a code-mode program.
+         * its call key and call index. `null` if the call didn't come from a code-mode program.
          */
         public fun programCallOf(metadata: ToolCallMetadata): ProgramCall? = metadata[PROGRAM_CALL] as? ProgramCall
     }
@@ -417,7 +417,7 @@ private suspend fun AIAgentEnvironment.callTool(
     origin: ProgramCall,
     tool: ToolDescriptor,
     argsJson: String,
-): CallResult {
+): RecordedResult {
     val call = MessagePart.Tool.Call(id = origin.callKey, tool = tool.name, args = argsJson)
     val metadata = ToolCallMetadata.of(CodeModeTool.CALL_KEY to origin.callKey, CodeModeTool.PROGRAM_CALL to origin)
     val result = executeTool(call, metadata)
@@ -425,9 +425,9 @@ private suspend fun AIAgentEnvironment.callTool(
     if (kind !is ToolResultKind.Success) {
         val failure = (kind as? ToolResultKind.Failure)?.error
         val readable = if (failure != null && isArgumentFailure(failure)) tool.argumentError(argsJson) else null
-        return CallResult.Failure(readable ?: result.output)
+        return RecordedResult.Threw(readable ?: result.output)
     }
-    return CallResult.Success(result.result?.toKotlinxJsonElement()?.toString() ?: "null")
+    return RecordedResult.Returned(result.result?.toKotlinxJsonElement()?.toString() ?: "null")
 }
 
 /**

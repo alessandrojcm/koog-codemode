@@ -3,8 +3,8 @@ package dev.alessandrojcm.codemode.redis
 import dev.alessandrojcm.codemode.durable.FencedOutException
 import dev.alessandrojcm.codemode.durable.Journal
 import dev.alessandrojcm.codemode.durable.JournalHeader
-import dev.alessandrojcm.codemode.durable.JournalRecord
 import dev.alessandrojcm.codemode.durable.JournalStore
+import dev.alessandrojcm.codemode.durable.RecordedCall
 import io.lettuce.core.ScanArgs
 import io.lettuce.core.ScriptOutputType
 import io.lettuce.core.api.StatefulRedisConnection
@@ -81,10 +81,10 @@ import kotlin.time.Instant
  *
  * ## Errors
  *
- * As the [JournalStore] contract says, plus: an append is rejected with [IllegalStateException] when the journal
- * already holds a record with its `seq` or its call id. Redis's and Lettuce's failures (a lost connection, a command
- * timeout, an out-of-memory refusal) propagate as Lettuce's `RedisException`s, and an unconfirmed durability wait as
- * [RedisDurabilityException].
+ * As the [JournalStore] contract says, plus: a [recordCall] is rejected with [IllegalStateException] when the journal
+ * already holds a call with its delivery index or call index. Redis's and Lettuce's failures (a lost connection, a
+ * command timeout, an out-of-memory refusal) propagate as Lettuce's `RedisException`s, and an unconfirmed durability
+ * wait as [RedisDurabilityException].
  *
  * A failed call may still have written: a reply can be lost after the script ran. Lettuce also re-sends commands that
  * were in flight when its connection dropped, once it has reconnected (unless `ClientOptions.autoReconnect` is off),
@@ -114,7 +114,7 @@ public class RedisJournalStore(
     override suspend fun recordCall(
         runId: String,
         epoch: Long,
-        call: JournalRecord,
+        call: RecordedCall,
     ): Unit = offEventLoop(dispatcher) { recordCallRun(runId, epoch, call) }
 
     override suspend fun complete(
@@ -177,10 +177,13 @@ public class RedisJournalStore(
                 ScriptOutputType.MULTI,
                 arrayOf(keys.run(header.runId), keys.records(header.runId)),
                 header.programHash.bytes(),
-                header.seed.toString().bytes(),
-                header.startEpochMs.toString().bytes(),
+                header.randomSeed.toString().bytes(),
+                header.startedAt
+                    .toEpochMilliseconds()
+                    .toString()
+                    .bytes(),
                 epoch?.toString().orEmpty().bytes(),
-                header.codeModeTool.orEmpty().bytes(),
+                header.codeModeToolName.orEmpty().bytes(),
             )
         return when (val status = reply.text(0)) {
             OK -> {
@@ -201,7 +204,7 @@ public class RedisJournalStore(
     private suspend fun recordCallRun(
         runId: String,
         epoch: Long,
-        record: JournalRecord,
+        record: RecordedCall,
     ) {
         val reply =
             RedisScript.RECORD_CALL.run<List<Any?>>(
@@ -209,14 +212,14 @@ public class RedisJournalStore(
                 ScriptOutputType.MULTI,
                 arrayOf(keys.run(runId), keys.records(runId), keys.index(runId)),
                 epoch.toString().bytes(),
-                record.seq.toString().bytes(),
-                record.callId.toString().bytes(),
+                record.deliveryIndex.toString().bytes(),
+                record.callIndex.toString().bytes(),
                 RecordCodec.encode(record),
             )
         when (val status = reply.text(0)) {
             OK -> commands.awaitDurable(durability)
-            DUPLICATE_SEQ -> error("Program run $runId already has a record with seq ${record.seq}")
-            DUPLICATE_CALL -> error("Program run $runId already has a record of call ${record.callId}")
+            DUPLICATE_SEQ -> error("Program run $runId already has a record with seq ${record.deliveryIndex}")
+            DUPLICATE_CALL -> error("Program run $runId already has a record of call ${record.callIndex}")
             else -> notWritable(runId, epoch, status, reply)
         }
     }
@@ -270,9 +273,14 @@ public class RedisJournalStore(
 
     /** The journal in an `ok` reply of the claim or read script. */
     private fun List<Any?>.toJournal(runId: String): Journal {
-        val codeModeTool = text(CODE_MODE_TOOL).ifEmpty { null }
         val header =
-            JournalHeader(runId, text(PROGRAM_HASH), text(SEED).toLong(), text(START_EPOCH_MS).toLong(), codeModeTool)
+            JournalHeader(
+                runId,
+                text(PROGRAM_HASH),
+                text(SEED).toLong(),
+                Instant.fromEpochMilliseconds(text(START_EPOCH_MS).toLong()),
+                text(CODE_MODE_TOOL).ifEmpty { null },
+            )
         val records =
             drop(FIRST_RECORD).map { element ->
                 RecordCodec
