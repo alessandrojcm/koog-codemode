@@ -56,3 +56,23 @@ arg "[runs]" help="Runs per mode (default 3)"
 arg "[modes]..." help="Modes to run: TOOL_CALLING, CODE_MODE (default both)"
 '''
 run = 'fnox exec -- gradle --quiet :examples:calculator:compare --args="${usage_runs:-} ${usage_modes:-}"'
+
+[tasks.tone]
+description = "Run the tone-analysis example against OpenCode Go (key from fnox)"
+usage = '''
+flag "--code-mode" help="Have the agent write one program that fans out to the tone tools instead of calling them one by one"
+arg "[document]" help="Document to analyse; omit to run the demo document"
+'''
+run = '''
+args="${usage_document:-}"
+if [ "${usage_code_mode:-false}" = "true" ]; then args="--code-mode $args"; fi
+fnox exec -- gradle --quiet :examples:tone:run --args="$args"
+'''
+
+[tasks."tone:compare"]
+description = "Analyse one document with and without code mode against OpenCode Go, comparing time, tokens and tool calls"
+usage = '''
+arg "[runs]" help="Runs per mode (default 1)"
+arg "[modes]..." help="Modes to run: TOOL_CALLING, CODE_MODE (default both)"
+'''
+run = 'fnox exec -- gradle --quiet :examples:tone:compare --args="${usage_runs:-} ${usage_modes:-}"'
