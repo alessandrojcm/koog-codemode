@@ -107,7 +107,9 @@ import kotlin.time.Duration
  *
  * @param tools the tools a program may call. They must have distinct names, and none may be a code-mode tool.
  * @param limits what bounds each program.
- * @param name the tool's name, as the LLM sees it; [DEFAULT_NAME] unless the agent has several code-mode tools.
+ * @param name the tool's name, as the LLM sees it. Only an agent with several code-mode tools needs to change it: Koog's
+ *   tool registry holds one tool per name, so each code-mode tool needs a name of its own, such as `run_transfer_code`
+ *   and `run_analysis_code` for programs that may send money and programs that may only read.
  * @param inputs the values programs read as `inputs.<name>`; they must have distinct names. None by default.
  */
 public class CodeModeTool(
