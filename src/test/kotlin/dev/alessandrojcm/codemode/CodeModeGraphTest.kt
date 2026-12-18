@@ -12,6 +12,7 @@ import ai.koog.prompt.llm.LLMProvider
 import ai.koog.prompt.llm.LLModel
 import ai.koog.utils.io.use
 import dev.alessandrojcm.codemode.testing.mockLLMProgram
+import io.opentelemetry.kotlin.ExperimentalApi
 import kotlinx.coroutines.test.runTest
 import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.test.Test
@@ -81,24 +82,22 @@ class CodeModeGraphTest {
             assertTrue("-33.333333333333336" in toolResults.toMap().getValue(CodeModeTool.DEFAULT_NAME), "$toolResults")
         }
 
+    @OptIn(ExperimentalApi::class)
     @Test
     fun `each call a program makes gets its own OpenTelemetry span`() =
         runTest {
-            val exporter = CollectingSpanExporter()
+            val collector = CollectingSpanProcessor()
 
             val _ =
                 codeModeAgent {
                     install(OpenTelemetry) {
-                        addSpanExporter(exporter)
+                        addSpanProcessor { collector }
                         setShutdownOnAgentClose(true)
                     }
                 }.use { it.run(QUESTION) }
 
             val expectedTools = (listOf(CodeModeTool.DEFAULT_NAME) + PROGRAM_TOOLS).sorted()
-            val toolSpans =
-                exporter
-                    .awaitSpans { spans -> spans.count { it.name.startsWith(TOOL_SPAN_PREFIX) } >= expectedTools.size }
-                    .filter { it.name.startsWith(TOOL_SPAN_PREFIX) }
+            val toolSpans = collector.spans.filter { it.name.startsWith(TOOL_SPAN_PREFIX) }
 
             assertEquals(expectedTools, toolSpans.map { it.name.removePrefix(TOOL_SPAN_PREFIX) }.sorted())
             assertEquals(1, toolSpans.map { it.traceId }.distinct().size, "one trace for the run")

@@ -184,6 +184,7 @@ class DurableCodeModeTest {
             val first = Steps("c")
             val crashed = launch { val _ = runDurably(parallelProgram, first, store) }
             val _ = store.appends.first { it == 2 }
+            val _ = first.started.first { "c" in it }
             crashed.cancel()
             crashed.join()
             assertEquals(listOf("a", "b"), store.records().map { it.result.json() }.sorted())
@@ -228,6 +229,7 @@ class DurableCodeModeTest {
             val first = Steps("c")
             val crashed = launch { val _ = run(first, CodeModeLimits(maxToolCalls = 3)) }
             val _ = store.appends.first { it == 2 }
+            val _ = first.started.first { "c" in it }
             crashed.cancel()
             crashed.join()
 
@@ -325,6 +327,7 @@ class DurableCodeModeTest {
             val first = Steps("slow")
             val crashed = launch { val _ = runDurably(raceProgram, first, store) }
             val _ = store.appends.first { it == 1 }
+            val _ = first.started.first { "slow" in it }
             crashed.cancel()
             crashed.join()
 

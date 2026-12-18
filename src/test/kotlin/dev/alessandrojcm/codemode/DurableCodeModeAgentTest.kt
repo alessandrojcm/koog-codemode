@@ -48,6 +48,7 @@ import dev.alessandrojcm.codemode.supervision.SupervisedAgent
 import dev.alessandrojcm.codemode.supervision.SupervisedSessionFailedException
 import dev.alessandrojcm.codemode.testing.mockLLMProgram
 import dev.alessandrojcm.codemode.testing.mockLLMPrograms
+import io.opentelemetry.kotlin.ExperimentalApi
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -471,6 +472,7 @@ class DurableCodeModeAgentTest {
             assertIs<FencedOutException>(session.reports.single().failure)
         }
 
+    @OptIn(ExperimentalApi::class)
     @Test
     fun `a recovered run's replay shows on its run_code span`() =
         runTest(timeout = 30.seconds) {
@@ -489,14 +491,14 @@ class DurableCodeModeAgentTest {
                     )
                 session.journal.recordCall(RUN_ID, epoch, record)
             }
-            val exporter = CollectingSpanExporter()
+            val collector = CollectingSpanProcessor()
             val programRuns = ProgramRunSpanAdapter()
 
             val answer =
                 withContext(Attempt(SESSION, 2, epoch = 2)) {
                     session.run(programRuns) {
                         install(OpenTelemetry) {
-                            addSpanExporter(exporter)
+                            addSpanProcessor { collector }
                             addSpanAdapter(programRuns)
                             setShutdownOnAgentClose(true)
                         }
@@ -505,16 +507,8 @@ class DurableCodeModeAgentTest {
 
             assertEquals(ANSWER, answer)
             assertEquals(listOf("c", "d"), session.letters.calls)
-            val span =
-                exporter
-                    .awaitSpans { spans -> spans.any { it.name == TOOL_SPAN_PREFIX + CodeModeTool.DEFAULT_NAME } }
-                    .single { it.name == TOOL_SPAN_PREFIX + CodeModeTool.DEFAULT_NAME }
-            // Koog's OpenTelemetry bridge exports every attribute value as a string.
             val attributes =
-                span.attributes
-                    .asMap()
-                    .entries
-                    .associate { it.key.key to it.value.toString() }
+                collector.spans.single { it.name == TOOL_SPAN_PREFIX + CodeModeTool.DEFAULT_NAME }.attributes
             assertEquals(RUN_ID, attributes[ProgramRunSpanAdapter.RUN_ID])
             assertEquals("2", attributes[ProgramRunSpanAdapter.EPOCH])
             assertEquals("2", attributes[ProgramRunSpanAdapter.REPLAYED_CALLS])
