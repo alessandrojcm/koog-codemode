@@ -41,19 +41,19 @@ class JdbcJournalStoreTest {
             val prefix = freshTables()
             TestPostgres.pool(size = 2, statementTimeoutMs = 300).use { pool ->
                 val store = JdbcJournalStore(pool, prefix)
-                val epoch = store.acquire(header("run"), epoch = null).epoch
-                store.append("run", epoch, record(0))
+                val epoch = store.claim(header("run"), epoch = null).epoch
+                store.recordCall("run", epoch, record(0))
 
                 lockingRun(prefix, "run") {
-                    val appendTimeout = assertFailsWith<SQLException> { store.append("run", epoch, record(1)) }
-                    val finishTimeout = assertFailsWith<SQLException> { store.finish("run", epoch, "done") }
+                    val appendTimeout = assertFailsWith<SQLException> { store.recordCall("run", epoch, record(1)) }
+                    val finishTimeout = assertFailsWith<SQLException> { store.complete("run", epoch, "done") }
                     assertEquals(QUERY_CANCELED, appendTimeout.sqlState)
                     assertEquals(QUERY_CANCELED, finishTimeout.sqlState)
                 }
 
                 assertEquals(Journal(header("run"), epoch, listOf(record(0)), null), store.read("run"))
-                store.append("run", epoch, record(1))
-                store.finish("run", epoch, "done")
+                store.recordCall("run", epoch, record(1))
+                store.complete("run", epoch, "done")
                 assertEquals(Journal(header("run"), epoch, listOf(record(0), record(1)), "done"), store.read("run"))
             }
         }
@@ -63,18 +63,18 @@ class JdbcJournalStoreTest {
         runTest(timeout = 60.seconds) {
             val prefix = freshTables()
             val store = JdbcJournalStore(TestPostgres.shared, prefix)
-            val epoch = store.acquire(header("run"), epoch = null).epoch
+            val epoch = store.claim(header("run"), epoch = null).epoch
 
             lockingRun(prefix, "run") {
                 withContext(TestPostgres.threads) {
-                    val append = async { assertFailsWith<SQLException> { store.append("run", epoch, record(0)) } }
+                    val append = async { assertFailsWith<SQLException> { store.recordCall("run", epoch, record(0)) } }
                     terminateBackendWaitingOn("${prefix}records")
                     val _ = append.await()
                 }
             }
 
             assertEquals(Journal(header("run"), epoch, emptyList(), null), store.read("run"))
-            store.append("run", epoch, record(0))
+            store.recordCall("run", epoch, record(0))
             assertEquals(listOf(record(0)), store.read("run")?.records)
         }
 
@@ -83,11 +83,11 @@ class JdbcJournalStoreTest {
         runTest {
             val prefix = freshTables()
             val store = JdbcJournalStore(TestPostgres.shared, prefix)
-            val epoch = store.acquire(header("run"), epoch = null).epoch
+            val epoch = store.claim(header("run"), epoch = null).epoch
             val failing = JdbcJournalStore(FailingCommits(TestPostgres.shared, commitFirst = false), prefix)
 
-            val _ = assertFailsWith<SQLException> { failing.append("run", epoch, record(0)) }
-            val _ = assertFailsWith<SQLException> { failing.finish("run", epoch, "done") }
+            val _ = assertFailsWith<SQLException> { failing.recordCall("run", epoch, record(0)) }
+            val _ = assertFailsWith<SQLException> { failing.complete("run", epoch, "done") }
 
             assertEquals(Journal(header("run"), epoch, emptyList(), null), store.read("run"))
         }
@@ -97,14 +97,14 @@ class JdbcJournalStoreTest {
         runTest {
             val prefix = freshTables()
             val store = JdbcJournalStore(TestPostgres.shared, prefix)
-            val epoch = store.acquire(header("run"), epoch = null).epoch
+            val epoch = store.claim(header("run"), epoch = null).epoch
             val failing = JdbcJournalStore(FailingCommits(TestPostgres.shared, commitFirst = true), prefix)
 
-            val _ = assertFailsWith<SQLException> { failing.append("run", epoch, record(0)) }
+            val _ = assertFailsWith<SQLException> { failing.recordCall("run", epoch, record(0)) }
 
             // The write happened: a recovery replays it rather than running the call again.
-            val reacquired = store.acquire(header("run"), epoch = null)
-            assertEquals(listOf(record(0)), reacquired.records)
+            val reclaimed = store.claim(header("run"), epoch = null)
+            assertEquals(listOf(record(0)), reclaimed.records)
         }
 
     @Test
@@ -112,10 +112,10 @@ class JdbcJournalStoreTest {
         runTest {
             val prefix = freshTables()
             val store = JdbcJournalStore(TestPostgres.shared, prefix)
-            val epoch = store.acquire(header("run"), epoch = null).epoch
+            val epoch = store.claim(header("run"), epoch = null).epoch
             val failure = record(0).copy(result = CallResult.Failure("bad \u0000 input"))
-            store.append("run", epoch, failure)
-            store.finish("run", epoch, "out\u0000put")
+            store.recordCall("run", epoch, failure)
+            store.complete("run", epoch, "out\u0000put")
 
             val journal = checkNotNull(store.read("run"))
             assertEquals(listOf(failure), journal.records)
@@ -133,11 +133,11 @@ class JdbcJournalStoreTest {
         runTest {
             val prefix = freshTables()
             val store = JdbcJournalStore(TestPostgres.shared, prefix)
-            val epoch = store.acquire(header("run"), epoch = null).epoch
+            val epoch = store.claim(header("run"), epoch = null).epoch
             val message = """say "hi""""
             val output = "line one\nline two"
-            store.append("run", epoch, record(0).copy(result = CallResult.Failure(message)))
-            store.finish("run", epoch, output)
+            store.recordCall("run", epoch, record(0).copy(result = CallResult.Failure(message)))
+            store.complete("run", epoch, output)
 
             assertEquals(
                 message to output,
@@ -164,7 +164,7 @@ class JdbcJournalStoreTest {
             val one = JdbcJournalStore(TestPostgres.shared, freshTables())
             val two = JdbcJournalStore(TestPostgres.shared, freshTables())
 
-            val _ = one.acquire(header("run"), epoch = null)
+            val _ = one.claim(header("run"), epoch = null)
 
             assertNull(two.read("run"))
         }
@@ -224,19 +224,19 @@ class JdbcJournalStoreTest {
     }
 
     @Test
-    fun `an acquire from another node waits for an append in flight and returns its record`() =
+    fun `a claim from another node waits for an append in flight and returns its record`() =
         runTest(timeout = 60.seconds) {
             val prefix = freshTables()
             val store = JdbcJournalStore(TestPostgres.shared, prefix)
-            val epoch = store.acquire(header("run"), epoch = null).epoch
+            val epoch = store.claim(header("run"), epoch = null).epoch
             val gate = PausedCommits(TestPostgres.shared)
             val owner = JdbcJournalStore(gate, prefix)
 
             val takenOver =
                 withContext(TestPostgres.threads) {
-                    val append = async { owner.append("run", epoch, record(0)) }
+                    val append = async { owner.recordCall("run", epoch, record(0)) }
                     gate.awaitPaused()
-                    val takeover = async { store.acquire(header("run"), epoch = null) }
+                    val takeover = async { store.claim(header("run"), epoch = null) }
                     val _ = awaitBackendWaitingOn("${prefix}runs")
                     gate.resume()
                     append.await()
@@ -247,19 +247,19 @@ class JdbcJournalStoreTest {
         }
 
     @Test
-    fun `an append queued behind another node's acquire is fenced out and writes nothing`() =
+    fun `an append queued behind another node's claim is fenced out and writes nothing`() =
         runTest(timeout = 60.seconds) {
             val prefix = freshTables()
             val store = JdbcJournalStore(TestPostgres.shared, prefix)
-            val stale = store.acquire(header("run"), epoch = null).epoch
+            val stale = store.claim(header("run"), epoch = null).epoch
             val gate = PausedCommits(TestPostgres.shared)
             val newOwner = JdbcJournalStore(gate, prefix)
 
             withContext(TestPostgres.threads) {
-                val takeover = async { newOwner.acquire(header("run"), epoch = null) }
+                val takeover = async { newOwner.claim(header("run"), epoch = null) }
                 gate.awaitPaused()
-                val append = async { assertFailsWith<FencedOutException> { store.append("run", stale, record(0)) } }
-                val finish = async { assertFailsWith<FencedOutException> { store.finish("run", stale, "done") } }
+                val append = async { assertFailsWith<FencedOutException> { store.recordCall("run", stale, record(0)) } }
+                val finish = async { assertFailsWith<FencedOutException> { store.complete("run", stale, "done") } }
                 val _ = awaitBackendWaitingOn("${prefix}records")
                 val _ = awaitBackendWaitingOn("UPDATE ${prefix}runs")
                 gate.resume()

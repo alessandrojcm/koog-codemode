@@ -1,6 +1,6 @@
 #!lua
--- RedisJournalStore.delete and deleteFinished: remove a run's journal if the run has finished, and, for
--- deleteFinished, started before a cutoff.
+-- RedisJournalStore.delete and deleteFinishedBefore: remove a run's journal if the run has finished, and, for
+-- deleteFinishedBefore, started before a cutoff.
 --
 -- KEYS[1]  the run's hash
 -- KEYS[2]  the run's records

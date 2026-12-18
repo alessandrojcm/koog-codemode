@@ -51,7 +51,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// One process's journaling host over a shared journal. `echo({ v })` returns `v`; `fail({ v })` fails with it.
 struct JournalHost {
     journal: Journal,
-    /// The journal as this process acquired it: the calls it replays, with their `seq`.
+    /// The journal as this process claimed it: the calls it replays, with their `seq`.
     replayed: HashMap<u64, (u64, Record)>,
     state: Mutex<HostState>,
 }

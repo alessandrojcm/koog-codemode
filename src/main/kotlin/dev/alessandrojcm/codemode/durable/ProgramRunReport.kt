@@ -5,8 +5,8 @@ package dev.alessandrojcm.codemode.durable
  * Koog tool events or spans, because they don't run; this report is how a recovered run shows up.
  *
  * @property runId the program run's run id, [DurableRuns.runId] of the agent run id and the `run_code` tool-call id.
- * @property epoch the epoch this execution acquired the run with, or `null` if it stopped before acquiring it (for
- *   example with [ProgramMismatchException], or a store error in `acquire`). For a run that had finished but whose
+ * @property epoch the epoch this execution claimed the run with, or `null` if it stopped before claiming it (for
+ *   example with [ProgramMismatchException], or a store error in `claim`). For a run that had finished but whose
  *   epoch was already above the one this execution asked for, the run's current epoch.
  * @property resumedFromSnapshot how many results the snapshot this execution resumed from had delivered, or `null` if
  *   it did not resume from one: it started the program from the beginning (replaying the journal, if any), returned a

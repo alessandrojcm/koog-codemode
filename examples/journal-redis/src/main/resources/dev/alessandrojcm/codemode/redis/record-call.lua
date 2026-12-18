@@ -1,5 +1,5 @@
 #!lua
--- RedisJournalStore.append: append a record if the epoch is current and the run has not finished.
+-- RedisJournalStore.recordCall: append a recorded call if the epoch is current and the run has not finished.
 --
 -- KEYS[1]  the run's hash
 -- KEYS[2]  the run's records, a list in append order

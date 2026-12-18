@@ -52,7 +52,7 @@ abstract class JournalStoreNodesContract(
         node: String = "node",
     ): JournalRecord = JournalRecord(seq, seq, node, """{"seq":$seq}""", CallResult.Success("$seq"))
 
-    /** What one node did as the owner of a run, the way the library would: replay, append the rest, finish. */
+    /** What one node did as the owner of a run, the way the library would: replay, record the rest, complete. */
     private data class Owner(
         val node: String,
         val appended: Int,
@@ -70,7 +70,7 @@ abstract class JournalStoreNodesContract(
         start.await()
         val journal =
             try {
-                acquire(header(runId), epoch)
+                claim(header(runId), epoch)
             } catch (_: FencedOutException) {
                 null
             }
@@ -90,10 +90,10 @@ abstract class JournalStoreNodesContract(
         var appended = 0
         return try {
             repeat(CALLS) {
-                append(runId, journal.epoch, record(journal.records.size.toLong() + it, node))
+                recordCall(runId, journal.epoch, record(journal.records.size.toLong() + it, node))
                 appended++
             }
-            finish(runId, journal.epoch, node)
+            complete(runId, journal.epoch, node)
             Owner(node, appended, finished = true, fencedOut = false, foundFinished = false)
         } catch (_: FencedOutException) {
             Owner(node, appended, finished = false, fencedOut = true, foundFinished = false)
@@ -159,12 +159,12 @@ abstract class JournalStoreNodesContract(
         }
 
     @Test
-    fun `a stale owner's appends and finish racing a takeover land before it or not at all`() =
+    fun `a stale owner's recorded calls and completion racing a takeover land before it or not at all`() =
         runTest(timeout = TIMEOUT) {
             val (a, b) = newNodes()
             repeat(rounds) { round ->
                 val runId = "takeover-$round"
-                val stale = a.acquire(header(runId), epoch = null)
+                val stale = a.claim(header(runId), epoch = null)
                 val (staleOwner, takeover) =
                     race(
                         {
@@ -173,7 +173,7 @@ abstract class JournalStoreNodesContract(
                         },
                         {
                             it.await()
-                            b.acquire(header(runId), epoch = null)
+                            b.claim(header(runId), epoch = null)
                         },
                     )
 
@@ -190,16 +190,16 @@ abstract class JournalStoreNodesContract(
         }
 
     @Test
-    fun `a node deleting a finished run while another acquires it leaves the run gone or started again`() =
+    fun `a node deleting a finished run while another claims it leaves the run gone or started again`() =
         runTest(timeout = TIMEOUT) {
             val (a, b) = newNodes()
             repeat(rounds) { round ->
                 val runId = "delete-$round"
-                val epoch = a.acquire(header(runId), epoch = null).epoch
-                a.append(runId, epoch, record(0, "a"))
-                a.finish(runId, epoch, "a")
+                val epoch = a.claim(header(runId), epoch = null).epoch
+                a.recordCall(runId, epoch, record(0, "a"))
+                a.complete(runId, epoch, "a")
 
-                val (deleted, acquired) =
+                val (deleted, claimed) =
                     race(
                         {
                             it.await()
@@ -207,17 +207,17 @@ abstract class JournalStoreNodesContract(
                         },
                         {
                             it.await()
-                            b.acquire(header(runId).copy(seed = 7), epoch = null)
+                            b.claim(header(runId).copy(seed = 7), epoch = null)
                         },
                     )
 
                 assertTrue(deleted, "round $round")
                 val journal = b.read(runId)
-                if (acquired.output == null) {
-                    assertEquals(Journal(header(runId).copy(seed = 7), 1, emptyList(), null), acquired)
-                    assertEquals(acquired, journal)
+                if (claimed.output == null) {
+                    assertEquals(Journal(header(runId).copy(seed = 7), 1, emptyList(), null), claimed)
+                    assertEquals(claimed, journal)
                 } else {
-                    assertEquals(Journal(header(runId), 2, listOf(record(0, "a")), "a"), acquired)
+                    assertEquals(Journal(header(runId), 2, listOf(record(0, "a")), "a"), claimed)
                     assertEquals(null, journal)
                 }
                 assertConsistent(runId, journal)
@@ -228,7 +228,7 @@ abstract class JournalStoreNodesContract(
     fun `reads are consistent snapshots while another node appends and finishes`() =
         runTest(timeout = TIMEOUT) {
             val (writer, reader) = newNodes()
-            val epoch = writer.acquire(header("run"), epoch = null).epoch
+            val epoch = writer.claim(header("run"), epoch = null).epoch
             val total = 200
 
             val snapshots =
@@ -242,8 +242,8 @@ abstract class JournalStoreNodesContract(
                                 } while (journal.output == null)
                             }
                         }
-                    repeat(total) { writer.append("run", epoch, record(it.toLong())) }
-                    writer.finish("run", epoch, "done")
+                    repeat(total) { writer.recordCall("run", epoch, record(it.toLong())) }
+                    writer.complete("run", epoch, "done")
                     reads.await()
                 }
 
@@ -262,27 +262,27 @@ abstract class JournalStoreNodesContract(
         }
 
     @Test
-    fun `concurrent acquires from two nodes each get an epoch of their own`() =
+    fun `concurrent claims from two nodes each get an epoch of their own`() =
         runTest(timeout = TIMEOUT) {
             val (a, b) = newNodes()
 
             val epochs =
                 withContext(concurrency) {
-                    List(PER_NODE_ACQUIRES) { i ->
+                    List(PER_NODE_CLAIMS) { i ->
                         val store = if (i % 2 == 0) a else b
-                        async { store.acquire(header("run"), epoch = null).epoch }
+                        async { store.claim(header("run"), epoch = null).epoch }
                     }.awaitAll()
                 }
 
-            assertEquals((1L..PER_NODE_ACQUIRES).toList(), epochs.sorted())
-            assertEquals(PER_NODE_ACQUIRES.toLong(), a.read("run")?.epoch)
+            assertEquals((1L..PER_NODE_CLAIMS).toList(), epochs.sorted())
+            assertEquals(PER_NODE_CLAIMS.toLong(), a.read("run")?.epoch)
         }
 
     companion object {
         /** How many times each race runs by default. */
         const val DEFAULT_ROUNDS: Int = 40
         private const val CALLS = 3
-        private const val PER_NODE_ACQUIRES = 32
+        private const val PER_NODE_CLAIMS = 32
         private val TIMEOUT = 120.seconds
     }
 }

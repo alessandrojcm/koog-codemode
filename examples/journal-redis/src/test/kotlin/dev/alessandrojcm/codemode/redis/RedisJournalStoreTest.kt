@@ -32,15 +32,15 @@ class RedisJournalStoreTest {
             // 2^53 + 1 is the first integer a double can't hold: as a Lua number it would read as 2^53.
             val big = (1L shl 53) + 1
 
-            assertEquals(big, store.acquire(header("run"), epoch = big).epoch)
-            val _ = assertFailsWith<FencedOutException> { store.acquire(header("run"), epoch = big) }
-            assertEquals(big + 1, store.acquire(header("run"), epoch = null).epoch)
-            val _ = assertFailsWith<FencedOutException> { store.append("run", big, record(0)) }
-            store.append("run", big + 1, record(0))
-            assertEquals(Long.MAX_VALUE, store.acquire(header("run"), epoch = Long.MAX_VALUE).epoch)
+            assertEquals(big, store.claim(header("run"), epoch = big).epoch)
+            val _ = assertFailsWith<FencedOutException> { store.claim(header("run"), epoch = big) }
+            assertEquals(big + 1, store.claim(header("run"), epoch = null).epoch)
+            val _ = assertFailsWith<FencedOutException> { store.recordCall("run", big, record(0)) }
+            store.recordCall("run", big + 1, record(0))
+            assertEquals(Long.MAX_VALUE, store.claim(header("run"), epoch = Long.MAX_VALUE).epoch)
 
             // There is no epoch after Long.MAX_VALUE: Redis refuses to overflow, and nothing changes.
-            val _ = assertFailsWith<RedisCommandExecutionException> { store.acquire(header("run"), epoch = null) }
+            val _ = assertFailsWith<RedisCommandExecutionException> { store.claim(header("run"), epoch = null) }
             assertEquals(Journal(header("run"), Long.MAX_VALUE, listOf(record(0)), null), store.read("run"))
         }
 
@@ -52,8 +52,8 @@ class RedisJournalStoreTest {
             val runIds = listOf("a}b", "a%7Db", "{a}", "%7Ba%7D", "", "}")
 
             runIds.forEachIndexed { i, runId ->
-                val epoch = store.acquire(header(runId), epoch = (i + 1).toLong()).epoch
-                store.append(runId, epoch, record(0, node = "run $i"))
+                val epoch = store.claim(header(runId), epoch = (i + 1).toLong()).epoch
+                store.recordCall(runId, epoch, record(0, node = "run $i"))
             }
 
             runIds.forEachIndexed { i, runId ->
@@ -76,7 +76,7 @@ class RedisJournalStoreTest {
             val one = RedisJournalStore(redis.shared, redis.freshPrefix())
             val two = RedisJournalStore(redis.shared, redis.freshPrefix())
 
-            val _ = one.acquire(header("run"), epoch = null)
+            val _ = one.claim(header("run"), epoch = null)
 
             assertNull(two.read("run"))
             val _ = assertFailsWith<IllegalArgumentException> { RedisJournalStore(redis.shared, "app{1}:") }
@@ -88,22 +88,22 @@ class RedisJournalStoreTest {
         runTest {
             val prefix = redis.freshPrefix()
             val store = RedisJournalStore(redis.shared, prefix)
-            val epoch = store.acquire(header("run"), epoch = null).epoch
-            store.append("run", epoch, record(0))
+            val epoch = store.claim(header("run"), epoch = null).epoch
+            store.recordCall("run", epoch, record(0))
 
             redis.admin.sync().configSet("maxmemory", "1")
             try {
                 listOf(
-                    assertFailsWith<RedisCommandExecutionException> { store.append("run", epoch, record(1)) },
-                    assertFailsWith<RedisCommandExecutionException> { store.finish("run", epoch, "done") },
-                    assertFailsWith<RedisCommandExecutionException> { store.acquire(header("run"), epoch = null) },
+                    assertFailsWith<RedisCommandExecutionException> { store.recordCall("run", epoch, record(1)) },
+                    assertFailsWith<RedisCommandExecutionException> { store.complete("run", epoch, "done") },
+                    assertFailsWith<RedisCommandExecutionException> { store.claim(header("run"), epoch = null) },
                 ).forEach { assertTrue(it.message.orEmpty().startsWith("OOM"), it.message) }
                 assertEquals(Journal(header("run"), epoch, listOf(record(0)), null), store.read("run"))
             } finally {
                 redis.admin.sync().configSet("maxmemory", "0")
             }
 
-            store.append("run", epoch, record(1))
+            store.recordCall("run", epoch, record(1))
             assertEquals(listOf(record(0), record(1)), redis.admin.assertConsistent(prefix, "run"))
         }
 
@@ -112,8 +112,8 @@ class RedisJournalStoreTest {
         runTest {
             val prefix = redis.freshPrefix()
             val store = RedisJournalStore(redis.shared, prefix)
-            val epoch = store.acquire(header("run"), epoch = null).epoch
-            store.append("run", epoch, record(0))
+            val epoch = store.claim(header("run"), epoch = null).epoch
+            store.recordCall("run", epoch, record(0))
             val records = RedisKeys(prefix).records("run").decodeToString()
             val index = RedisKeys(prefix).index("run").decodeToString()
             // Something else overwrote the records list: the append must not write the index and then fail.
@@ -121,13 +121,13 @@ class RedisJournalStoreTest {
             val _ = redis.admin.sync().del(records)
             val _ = redis.admin.sync().set(records, "not a list")
 
-            val failure = assertFailsWith<RedisCommandExecutionException> { store.append("run", epoch, record(1)) }
+            val failure = assertFailsWith<RedisCommandExecutionException> { store.recordCall("run", epoch, record(1)) }
 
             assertTrue(failure.message.orEmpty().startsWith("CODEMODE_CORRUPT"), failure.message)
             assertEquals(mapOf("seq:0" to "0", "call:0" to "0"), redis.admin.sync().hgetall(index))
             val _ = redis.admin.sync().del(records)
             val _ = redis.admin.sync().rpush(records, *saved.toTypedArray())
-            store.append("run", epoch, record(1))
+            store.recordCall("run", epoch, record(1))
             assertEquals(listOf(record(0), record(1)), redis.admin.assertConsistent(prefix, "run"))
         }
 
@@ -135,12 +135,12 @@ class RedisJournalStoreTest {
     fun `scripts flushed from the server's cache are sent again`() =
         runTest {
             val store = RedisJournalStore(redis.shared, redis.freshPrefix())
-            val epoch = store.acquire(header("run"), epoch = null).epoch
+            val epoch = store.claim(header("run"), epoch = null).epoch
 
             val _ = redis.admin.sync().scriptFlush()
-            store.append("run", epoch, record(0))
+            store.recordCall("run", epoch, record(0))
             val _ = redis.admin.sync().scriptFlush()
-            store.finish("run", epoch, "done")
+            store.complete("run", epoch, "done")
             val _ = redis.admin.sync().scriptFlush()
 
             assertEquals(Journal(header("run"), epoch, listOf(record(0)), "done"), store.read("run"))
@@ -156,16 +156,16 @@ class RedisJournalStoreTest {
     fun `outputs, failure messages and arguments round-trip byte for byte`() =
         runTest {
             val store = RedisJournalStore(redis.shared, redis.freshPrefix())
-            val epoch = store.acquire(header("run"), epoch = null).epoch
+            val epoch = store.claim(header("run"), epoch = null).epoch
             val failure =
                 record(0).copy(
                     argsJson = """{ "text" : "tab\t, \"quote\", é" }""",
                     result = CallResult.Failure("bad \u0000 input, ü, 🚀"),
                 )
             val success = record(1).copy(result = CallResult.Success("1.50"))
-            store.append("run", epoch, failure)
-            store.append("run", epoch, success)
-            store.finish("run", epoch, "out\u0000put\n")
+            store.recordCall("run", epoch, failure)
+            store.recordCall("run", epoch, success)
+            store.complete("run", epoch, "out\u0000put\n")
 
             assertEquals(Journal(header("run"), epoch, listOf(failure, success), "out\u0000put\n"), store.read("run"))
         }
@@ -177,9 +177,9 @@ class RedisJournalStoreTest {
             val store =
                 RedisJournalStore(redis.connect("fsynced"), prefix, RedisDurability.Fsynced(timeout = 5.seconds))
 
-            val epoch = store.acquire(header("run"), epoch = null).epoch
-            store.append("run", epoch, record(0))
-            store.finish("run", epoch, "done")
+            val epoch = store.claim(header("run"), epoch = null).epoch
+            store.recordCall("run", epoch, record(0))
+            store.complete("run", epoch, "done")
 
             assertEquals(Journal(header("run"), epoch, listOf(record(0)), "done"), store.read("run"))
         }
@@ -191,9 +191,9 @@ class RedisJournalStoreTest {
             val durability = RedisDurability.Replicated(1, 200.milliseconds)
             val waiting = RedisJournalStore(redis.connect("replicated"), prefix, durability)
             val plain = RedisJournalStore(redis.shared, prefix)
-            val epoch = plain.acquire(header("run"), epoch = null).epoch
+            val epoch = plain.claim(header("run"), epoch = null).epoch
 
-            val failure = assertFailsWith<RedisDurabilityException> { waiting.append("run", epoch, record(0)) }
+            val failure = assertFailsWith<RedisDurabilityException> { waiting.recordCall("run", epoch, record(0)) }
 
             assertEquals(durability, failure.durability)
             // The write stands: a recovery replays it, as for any write whose reply was lost.

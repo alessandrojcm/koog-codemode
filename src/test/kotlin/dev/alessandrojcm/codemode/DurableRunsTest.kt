@@ -56,8 +56,8 @@ class DurableRunsTest {
                 seed = 1,
                 startEpochMs = startEpochMs,
             )
-        val epoch = journal.acquire(header, epoch = null).epoch
-        journal.append(runId, epoch, JournalRecord(0, 0, "plus", """{"a":1,"b":2}""", CallResult.Success("3.0")))
+        val epoch = journal.claim(header, epoch = null).epoch
+        journal.recordCall(runId, epoch, JournalRecord(0, 0, "plus", """{"a":1,"b":2}""", CallResult.Success("3.0")))
         return epoch
     }
 
@@ -90,7 +90,7 @@ class DurableRunsTest {
 
             val _ =
                 assertFailsWith<FencedOutException> {
-                    journal.append("s:call-1", stale, JournalRecord(1, 1, "plus", "{}", CallResult.Success("0")))
+                    journal.recordCall("s:call-1", stale, JournalRecord(1, 1, "plus", "{}", CallResult.Success("0")))
                 }
             assertNull(snapshots.latest("s:call-1", "build"), "its snapshots are deleted")
             val abandoned = runs.runsOf("s").single()
@@ -104,7 +104,7 @@ class DurableRunsTest {
         }
 
     @Test
-    fun `abandoning a finished run changes nothing, and a run never acquired can't be abandoned`() =
+    fun `abandoning a finished run changes nothing, and a run never claimed can't be abandoned`() =
         runTest {
             val result = execute("s:call-1")
 
@@ -131,7 +131,7 @@ class DurableRunsTest {
         }
 
     @Test
-    fun `deleteFinished deletes the finished runs that started before the cutoff`() =
+    fun `deleteFinishedBefore deletes the finished runs that started before the cutoff`() =
         runTest {
             val _ = died("old:running", startEpochMs = 1_000)
             val _ = died("old:abandoned", startEpochMs = 1_000)
@@ -139,12 +139,12 @@ class DurableRunsTest {
             val _ = execute("new:finished")
             val cutoff = Instant.fromEpochMilliseconds(checkNotNull(journal.read("new:finished")).header.startEpochMs)
 
-            assertEquals(0, runs.deleteFinished(cutoff, sessionId = "new"))
-            assertEquals(1, runs.deleteFinished(cutoff))
+            assertEquals(emptyList(), runs.deleteFinishedBefore(cutoff, sessionId = "new"))
+            assertEquals(listOf("old:abandoned"), runs.deleteFinishedBefore(cutoff))
 
-            assertEquals(setOf("old:running", "new:finished"), journal.runIds("").toSet())
-            assertEquals(1, runs.deleteFinished(cutoff + 1.milliseconds))
-            assertEquals(listOf("old:running"), journal.runIds(""))
+            assertEquals(setOf("old:running", "new:finished"), journal.listRunIds("").toSet())
+            assertEquals(listOf("new:finished"), runs.deleteFinishedBefore(cutoff + 1.milliseconds))
+            assertEquals(listOf("old:running"), journal.listRunIds(""))
         }
 
     @Test
@@ -170,7 +170,7 @@ class DurableRunsTest {
             // A supervisor numbering its attempts ran attempt 1; an operator abandoned the run, taking epoch 2.
             val header =
                 JournalHeader("s:call-1", programHash(PROGRAM, tools.map { it.descriptor }), seed = 1, startEpochMs = 0)
-            val _ = journal.acquire(header, epoch = 1)
+            val _ = journal.claim(header, epoch = 1)
             assertTrue(runs.abandon("s:call-1"))
             assertEquals(2, journal.read("s:call-1")?.epoch)
 
@@ -184,7 +184,7 @@ class DurableRunsTest {
     fun `an abandon that a delete overtakes leaves no run behind`() =
         runTest {
             val _ = died("s:call-1")
-            // The run finishes and is deleted between the abandon's read and its acquire.
+            // The run finishes and is deleted between the abandon's read and its claim.
             val racing =
                 object : JournalStore by journal {
                     var raced = false
@@ -193,7 +193,7 @@ class DurableRunsTest {
                         journal.read(runId).also {
                             if (!raced) {
                                 raced = true
-                                journal.finish(runId, checkNotNull(it).epoch, "{}")
+                                journal.complete(runId, checkNotNull(it).epoch, "{}")
                                 val _ = journal.delete(runId)
                             }
                         }
@@ -201,18 +201,18 @@ class DurableRunsTest {
 
             assertFalse(DurableRuns(racing, snapshots).abandon("s:call-1"))
 
-            assertNull(journal.read("s:call-1"), "the journal the abandon's acquire created is gone")
+            assertNull(journal.read("s:call-1"), "the journal the abandon's claim created is gone")
             assertEquals(ProgramResult.Success(JsonPrimitive(5)), execute("s:call-1"))
             assertEquals(1, journal.read("s:call-1")?.epoch)
         }
 
     @Test
-    fun `deleteFinished deletes the deleted runs' snapshots`() =
+    fun `deleteFinishedBefore deletes the deleted runs' snapshots`() =
         runTest {
             val _ = execute("s:call-1")
             snapshots.put(ProgramSnapshot("s:call-1", "build", delivered = 1, bytes = byteArrayOf(1)))
 
-            assertEquals(1, runs.deleteFinished(Instant.DISTANT_FUTURE))
+            assertEquals(listOf("s:call-1"), runs.deleteFinishedBefore(Instant.DISTANT_FUTURE))
 
             assertNull(snapshots.latest("s:call-1", "build"))
         }

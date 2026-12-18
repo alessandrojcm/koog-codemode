@@ -3,7 +3,7 @@ package dev.alessandrojcm.codemode.durable
 import kotlin.random.Random
 
 /**
- * What a [journal][Journal] is about, written once when its program run is first acquired and never changed.
+ * What a [journal][Journal] is about, written once when its program run is first claimed and never changed.
  *
  * A replay reinstalls the same [seed] and [startEpochMs], so `Math.random`, `crypto` and `Date.now` give the program
  * the same values as the first time. `Date.now` always reads [startEpochMs]: a program run cannot measure elapsed time.
@@ -83,7 +83,7 @@ public sealed interface CallResult {
  * A program run's journal as a [JournalStore] holds it.
  *
  * @property header the run's header, as first written.
- * @property epoch the run's current epoch: the owner that acquired it last.
+ * @property epoch the run's current epoch: the owner that claimed it last.
  * @property records the delivered results, in delivery order (`seq` `0` to `records.size - 1`).
  * @property output the run's final output once it has finished, `null` until then: its
  *   [ProgramResult][dev.alessandrojcm.codemode.ProgramResult] as JSON, which the store keeps as opaque text.
@@ -96,8 +96,9 @@ public data class Journal(
 )
 
 /**
- * An append or finish carried an [epoch] that is no longer the run's current one: another owner has acquired the run
- * since, or the run has finished. The caller has lost the run and must stop; nothing it does can reach the journal.
+ * A [JournalStore.recordCall] or [JournalStore.complete] carried an [epoch] that is no longer the run's current one:
+ * another owner has claimed the run since, or the run has finished. The caller has lost the run and must stop; nothing
+ * it does can reach the journal.
  */
 public class FencedOutException(
     public val runId: String,

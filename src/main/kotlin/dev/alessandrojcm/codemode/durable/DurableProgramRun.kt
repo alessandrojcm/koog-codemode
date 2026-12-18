@@ -44,7 +44,7 @@ import kotlin.time.Clock
  *
  * @property store the journal.
  * @property runId the program run's identity, unique per `run_code` call.
- * @property epoch the epoch to acquire the run with; `null` takes the next one.
+ * @property epoch the epoch to claim the run with; `null` takes the next one.
  * @property snapshots where the run's snapshots go; `null` takes none, and recovery always replays the whole journal.
  * @property snapshotEvery how many results are delivered before the run asks for the next snapshot; must be positive.
  */
@@ -80,14 +80,14 @@ internal class JournaledRun private constructor(
     /** The [generation][JournalHeader.generation] of the run's journal. */
     val generation: String = journal.header.generation
 
-    /** The epoch this process acquired the run with. */
+    /** The epoch this process claimed the run with. */
     val epoch: Long = journal.epoch
     val determinism = Determinism(journal.header.seed.toULong(), journal.header.startEpochMs)
 
     /** The journal's records by call id: the calls replay answers. */
     private val replayed: Map<Long, JournalRecord> = journal.records.associateBy { it.callId }
 
-    /** The journal's records as acquired, by seq. */
+    /** The journal's records as claimed, by seq. */
     private val records: List<JournalRecord> = journal.records
 
     /** Serializes appends, so seqs are assigned in the order records reach the journal. */
@@ -197,7 +197,7 @@ internal class JournaledRun private constructor(
             appending.withLock {
                 val seq = nextSeq
                 val record = JournalRecord(callId, seq, tool, argsJson, result)
-                store.append(runId, epoch, record)
+                store.recordCall(runId, epoch, record)
                 appended += record
                 nextSeq = seq + 1
                 seq
@@ -208,7 +208,7 @@ internal class JournaledRun private constructor(
 
     /**
      * Runs [code] in [runtime] as this run, with the globals [bindingsJson] binds: from the start, replaying the
-     * journal, or from the snapshot chosen when it was acquired, taking snapshots as it goes. Aborts the native run if
+     * journal, or from the snapshot chosen when it was claimed, taking snapshots as it goes. Aborts the native run if
      * the caller is cancelled.
      *
      * Throws [ReplayDivergedException] when the replay stalls or delivers a result twice.
@@ -257,15 +257,15 @@ internal class JournaledRun private constructor(
     }
 
     /**
-     * The calls the journal holds now, in delivery order: those acquired with it and those this process appended. Call
+     * The calls the journal holds now, in delivery order: those claimed with it and those this process appended. Call
      * it once the program has ended.
      */
     suspend fun completedCalls(): List<ProgramResult.Call> =
         appending.withLock { (records + appended).map { completedCall(it.tool, it.argsJson, it.result) } }
 
     /** Records the run's [result] as its output, in JSON, and deletes its snapshots. */
-    suspend fun finish(result: ProgramResult) {
-        store.finish(runId, epoch, result.toJson().toString())
+    suspend fun complete(result: ProgramResult) {
+        store.complete(runId, epoch, result.toJson().toString())
         snapshotting?.deleteAll()
     }
 
@@ -275,40 +275,40 @@ internal class JournaledRun private constructor(
         return callKey.removePrefix(prefix).toLong()
     }
 
-    /** What acquiring a run found. */
-    sealed interface Acquired {
+    /** What claiming a run found. */
+    sealed interface Claimed {
         /**
-         * The run had finished with [result]. Acquiring it raised its epoch to [epoch]; or, if the acquire was fenced
+         * The run had finished with [result]. Claiming it raised its epoch to [epoch]; or, if the claim was fenced
          * out, [epoch] is the run's current one.
          */
         data class Finished(
             val result: ProgramResult,
             val epoch: Long,
-        ) : Acquired
+        ) : Claimed
 
         /** The run is this process's to execute, replaying its journal. */
         data class Running(
             val run: JournaledRun,
-        ) : Acquired
+        ) : Claimed
     }
 
     companion object {
-        /** Acquires [durable]'s run for [code] with [tools] and [inputs], run by code-mode tool [codeModeTool]. */
-        suspend fun acquire(
+        /** Claims [durable]'s run for [code] with [tools] and [inputs], run by code-mode tool [codeModeTool]. */
+        suspend fun claim(
             durable: DurableProgramRun,
             code: String,
             tools: Collection<ToolDescriptor>,
             inputs: JsonObject?,
             codeModeTool: String,
-        ): Acquired {
+        ): Claimed {
             val hash = programHash(code, tools, inputs)
-            // Checked before acquiring too, so a mismatched program does not fence out the run's rightful owner.
+            // Checked before claiming too, so a mismatched program does not fence out the run's rightful owner.
             durable.store.read(durable.runId)?.checkProgram(hash)
             val startEpochMs = Clock.System.now().toEpochMilliseconds()
             val header = JournalHeader(durable.runId, hash, Random.nextLong(), startEpochMs, codeModeTool)
             val journal =
                 try {
-                    durable.store.acquire(header, durable.epoch)
+                    durable.store.claim(header, durable.epoch)
                 } catch (fenced: FencedOutException) {
                     // A finished run takes no more writes, so its output is safe to return to an owner whose epoch is
                     // too low: an attempt numbered by a supervisor after an operator abandoned the run, for example.
@@ -317,9 +317,9 @@ internal class JournaledRun private constructor(
             journal.checkProgram(hash)
             val output = journal.output
             return if (output != null) {
-                Acquired.Finished(decodeOutput(durable.runId, output), journal.epoch)
+                Claimed.Finished(decodeOutput(durable.runId, output), journal.epoch)
             } else {
-                Acquired.Running(JournaledRun(durable.store, journal, Snapshotting.of(durable, journal)))
+                Claimed.Running(JournaledRun(durable.store, journal, Snapshotting.of(durable, journal)))
             }
         }
 

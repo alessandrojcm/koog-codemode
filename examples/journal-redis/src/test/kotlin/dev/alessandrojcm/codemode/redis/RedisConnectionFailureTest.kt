@@ -53,8 +53,8 @@ class RedisConnectionFailureTest {
         runTest(timeout = 60.seconds) {
             val prefix = redis.freshPrefix()
             val owner = RedisJournalStore(redis.shared, prefix)
-            val epoch = owner.acquire(header("run"), epoch = null).epoch
-            owner.append("run", epoch, record(0))
+            val epoch = owner.claim(header("run"), epoch = null).epoch
+            owner.recordCall("run", epoch, record(0))
             // The owner's next append goes through Toxiproxy, on a connection that gives up on a reply after a
             // second, and its reply takes longer.
             val timeouts =
@@ -63,7 +63,7 @@ class RedisConnectionFailureTest {
 
             val latency = proxy.toxics().latency("late-replies", ToxicDirection.DOWNSTREAM, REPLY_DELAY_MS)
             try {
-                val _ = assertFailsWith<RedisCommandTimeoutException> { store.append("run", epoch, record(1)) }
+                val _ = assertFailsWith<RedisCommandTimeoutException> { store.recordCall("run", epoch, record(1)) }
             } finally {
                 latency.remove()
             }
@@ -71,7 +71,7 @@ class RedisConnectionFailureTest {
             // The append ran although its caller saw a timeout: the record is there, whole and once, and the next
             // owner replays it rather than running the call again.
             assertEquals(listOf(record(0), record(1)), redis.admin.assertConsistent(prefix, "run"))
-            val recovered = RedisJournalStore(redis.shared, prefix).acquire(header("run"), epoch = null)
+            val recovered = RedisJournalStore(redis.shared, prefix).claim(header("run"), epoch = null)
             assertEquals(Journal(header("run"), epoch + 1, listOf(record(0), record(1)), null), recovered)
         }
 
@@ -80,7 +80,7 @@ class RedisConnectionFailureTest {
         runTest(timeout = 60.seconds) {
             val prefix = redis.freshPrefix()
             val store = proxiedStore(prefix, "dropped-replies")
-            val epoch = store.acquire(header("run"), epoch = null).epoch
+            val epoch = store.claim(header("run"), epoch = null).epoch
             val records = RedisKeys(prefix).records("run").decodeToString()
 
             val latency = proxy.toxics().latency("dropped-replies", ToxicDirection.DOWNSTREAM, REPLY_DELAY_MS)
@@ -89,7 +89,7 @@ class RedisConnectionFailureTest {
                     val append =
                         async {
                             try {
-                                store.append("run", epoch, record(0))
+                                store.recordCall("run", epoch, record(0))
                                 null
                             } catch (e: CancellationException) {
                                 throw e
@@ -116,9 +116,9 @@ class RedisConnectionFailureTest {
         runTest(timeout = 60.seconds) {
             val prefix = redis.freshPrefix()
             val store = RedisJournalStore(redis.connect("paused-reconnecting"), prefix)
-            val epoch = store.acquire(header("run"), epoch = null).epoch
+            val epoch = store.claim(header("run"), epoch = null).epoch
 
-            val failure = killWhilePaused("paused-reconnecting") { store.append("run", epoch, record(0)) }
+            val failure = killWhilePaused("paused-reconnecting") { store.recordCall("run", epoch, record(0)) }
 
             assertNull(failure, "the re-sent append succeeded")
             assertEquals(listOf(record(0)), redis.admin.assertConsistent(prefix, "run"))
@@ -130,13 +130,13 @@ class RedisConnectionFailureTest {
             val prefix = redis.freshPrefix()
             val noReconnect = ClientOptions.builder().autoReconnect(false).build()
             val store = RedisJournalStore(redis.connect("paused-once", noReconnect), prefix)
-            val epoch = store.acquire(header("run"), epoch = null).epoch
+            val epoch = store.claim(header("run"), epoch = null).epoch
 
-            val failure = killWhilePaused("paused-once") { store.append("run", epoch, record(0)) }
+            val failure = killWhilePaused("paused-once") { store.recordCall("run", epoch, record(0)) }
 
             assertNotNull(failure, "the append failed with the connection")
             assertEquals(emptyList(), redis.admin.assertConsistent(prefix, "run"))
-            RedisJournalStore(redis.shared, prefix).append("run", epoch, record(0))
+            RedisJournalStore(redis.shared, prefix).recordCall("run", epoch, record(0))
             assertEquals(listOf(record(0)), redis.admin.assertConsistent(prefix, "run"))
         }
 

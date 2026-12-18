@@ -274,12 +274,12 @@ private class CrashesAfterFirstSendMoney(
 ) : JournalStore by delegate {
     private val crashed = AtomicBoolean()
 
-    override suspend fun append(
+    override suspend fun recordCall(
         runId: String,
         epoch: Long,
-        record: JournalRecord,
+        call: JournalRecord,
     ) {
-        if (record.tool == "sendMoney" && crashed.compareAndSet(false, true)) throw SimulatedCrash()
-        delegate.append(runId, epoch, record)
+        if (call.tool == "sendMoney" && crashed.compareAndSet(false, true)) throw SimulatedCrash()
+        delegate.recordCall(runId, epoch, call)
     }
 }

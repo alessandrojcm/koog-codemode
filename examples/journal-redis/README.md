@@ -61,9 +61,9 @@ The arguments and the result are kept as strings, so they read back byte for byt
 `redis-cli HGETALL 'codemode:{session-1:call-1}:run'` and `LRANGE 'codemode:{session-1:call-1}:records' 0 -1`.
 
 Nothing expires. Journals stay until you delete them (`RedisJournalStore.delete`, or the library's `DurableRuns`), and a
-finished run's snapshots are deleted by the library. `runIds` finds runs with `SCAN`, matching the run hashes of the
+finished run's snapshots are deleted by the library. `listRunIds` finds runs with `SCAN`, matching the run hashes of the
 prefix, so it walks the whole keyspace: use it for operations, not on a hot path. `SCAN` isn't atomic, so a run created
-or deleted during it may or may not be listed, as the `JournalStore` contract allows. `deleteFinished` lists runs that
+or deleted during it may or may not be listed, as the `JournalStore` contract allows. `deleteFinishedBefore` lists runs that
 way, then runs the delete script on each with the cutoff, without reading any records. The store takes a plain
 connection, standalone or Sentinel: it doesn't run on Redis Cluster, where `SCAN` would see one node only.
 
@@ -72,12 +72,12 @@ connection, standalone or Sentinel: it doesn't run on Redis Cluster, where `SCAN
 Each operation is one Lua script ([`src/main/resources`](src/main/resources/dev/alessandrojcm/codemode/redis)),
 which Redis runs atomically, so an epoch check and the write it guards can't be separated:
 
-- `acquire.lua` raises the epoch with `HINCRBY`, or sets an explicit one only if it is greater. It writes the header
+- `claim.lua` raises the epoch with `HINCRBY`, or sets an explicit one only if it is greater. It writes the header
   for a new run and returns header, epoch, output and records in one reply.
-- `append.lua` checks the epoch, that the run is unfinished, and that the seq and the call id are new. Only then does it
-  write the index and `RPUSH` the record.
-- `finish.lua` checks the epoch and that the run is unfinished, then sets `output`.
-- `read.lua` (`flags=no-writes`) returns the same view as `acquire`, so a read is one consistent snapshot. It also
+- `record-call.lua` checks the epoch, that the run is unfinished, and that the seq and the call id are new. Only then
+  does it write the index and `RPUSH` the record.
+- `complete.lua` checks the epoch and that the run is unfinished, then sets `output`.
+- `read.lua` (`flags=no-writes`) returns the same view as `claim`, so a read is one consistent snapshot. It also
   runs on a replica.
 - `delete.lua` checks that the run has finished, then deletes its hash, records and index.
 - `snapshot-put.lua` replaces a build's snapshot only with one that has more delivered results.
@@ -86,8 +86,8 @@ Why scripts and not `MULTI`/`WATCH`:
 
 - A Lettuce connection is multiplexed, and `MULTI` and `WATCH` are state of the connection, so concurrent coroutines
   would mix their transactions.
-- `WATCH` is optimistic: under contention (32 concurrent acquires in the contract suite) it aborts and retries.
-- A script takes one round trip and can return the journal it just acquired.
+- `WATCH` is optimistic: under contention (32 concurrent claims in the contract suite) it aborts and retries.
+- A script takes one round trip and can return the journal it just claimed.
 
 Scripts run by `EVALSHA`, and are sent with `EVAL` only after a `NOSCRIPT` (a restart, a failover, `SCRIPT FLUSH`).
 `EVALSHA` fails before running anything, so the fallback never runs a script twice.
@@ -102,8 +102,8 @@ decimal strings, and read back the result of `HINCRBY` rather than use its reply
 
 ## Durability
 
-The contract asks for `append` and `finish` to be durable before they return, because the library hands a result to
-the program as soon as its append returns. Redis replies once the primary has applied a write in memory. What happens
+The contract asks for `recordCall` and `complete` to be durable before they return, because the library hands a result
+to the program as soon as its `recordCall` returns. Redis replies once the primary has applied a write in memory. What happens
 next depends on its configuration:
 
 - With AOF and `appendfsync always`, the write is fsynced before the reply.
@@ -112,7 +112,7 @@ next depends on its configuration:
 - Replication is asynchronous. A failover to a replica that hadn't received a write loses it, epoch raises included.
   Two nodes could then hold the same epoch, which is the one thing fencing must prevent.
 
-`RedisJournalStore(connection, prefix, durability)` can wait after every acquire, append, finish and delete:
+`RedisJournalStore(connection, prefix, durability)` can wait after every `claim`, `recordCall`, `complete` and `delete`:
 
 | `durability` | Waits with | Returns once | Cost measured in the tests |
 | --- | --- | --- | --- |
@@ -160,7 +160,7 @@ Testcontainers at the Docker CLI's current context when `DOCKER_HOST` is unset.
 - `RedisJournalStoreContractTest`, `RedisSnapshotStoreContractTest`: the library's contract suites, including that a
   caller with no dispatcher never resumes on Lettuce's event loop.
 - `RedisJournalStoreNodesTest`: the library's `JournalStoreNodesContract`. Two nodes with their own clients race
-  acquire, append, finish and delete over 40 runs, with null and explicit epochs. Each round leaves exactly one owner,
+  `claim`, `recordCall`, `complete` and `delete` over 40 runs, with null and explicit epochs. Each round leaves exactly one owner,
   and every append that returned is in the journal. A stale owner's writes all land before the takeover or not at all,
   reads during appends are consistent snapshots, and the stored keys always agree with each other.
 - `RedisJournalStoreTest`:
@@ -187,7 +187,7 @@ What this one taught:
 - **Make the conditional write one atomic step.** The epoch check and the write it guards must not be separable:
   one script, one transaction with a row lock, or one conditional put. With a check-then-write over two round trips,
   a stale owner can write after a takeover.
-- **Return the journal from `acquire` in the same step.** An append that lands between the epoch raise and a separate
+- **Return the journal from `claim` in the same step.** An append that lands between the epoch raise and a separate
   read would be in the journal but missing from what the new owner replays.
 - **Put every check before the first write** if the store doesn't roll back a failed step, as Redis scripts don't.
 - **Expect your client to retry.** Lettuce re-sends in-flight commands after a reconnect. An append whose first send

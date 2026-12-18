@@ -95,12 +95,12 @@ private class CountingJournal(
 ) : JournalStore by store {
     val appends = MutableStateFlow(0)
 
-    override suspend fun append(
+    override suspend fun recordCall(
         runId: String,
         epoch: Long,
-        record: JournalRecord,
+        call: JournalRecord,
     ) {
-        store.append(runId, epoch, record)
+        store.recordCall(runId, epoch, call)
         appends.update { it + 1 }
     }
 }
@@ -182,8 +182,8 @@ private suspend fun copyJournal(
 ): JournalStore {
     val journal = checkNotNull(store.read(RUN_ID))
     val copy = InMemoryJournalStore()
-    val epoch = copy.acquire(journal.header, epoch = null).epoch
-    journal.records.forEach { copy.append(RUN_ID, epoch, edit(it)) }
+    val epoch = copy.claim(journal.header, epoch = null).epoch
+    journal.records.forEach { copy.recordCall(RUN_ID, epoch, edit(it)) }
     return copy
 }
 
@@ -420,10 +420,12 @@ class DurableSnapshotsTest {
             val store = InMemoryJournalStore()
             val header =
                 JournalHeader(RUN_ID, programHash(program, listOf(GatedSteps().descriptor)), seed = 1, startEpochMs = 0)
-            val epoch = store.acquire(header, epoch = null).epoch
+            val epoch = store.claim(header, epoch = null).epoch
             // Result 0 went to call 5, which this program never makes; call 0's result came second.
-            store.append(RUN_ID, epoch, JournalRecord(5, 0, "step", """{"name":"x"}""", CallResult.Success("\"x\"")))
-            store.append(RUN_ID, epoch, JournalRecord(0, 1, "step", """{"name":"a"}""", CallResult.Success("\"a\"")))
+            store
+                .recordCall(RUN_ID, epoch, JournalRecord(5, 0, "step", """{"name":"x"}""", CallResult.Success("\"x\"")))
+            store
+                .recordCall(RUN_ID, epoch, JournalRecord(0, 1, "step", """{"name":"a"}""", CallResult.Success("\"a\"")))
 
             val diverged =
                 assertFailsWith<ReplayDivergedException> { runDurably(program, GatedSteps(), store, snapshots = null) }
@@ -448,10 +450,12 @@ class DurableSnapshotsTest {
                     seed = 1,
                     startEpochMs = 0,
                 )
-            val epoch = store.acquire(header, epoch = null).epoch
+            val epoch = store.claim(header, epoch = null).epoch
             // b delivered before a: impossible for this program, though each call matches its record.
-            store.append(RUN_ID, epoch, JournalRecord(1, 0, "step", """{"name":"b"}""", CallResult.Success("\"b\"")))
-            store.append(RUN_ID, epoch, JournalRecord(0, 1, "step", """{"name":"a"}""", CallResult.Success("\"a\"")))
+            store
+                .recordCall(RUN_ID, epoch, JournalRecord(1, 0, "step", """{"name":"b"}""", CallResult.Success("\"b\"")))
+            store
+                .recordCall(RUN_ID, epoch, JournalRecord(0, 1, "step", """{"name":"a"}""", CallResult.Success("\"a\"")))
 
             val diverged =
                 assertFailsWith<ReplayDivergedException> {

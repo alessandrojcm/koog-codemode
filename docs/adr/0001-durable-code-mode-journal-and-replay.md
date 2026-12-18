@@ -1,5 +1,7 @@
 # Durable code mode: a journal of tool results, recovered by replay
 
+> `JournalStore.acquire`, `append` and `finish` have since been renamed `claim`, `recordCall` and `complete`.
+
 A **program run** executes inside a single Koog node, so Koog's `Persistence` checkpoints never land in the middle of one. If a node crashes 30 calls into a 40-call program, the node runs again from the start and repeats those 30 tool calls, side effects included. We make program runs durable this way: every tool result goes into an append-only **journal** before the program sees it, and recovery re-runs the program deterministically, answering journaled calls from the journal. The journal is the source of truth. Snapshots are not needed for correctness (see ADR 0003), so a recovering node can be on a different psychoscript build.
 
 ## Shape

@@ -1,16 +1,18 @@
 package dev.alessandrojcm.codemode.durable
 
+import kotlin.time.Instant
+
 /**
  * A [JournalStore] in this process's memory: program runs survive a crashed or cancelled run within the process, with
  * no other infrastructure, and are lost with the process. Give every agent instance that may recover a session the
- * same instance. It keeps every journal until [delete] removes it; [DurableRuns.deleteFinished] removes the finished
- * ones in bulk.
+ * same instance. It keeps every journal until [delete] removes it; [DurableRuns.deleteFinishedBefore] removes the
+ * finished ones in bulk.
  */
 public class InMemoryJournalStore : JournalStore {
     private val journals = mutableMapOf<String, Journal>()
     private val lock = Any()
 
-    override suspend fun acquire(
+    override suspend fun claim(
         header: JournalHeader,
         epoch: Long?,
     ): Journal =
@@ -21,39 +23,39 @@ public class InMemoryJournalStore : JournalStore {
             if (next <= currentEpoch) {
                 throw FencedOutException(header.runId, next, "the run is already at epoch $currentEpoch")
             }
-            val acquired = current?.copy(epoch = next) ?: Journal(header, next, emptyList(), output = null)
-            journals[header.runId] = acquired
-            acquired
+            val claimed = current?.copy(epoch = next) ?: Journal(header, next, emptyList(), output = null)
+            journals[header.runId] = claimed
+            claimed
         }
 
-    override suspend fun append(
+    override suspend fun recordCall(
         runId: String,
         epoch: Long,
-        record: JournalRecord,
+        call: JournalRecord,
     ): Unit =
         synchronized(lock) {
             val journal = owned(runId, epoch)
-            check(journal.records.none { it.seq == record.seq }) {
-                "Program run $runId already has a record with seq ${record.seq}"
+            check(journal.records.none { it.seq == call.seq }) {
+                "Program run $runId already has a record with seq ${call.seq}"
             }
-            check(journal.records.none { it.callId == record.callId }) {
-                "Program run $runId already has a record of call ${record.callId}"
+            check(journal.records.none { it.callId == call.callId }) {
+                "Program run $runId already has a record of call ${call.callId}"
             }
-            journals[runId] = journal.copy(records = journal.records + record)
+            journals[runId] = journal.copy(records = journal.records + call)
         }
 
-    override suspend fun finish(
+    override suspend fun complete(
         runId: String,
         epoch: Long,
-        output: String,
+        programResultJson: String,
     ): Unit =
         synchronized(lock) {
-            journals[runId] = owned(runId, epoch).copy(output = output)
+            journals[runId] = owned(runId, epoch).copy(output = programResultJson)
         }
 
     override suspend fun read(runId: String): Journal? = synchronized(lock) { journals[runId] }
 
-    override suspend fun runIds(prefix: String): List<String> =
+    override suspend fun listRunIds(prefix: String): List<String> =
         synchronized(lock) { journals.keys.filter { it.startsWith(prefix) } }
 
     override suspend fun delete(runId: String): Boolean =
@@ -65,17 +67,18 @@ public class InMemoryJournalStore : JournalStore {
             true
         }
 
-    override suspend fun deleteFinished(
+    override suspend fun deleteFinishedBefore(
         prefix: String,
-        startedBeforeEpochMs: Long,
+        startedBefore: Instant,
     ): List<String> =
         synchronized(lock) {
+            val cutoff = startedBefore.toEpochMilliseconds()
             val deleted =
                 journals.values
                     .filter { journal ->
                         journal.header.runId.startsWith(prefix) &&
                             journal.output != null &&
-                            journal.header.startEpochMs < startedBeforeEpochMs
+                            journal.header.startEpochMs < cutoff
                     }.map { it.header.runId }
             val _ = journals.keys.removeAll(deleted.toSet())
             deleted
@@ -86,7 +89,7 @@ public class InMemoryJournalStore : JournalStore {
         runId: String,
         epoch: Long,
     ): Journal {
-        val journal = checkNotNull(journals[runId]) { "Program run $runId was never acquired" }
+        val journal = checkNotNull(journals[runId]) { "Program run $runId was never claimed" }
         if (journal.epoch != epoch) {
             throw FencedOutException(runId, epoch, "the run is at epoch ${journal.epoch}")
         }

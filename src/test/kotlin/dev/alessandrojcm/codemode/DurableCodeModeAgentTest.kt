@@ -404,7 +404,7 @@ class DurableCodeModeAgentTest {
             val cause = assertIs<DurableCodeModeSetupException>(failure.cause)
             assertEquals(true, cause.message?.contains("Persistence"), cause.message)
             assertEquals(emptyList(), session.letters.calls)
-            assertEquals(emptyList(), session.journal.runIds(""))
+            assertEquals(emptyList(), session.journal.listRunIds(""))
         }
 
     @Test
@@ -422,7 +422,7 @@ class DurableCodeModeAgentTest {
 
             assertEquals(true, failure.message?.contains("'$CALL_ID'"), failure.message)
             assertEquals(listOf("a", "b", "c", "d"), session.letters.calls)
-            assertEquals(listOf(RUN_ID), session.journal.runIds(""))
+            assertEquals(listOf(RUN_ID), session.journal.listRunIds(""))
         }
 
     @Test
@@ -457,7 +457,7 @@ class DurableCodeModeAgentTest {
                 }
             // A later attempt takes the run over while a is running.
             val _ = session.letters.started.first { "a" in it }
-            val takeover = session.journal.acquire(checkNotNull(session.journal.read(RUN_ID)).header, epoch = null)
+            val takeover = session.journal.claim(checkNotNull(session.journal.read(RUN_ID)).header, epoch = null)
             val _ =
                 session.letters.gates
                     .getValue("a")
@@ -477,7 +477,7 @@ class DurableCodeModeAgentTest {
             val session = Session()
             // An earlier attempt journaled a and b.
             val header = JournalHeader(RUN_ID, programHash(PROGRAM, listOf(session.letters.descriptor)), 1, 0)
-            val epoch = session.journal.acquire(header, epoch = null).epoch
+            val epoch = session.journal.claim(header, epoch = null).epoch
             listOf("a", "b").forEachIndexed { i, name ->
                 val record =
                     JournalRecord(
@@ -487,7 +487,7 @@ class DurableCodeModeAgentTest {
                         """{"name":"$name"}""",
                         CallResult.Success("\"$name\""),
                     )
-                session.journal.append(RUN_ID, epoch, record)
+                session.journal.recordCall(RUN_ID, epoch, record)
             }
             val exporter = CollectingSpanExporter()
             val programRuns = ProgramRunSpanAdapter()

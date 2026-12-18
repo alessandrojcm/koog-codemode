@@ -15,6 +15,7 @@ import java.sql.Connection
 import java.sql.ResultSet
 import java.sql.SQLException
 import javax.sql.DataSource
+import kotlin.time.Instant
 
 /**
  * A [JournalStore] in PostgreSQL, through plain JDBC: the journals of durable program runs, shared by every node that
@@ -30,25 +31,25 @@ import javax.sql.DataSource
  * ## Fencing
  *
  * A run's epoch lives in its `<prefix>runs` row, and every write locks that row first:
- * - [acquire] upserts the row: `INSERT … ON CONFLICT (run_id) DO UPDATE SET epoch = runs.epoch + 1`, or, with an
+ * - [claim] upserts the row: `INSERT … ON CONFLICT (run_id) DO UPDATE SET epoch = runs.epoch + 1`, or, with an
  *   explicit epoch, `SET epoch = EXCLUDED.epoch WHERE runs.epoch < EXCLUDED.epoch`. It then reads the records in the
  *   same transaction, while it holds the row lock, so no append can slip in between.
- * - [append] inserts the record from a CTE that locks the run row only if the epoch is current and the run has not
+ * - [recordCall] inserts the record from a CTE that locks the run row only if the epoch is current and the run has not
  *   finished: `WITH owner AS (SELECT … WHERE run_id = ? AND epoch = ? AND output IS NULL FOR UPDATE) INSERT … SELECT
  *   … FROM owner`. No row, no insert.
- * - [finish] is `UPDATE … SET output = ? WHERE run_id = ? AND epoch = ? AND output IS NULL`.
+ * - [complete] is `UPDATE … SET output = ? WHERE run_id = ? AND epoch = ? AND output IS NULL`.
  * - [delete] is `DELETE … WHERE run_id = ? AND output IS NOT NULL`; the records go with the run row (`ON DELETE
- *   CASCADE`). A finished run takes no more writes, so no owner can race it. [deleteFinished] is one such `DELETE …
- *   RETURNING run_id` for every run of a prefix that finished and started before the cutoff.
+ *   CASCADE`). A finished run takes no more writes, so no owner can race it. [deleteFinishedBefore] is one such `DELETE
+ *   … RETURNING run_id` for every run of a prefix that finished and started before the cutoff.
  *
- * [runIds] and [deleteFinished] compare the prefix with `starts_with(run_id, ?)` (PostgreSQL 11 or later), which treats
- * no character as a wildcard. They scan the runs table: they are for operators, not for a hot path.
+ * [listRunIds] and [deleteFinishedBefore] compare the prefix with `starts_with(run_id, ?)` (PostgreSQL 11 or later),
+ * which treats no character as a wildcard. They scan the runs table: they are for operators, not for a hot path.
  *
  * At READ COMMITTED, which the store sets for its own transactions whatever the pool's default, a statement that waits
- * on a row lock rechecks its `WHERE` against the row as the other transaction committed it. So an append or finish
- * that queues behind an acquire sees the new epoch and writes nothing, and an acquire that queues behind an append
- * returns the appended record. When a write matches no row, the store reads the row to tell a fenced-out owner
- * ([FencedOutException]) from a run never acquired ([IllegalStateException]).
+ * on a row lock rechecks its `WHERE` against the row as the other transaction committed it. So a [recordCall] or
+ * [complete] that queues behind a claim sees the new epoch and writes nothing, and a claim that queues behind a
+ * [recordCall] returns the recorded call. When a write matches no row, the store reads the row to tell a fenced-out
+ * owner ([FencedOutException]) from a run never claimed ([IllegalStateException]).
  *
  * ## Durability
  *
@@ -83,12 +84,12 @@ public class JdbcJournalStore(
     private val runs = tables.runs
     private val records = tables.records
 
-    override suspend fun acquire(
+    override suspend fun claim(
         header: JournalHeader,
         epoch: Long?,
     ): Journal =
         dataSource.transaction(dispatcher) { connection ->
-            val acquired =
+            val claimed =
                 if (epoch == null) {
                     connection.upsert(header, epoch = 1, onConflict = "SET epoch = r.epoch + 1")
                 } else {
@@ -99,20 +100,20 @@ public class JdbcJournalStore(
                             onConflict = "SET epoch = EXCLUDED.epoch WHERE r.epoch < EXCLUDED.epoch",
                         )
                 }
-            if (!acquired) {
+            if (!claimed) {
                 val current = connection.state(header.runId)?.epoch ?: 0
                 throw FencedOutException(header.runId, epoch ?: 0, "the run is already at epoch $current")
             }
-            checkNotNull(connection.journal(header.runId)) { "Program run ${header.runId} vanished while acquired" }
+            checkNotNull(connection.journal(header.runId)) { "Program run ${header.runId} vanished while claimed" }
         }
 
-    override suspend fun append(
+    override suspend fun recordCall(
         runId: String,
         epoch: Long,
-        record: JournalRecord,
+        call: JournalRecord,
     ): Unit =
         dataSource.transaction(dispatcher) { connection ->
-            val (outcome, result) = record.result.encode()
+            val (outcome, result) = call.result.encode()
             val inserted =
                 try {
                     connection
@@ -131,10 +132,10 @@ public class JdbcJournalStore(
                                 .bind(
                                     runId,
                                     epoch,
-                                    record.seq,
-                                    record.callId,
-                                    record.tool,
-                                    record.argsJson,
+                                    call.seq,
+                                    call.callId,
+                                    call.tool,
+                                    call.argsJson,
                                     outcome,
                                     result,
                                 ).executeUpdate()
@@ -142,8 +143,8 @@ public class JdbcJournalStore(
                 } catch (e: SQLException) {
                     if (e.sqlState == UNIQUE_VIOLATION) {
                         throw IllegalStateException(
-                            "Program run $runId already has a record with seq ${record.seq} or call id " +
-                                "${record.callId}",
+                            "Program run $runId already has a record with seq ${call.seq} or call id " +
+                                "${call.callId}",
                             e,
                         )
                     }
@@ -154,17 +155,17 @@ public class JdbcJournalStore(
             }
         }
 
-    override suspend fun finish(
+    override suspend fun complete(
         runId: String,
         epoch: Long,
-        output: String,
+        programResultJson: String,
     ): Unit =
         dataSource.transaction(dispatcher) { connection ->
             val updated =
                 connection
                     .prepareStatement(
                         "UPDATE $runs SET output = ? WHERE run_id = ? AND epoch = ? AND output IS NULL",
-                    ).use { it.bind(encodeText(output), runId, epoch).executeUpdate() }
+                    ).use { it.bind(encodeText(programResultJson), runId, epoch).executeUpdate() }
             if (updated == 0) {
                 connection.notWritable(runId, epoch)
             }
@@ -173,7 +174,7 @@ public class JdbcJournalStore(
     override suspend fun read(runId: String): Journal? =
         dataSource.transaction(dispatcher) { connection -> connection.journal(runId) }
 
-    override suspend fun runIds(prefix: String): List<String> =
+    override suspend fun listRunIds(prefix: String): List<String> =
         dataSource.transaction(dispatcher) { connection ->
             connection.prepareStatement("SELECT run_id FROM $runs WHERE starts_with(run_id, ?)").use { statement ->
                 statement.bind(prefix).executeQuery().use { rows ->
@@ -195,9 +196,9 @@ public class JdbcJournalStore(
             }
         }
 
-    override suspend fun deleteFinished(
+    override suspend fun deleteFinishedBefore(
         prefix: String,
-        startedBeforeEpochMs: Long,
+        startedBefore: Instant,
     ): List<String> =
         dataSource.transaction(dispatcher) { connection ->
             connection
@@ -205,7 +206,7 @@ public class JdbcJournalStore(
                     "DELETE FROM $runs WHERE starts_with(run_id, ?) AND output IS NOT NULL AND start_epoch_ms < ? " +
                         "RETURNING run_id",
                 ).use { statement ->
-                    statement.bind(prefix, startedBeforeEpochMs).executeQuery().use { rows ->
+                    statement.bind(prefix, startedBefore.toEpochMilliseconds()).executeQuery().use { rows ->
                         buildList { while (rows.next()) add(rows.getString("run_id")) }
                     }
                 }
@@ -234,7 +235,7 @@ public class JdbcJournalStore(
         runId: String,
         epoch: Long,
     ): Nothing {
-        val state = checkNotNull(state(runId)) { "Program run $runId was never acquired" }
+        val state = checkNotNull(state(runId)) { "Program run $runId was never claimed" }
         val reason = if (state.finished) "the run has finished" else "the run is at epoch ${state.epoch}"
         throw FencedOutException(runId, epoch, reason)
     }

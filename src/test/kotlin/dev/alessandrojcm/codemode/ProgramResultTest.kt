@@ -341,8 +341,8 @@ class ProgramResultTest {
             // The journal of an execution that died after the first call.
             val header =
                 JournalHeader("run", programHash(program, tools.map { it.descriptor }), seed = 1, startEpochMs = 0)
-            val epoch = store.acquire(header, epoch = null).epoch
-            store.append("run", epoch, JournalRecord(0, 0, "plus", """{"a":1,"b":2}""", CallResult.Success("3.0")))
+            val epoch = store.claim(header, epoch = null).epoch
+            store.recordCall("run", epoch, JournalRecord(0, 0, "plus", """{"a":1,"b":2}""", CallResult.Success("3.0")))
 
             val failure =
                 withContext(DurableProgramRun(store, "run")) {

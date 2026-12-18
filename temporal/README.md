@@ -32,7 +32,7 @@ agent again. Cancelling `run`'s caller stops waiting and leaves the session runn
 
 - A session is one workflow, with id `koog-codemode-session:<sessionId>`. It schedules one activity, which runs the
   agent with `Attempt(sessionId, n, epoch = n)` in its coroutine context. `n` is Temporal's activity attempt number,
-  and also the **epoch** the session's durable program runs acquire their journals with.
+  and also the **epoch** the session's durable program runs claim their journals with.
 - The activity's thread heartbeats while the agent runs in a coroutine. When a node dies, its heartbeats stop and
   Temporal retries the activity on another worker after the heartbeat timeout. When Temporal cancels or times out an
   attempt, or the worker shuts down, the next heartbeat cancels the agent's coroutine.

@@ -113,25 +113,25 @@ private class ObservedStore(
     var crashOnFinish = false
     var unrecordedOutput: String? = null
 
-    override suspend fun append(
+    override suspend fun recordCall(
         runId: String,
         epoch: Long,
-        record: JournalRecord,
+        call: JournalRecord,
     ) {
-        store.append(runId, epoch, record)
+        store.recordCall(runId, epoch, call)
         appends.update { it + 1 }
     }
 
-    override suspend fun finish(
+    override suspend fun complete(
         runId: String,
         epoch: Long,
-        output: String,
+        programResultJson: String,
     ) {
         if (crashOnFinish) {
-            unrecordedOutput = output
+            unrecordedOutput = programResultJson
             throw SimulatedCrash()
         }
-        store.finish(runId, epoch, output)
+        store.complete(runId, epoch, programResultJson)
     }
 
     suspend fun records(runId: String = RUN_ID): List<JournalRecord> = checkNotNull(read(runId)).records
@@ -389,7 +389,7 @@ class DurableCodeModeTest {
                 }
             // Another owner takes the run over while a is running.
             val _ = steps.started.first { "a" in it }
-            val takeover = store.acquire(checkNotNull(store.read(RUN_ID)).header, epoch = null)
+            val takeover = store.claim(checkNotNull(store.read(RUN_ID)).header, epoch = null)
             val _ = steps.gates.getValue("a").complete(Unit)
             stale.join()
 
@@ -426,8 +426,9 @@ class DurableCodeModeTest {
             val tools = listOf(Steps().descriptor)
             // An earlier execution journaled the first call, then died.
             val header = JournalHeader(RUN_ID, programHash(program, tools, inputs), 1, 0, codeModeTool = "run_code")
-            val epoch = store.acquire(header, epoch = null).epoch
-            store.append(RUN_ID, epoch, JournalRecord(0, 0, "step", """{"name":"a"}""", CallResult.Success("\"a\"")))
+            val epoch = store.claim(header, epoch = null).epoch
+            store
+                .recordCall(RUN_ID, epoch, JournalRecord(0, 0, "step", """{"name":"a"}""", CallResult.Success("\"a\"")))
             val steps = Steps()
             val codeMode = CodeModeTool(listOf(steps))
 
@@ -468,8 +469,9 @@ class DurableCodeModeTest {
             val program = """return tools.step({ name: "a" })"""
             val store = InMemoryJournalStore()
             val header = JournalHeader(RUN_ID, programHash(program, listOf(Steps().descriptor)), 1, 0)
-            val epoch = store.acquire(header, epoch = null).epoch
-            store.append(RUN_ID, epoch, JournalRecord(0, 0, "step", """{"name":"b"}""", CallResult.Success("\"b\"")))
+            val epoch = store.claim(header, epoch = null).epoch
+            store
+                .recordCall(RUN_ID, epoch, JournalRecord(0, 0, "step", """{"name":"b"}""", CallResult.Success("\"b\"")))
 
             val _ = assertFailsWith<ReplayDivergedException> { runDurably(program, Steps(), store) }
         }

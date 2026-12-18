@@ -72,7 +72,7 @@ class JdbcSchemaTest {
 
             JdbcSchema.create(TestPostgres.shared, prefix)
             val store = JdbcJournalStore(TestPostgres.shared, prefix)
-            val journal = store.acquire(JournalHeader("run", "hash", 1, 2), epoch = null)
+            val journal = store.claim(JournalHeader("run", "hash", 1, 2), epoch = null)
 
             assertEquals(journal, store.read("run"))
             assertEquals(setOf("$schema.cm_runs", "$schema.cm_records", "$schema.cm_snapshots"), tablesWith(prefix))
@@ -95,7 +95,7 @@ class JdbcSchemaTest {
 
             JdbcSchema.create(TestPostgres.shared, prefix)
             val store = JdbcJournalStore(TestPostgres.shared, prefix)
-            val journal = store.acquire(JournalHeader("run", "hash", 1, 2, codeModeTool = "run_code"), epoch = null)
+            val journal = store.claim(JournalHeader("run", "hash", 1, 2, codeModeTool = "run_code"), epoch = null)
 
             assertEquals("run_code", checkNotNull(store.read("run")).header.codeModeTool)
             assertEquals(journal, store.read("run"))

@@ -63,7 +63,7 @@ Ledger:
   rcpt-5: barbara 950, charged by node B (key invoices-2026-12:call-1:7c1e0a9b42d5f8e3:4)
 ```
 
-B restores the agent graph from A's last checkpoint, so it never asks the LLM for the program. It acquires the
+B restores the agent graph from A's last checkpoint, so it never asks the LLM for the program. It claims the
 journal at epoch 2, resumes the program from A's snapshot, takes alan's receipt from the journal, and runs edsger's
 call again with the same call key, which the ledger answers with A's charge. Node A waits for its snapshot to be stored
 before dying so that the run shows a resume from it. The snapshot may cover three results instead of two, and then

@@ -61,7 +61,7 @@ Whatever notices that a node died and runs the agent again with the same **run i
 _Avoid_: watcher, orchestrator
 
 **Attempt**:
-One run of a supervised session by the **supervisor**, numbered from 1, carrying the **epoch** its **program runs** acquire their journals with, or none for each journal's next epoch.
+One run of a supervised session by the **supervisor**, numbered from 1, carrying the **epoch** its **program runs** claim their journals with, or none for each journal's next epoch.
 _Avoid_: retry, try
 
 **Abandoned run**:

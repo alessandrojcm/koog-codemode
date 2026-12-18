@@ -34,7 +34,7 @@ internal class Snapshotting private constructor(
     /** The snapshot to resume from: written by this build, covering no more results than the journal holds. */
     val resumeFrom: ProgramSnapshot?,
 ) {
-    /** What the native run needs, for a run whose journal held [journaled] records when it was acquired. */
+    /** What the native run needs, for a run whose journal held [journaled] records when it was claimed. */
     fun options(journaled: Long): DurableOptions =
         DurableOptions(
             journaled.toULong(),
@@ -96,7 +96,7 @@ internal class Snapshotting private constructor(
     }
 
     companion object {
-        /** The snapshots of [durable]'s run, which has just been acquired with [journal]; `null` without a store. */
+        /** The snapshots of [durable]'s run, which has just been claimed with [journal]; `null` without a store. */
         suspend fun of(
             durable: DurableProgramRun,
             journal: Journal,

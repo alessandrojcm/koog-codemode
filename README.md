@@ -296,7 +296,7 @@ Durable code mode makes a program run recoverable instead.
   `ToolCallMetadata` with `CodeModeTool.callKeyOf` to apply its effect once (see
   [Tools with side effects](#tools-with-side-effects)). The generation is drawn when the run's journal is created, so a
   run deleted and run again gets new call keys.
-- **Fencing.** Each attempt acquires the run's journal with a higher epoch. A node that was presumed dead and is still
+- **Fencing.** Each attempt claims the run's journal with a higher epoch. A node that was presumed dead and is still
   running can't append any more: it fails with `FencedOutException`, and no call of its runs after that.
 - **Snapshots are an accelerator.** With a snapshot store, a run saves its VM about every `snapshotEvery` results (32
   by default; set it with `installDurableCodeMode(storage) { snapshotEvery = … }`), and a recovery resumes from the
@@ -437,7 +437,7 @@ val runs = DurableRuns(journals, snapshotStore)
 runs.runsOf("order-42").forEach { run -> println("${run.runId}: ${run.journal.records.size} calls, ${run.result}") }
 runs.abandon("order-42:call-1", "The order system is down; tell the user.")
 runs.delete("order-42:call-1") // a finished or abandoned run only, once the supervisor has stopped
-runs.deleteFinished(startedBefore = Clock.System.now() - 30.days) // retention
+runs.deleteFinishedBefore(Clock.System.now() - 30.days) // retention
 ```
 
 - `runsOf(sessionId)` lists the session's runs, and no other session's: each `DurableRun` has the `journal` (epoch,
@@ -449,8 +449,9 @@ runs.deleteFinished(startedBefore = Clock.System.now() - 30.days) // retention
 - `delete(runId)` deletes a finished or abandoned run's journal and snapshots. Running the session again then runs that
   program from the start, at epoch 1, making its calls again under call keys of a new generation, so tools that dedupe
   on the key run them. A run that hasn't finished can't be deleted: abandon it first.
-- `deleteFinished(startedBefore, sessionId)` deletes the finished runs that started before a time, of one session or
-  all, through `JournalStore.deleteFinished` (one `DELETE` in PostgreSQL). Nothing else removes journals:
+- `deleteFinishedBefore(startedBefore, sessionId)` deletes the finished runs that started before a time, of one session
+  or all, and returns their ids. It goes through `JournalStore.deleteFinishedBefore` (one `DELETE` in PostgreSQL).
+  Nothing else removes journals:
   `InMemoryJournalStore` keeps them for as long as the process lives, and the JDBC and Redis stores keep them for good.
 
 What to do depends on why the last attempt failed:
@@ -470,12 +471,11 @@ run could write to a new run under the same id once that reaches its epoch.
 
 ### Extension points
 
-- `JournalStore`: `acquire`, `append`, `finish` and `read`, plus `runIds`, `delete` and `deleteFinished` for
-  `DurableRuns`. It needs one capability, a conditional write that rejects an append at an old epoch.
-  `InMemoryJournalStore` and `JdbcJournalStore` implement it, and [`examples/journal-redis`](examples/journal-redis)
-  shows how to write one, on Redis. `runIds` and `delete` default to throwing `UnsupportedOperationException`, so a
-  store written before them still compiles, but can't be cleaned up; `deleteFinished` defaults to reading each run,
-  which a store should replace with a bulk delete if it can.
+- `JournalStore`: `claim`, `recordCall`, `complete` and `read`, plus `listRunIds`, `delete` and
+  `deleteFinishedBefore` for `DurableRuns`. It needs one capability, a conditional write that rejects a call recorded
+  at an old epoch. `InMemoryJournalStore` and `JdbcJournalStore` implement it, and
+  [`examples/journal-redis`](examples/journal-redis) shows how to write one, on Redis. `deleteFinishedBefore` defaults
+  to reading each run, which a store should replace with a bulk delete if it can.
 - `SnapshotStore`: `put`, `latest` and `delete`, with no fencing. `InMemorySnapshotStore` and `JdbcSnapshotStore`
   implement it. The library saves and asks for snapshots of build `ProgramSnapshot.currentBuild`.
 - `Supervisor`: runs a session's attempts until one completes, each with an `Attempt(sessionId, number, epoch)` in its

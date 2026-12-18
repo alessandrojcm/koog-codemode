@@ -273,16 +273,16 @@ public class CodeModeTool(
         durable: DurableProgramRun,
         tally: ProgramRunTally,
     ): ProgramResult =
-        when (val acquired = JournaledRun.acquire(durable, program.code, tools, program.inputs, name)) {
-            is JournaledRun.Acquired.Finished -> {
-                tally.finishedEpoch = acquired.epoch
-                acquired.result
+        when (val claimed = JournaledRun.claim(durable, program.code, tools, program.inputs, name)) {
+            is JournaledRun.Claimed.Finished -> {
+                tally.finishedEpoch = claimed.epoch
+                claimed.result
             }
 
-            is JournaledRun.Acquired.Running -> {
-                tally.run = acquired.run
-                runProgram(program, environment, acquired.run, RunKeys(acquired.run.runId, acquired.run.generation))
-                    .also { acquired.run.finish(it) }
+            is JournaledRun.Claimed.Running -> {
+                tally.run = claimed.run
+                runProgram(program, environment, claimed.run, RunKeys(claimed.run.runId, claimed.run.generation))
+                    .also { claimed.run.complete(it) }
             }
         }
 
@@ -391,13 +391,13 @@ public class CodeModeTool(
 private val logger = KotlinLogging.logger {}
 
 private fun ProgramRunReport.describe(): String {
-    val acquired = epoch?.let { "at epoch $it" }.orEmpty()
+    val claimed = epoch?.let { "at epoch $it" }.orEmpty()
     val failed = failure?.let { ", then failed: $it" }.orEmpty()
     return if (returnedRecordedOutput) {
-        "Program run $runId had finished; returned its recorded output $acquired"
+        "Program run $runId had finished; returned its recorded output $claimed"
     } else {
         val snapshot = resumedFromSnapshot?.let { " from a snapshot after $it results," }.orEmpty()
-        "Program run $runId resumed $acquired:$snapshot replayed $replayedCalls calls from its journal, " +
+        "Program run $runId resumed $claimed:$snapshot replayed $replayedCalls calls from its journal, " +
             "ran $liveCalls live$failed"
     }
 }

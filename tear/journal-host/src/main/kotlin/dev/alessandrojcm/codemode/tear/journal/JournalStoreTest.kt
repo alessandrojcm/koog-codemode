@@ -56,7 +56,7 @@ class View(
 
 /** What the test saw succeed, each with the step it happened in. A round's facts share a step. */
 class Facts {
-    data class Acquired(
+    data class Claimed(
         val step: Int,
         val node: String,
         val run: String,
@@ -77,7 +77,7 @@ class Facts {
         val output: String,
     )
 
-    /** A call the store refused: an explicit-epoch acquire at [epoch], or a write carrying [epoch]. */
+    /** A call the store refused: an explicit-epoch claim at [epoch], or a write carrying [epoch]. */
     data class Refused(
         val step: Int,
         val op: String,
@@ -86,7 +86,7 @@ class Facts {
         val what: String,
     )
 
-    val acquired = mutableListOf<Acquired>()
+    val claimed = mutableListOf<Claimed>()
     val appended = mutableListOf<Appended>()
     val finished = mutableListOf<Finished>()
     val refused = mutableListOf<Refused>()
@@ -94,13 +94,13 @@ class Facts {
     /** The header each run was first seen with. */
     val headers = mutableMapOf<String, String>()
 
-    /** What each reply was (`acquire:fenced`, …), by step, for coverage. */
+    /** What each reply was (`claim:fenced`, …), by step, for coverage. */
     val outcomes = mutableListOf<Pair<Int, String>>()
 
-    fun acquiredEpochs(
+    fun claimedEpochs(
         run: String,
         upTo: (Int) -> Boolean,
-    ): List<Long> = acquired.filter { it.run == run && upTo(it.step) }.map { it.journal.epoch }
+    ): List<Long> = claimed.filter { it.run == run && upTo(it.step) }.map { it.journal.epoch }
 
     fun finishedBy(
         run: String,
@@ -109,9 +109,9 @@ class Facts {
 }
 
 /**
- * The [dev.alessandrojcm.codemode.durable.JournalStore] contract as a tear model test: three nodes acquire two runs'
- * journals (each bringing a header of its own, some with an explicit epoch), append to them, finish them and read them,
- * in rounds whose actions run together, against the stores [factory] makes.
+ * The [dev.alessandrojcm.codemode.durable.JournalStore] contract as a tear model test: three nodes claim two runs'
+ * journals (each bringing a header of its own, some with an explicit epoch), record calls in them, complete them and
+ * read them, in rounds whose actions run together, against the stores [factory] makes.
  *
  * The order of a round's actions is unknown to the test, so a reply is judged only against what earlier steps
  * established, plus what no order could explain; [check] judges the round as a whole against the journals at quiet.
@@ -141,23 +141,23 @@ class JournalStoreTest(
             val weight = if (run == RUNS.first()) 3 else 1
             val current = journals?.get(run)?.let(View::of)?.epoch ?: 0
             NODES.flatMap { node ->
-                val acquires =
+                val claims =
                     listOf(
-                        Choice.exact(action("acquire", node, run), weight * 2),
+                        Choice.exact(action("claim", node, run), weight * 2),
                         // An explicit epoch: the current one (stale), the next, or one further ahead.
-                        Choice.exact(action("acquire", node, run, epoch = current), weight),
-                        Choice.exact(action("acquire", node, run, epoch = current + 1), weight),
-                        Choice.exact(action("acquire", node, run, epoch = current + 2), weight),
+                        Choice.exact(action("claim", node, run, epoch = current), weight),
+                        Choice.exact(action("claim", node, run, epoch = current + 1), weight),
+                        Choice.exact(action("claim", node, run, epoch = current + 2), weight),
                         Choice.exact(action("read", node, run), weight),
                     )
-                // Writes only from a node that has acquired the run once: the owner, or a stale one.
-                val owned = w.state.acquired.any { it.node == node && it.run == run }
+                // Writes only from a node that has claimed the run once: the owner, or a stale one.
+                val owned = w.state.claimed.any { it.node == node && it.run == run }
                 val writes =
                     listOf(
-                        Choice.exact(action("append", node, run), weight * 6),
-                        Choice.exact(action("finish", node, run), weight),
+                        Choice.exact(action("recordCall", node, run), weight * 6),
+                        Choice.exact(action("complete", node, run), weight),
                     )
-                if (owned) acquires + writes else acquires
+                if (owned) claims + writes else claims
             }
         }
     }
@@ -188,10 +188,10 @@ class JournalStoreTest(
         val message = result.asObject?.get("message")?.asString
         assertCond(outcome != "error", "store-error", "$what threw: $message")
         when (op) {
-            "acquire" -> {
+            "claim" -> {
                 when (outcome) {
                     "ok" -> {
-                        acquired(w, step, node, run, explicit, checkNotNull(View.of(result)), what)
+                        claimed(w, step, node, run, explicit, checkNotNull(View.of(result)), what)
                     }
 
                     "fenced" -> {
@@ -199,24 +199,24 @@ class JournalStoreTest(
                     }
 
                     else -> {
-                        failTest("acquire-unexpected", "$what: $reply")
+                        failTest("claim-unexpected", "$what: $reply")
                     }
                 }
             }
 
-            "append", "finish" -> {
+            "recordCall", "complete" -> {
                 when (outcome) {
                     "ok" -> {
                         val epoch = checkNotNull(result.asObject?.get("epoch")?.asLong)
                         val fencedBy =
                             w.state
-                                .acquiredEpochs(run, earlier)
+                                .claimedEpochs(run, earlier)
                                 .filter { it > epoch }
                                 .maxOrNull()
                         assertCond(
                             fencedBy == null,
                             "no-write-after-fence",
-                            "$what succeeded at epoch $epoch, after an earlier step acquired epoch $fencedBy",
+                            "$what succeeded at epoch $epoch, after an earlier step claimed epoch $fencedBy",
                         )
                         val done = w.state.finishedBy(run, earlier)
                         assertCond(
@@ -224,7 +224,7 @@ class JournalStoreTest(
                             "no-write-after-finish",
                             "$what succeeded at epoch $epoch, after ${done?.node} finished it in step ${done?.step}",
                         )
-                        if (op == "append") {
+                        if (op == "recordCall") {
                             val seq = checkNotNull(result.asObject?.get("seq")?.asLong)
                             w.state.appended += Facts.Appended(step, run, Written(seq, node, epoch))
                         } else {
@@ -241,7 +241,7 @@ class JournalStoreTest(
                             Facts.Refused(step, op, run, epoch, "$what at epoch $epoch: $outcome, $message")
                     }
 
-                    // A node that never acquired the run tried to write: nothing reached the store.
+                    // A node that never claimed the run tried to write: nothing reached the store.
                     "skip" -> {}
 
                     else -> {
@@ -274,7 +274,7 @@ class JournalStoreTest(
         }
     }
 
-    private fun acquired(
+    private fun claimed(
         w: World<Facts>,
         step: Int,
         node: String,
@@ -284,9 +284,9 @@ class JournalStoreTest(
         what: String,
     ) {
         val epoch = journal.epoch
-        val before = w.state.acquiredEpochs(run) { it < step }.maxOrNull() ?: 0
+        val before = w.state.claimedEpochs(run) { it < step }.maxOrNull() ?: 0
         assertCond(epoch > before, "epoch-rises", "$what got epoch $epoch, not above $before from earlier steps")
-        val twin = w.state.acquired.firstOrNull { it.run == run && it.journal.epoch == epoch }
+        val twin = w.state.claimed.firstOrNull { it.run == run && it.journal.epoch == epoch }
         assertCond(twin == null, "one-owner-per-epoch", "$what got epoch $epoch, which ${twin?.node} also holds")
         if (explicit != null) {
             assertCond(epoch == explicit, "explicit-epoch-is-taken", "$what got epoch $epoch")
@@ -297,8 +297,8 @@ class JournalStoreTest(
                 .filter { it.run == run && it.step < step }
                 .map { it.written }
         val missing = durable - journal.records.toSet()
-        assertCond(missing.isEmpty(), "acquire-sees-durable-appends", "$what misses earlier appends $missing")
-        w.state.acquired += Facts.Acquired(step, node, run, journal)
+        assertCond(missing.isEmpty(), "claim-sees-durable-appends", "$what misses earlier appends $missing")
+        w.state.claimed += Facts.Claimed(step, node, run, journal)
     }
 
     private fun sawHeader(
@@ -341,16 +341,16 @@ class JournalStoreTest(
                 "$run's records go back to an older epoch: $stored",
             )
             val owners =
-                w.state.acquired
+                w.state.claimed
                     .filter { it.run == run }
                     .associate { it.journal.epoch to it.node }
             val strangers = stored.filter { owners[it.epoch] != it.node }
             assertCond(strangers.isEmpty(), "only-the-owner-writes", "$run has records from non-owners: $strangers")
-            val latest = w.state.acquiredEpochs(run) { true }.maxOrNull()
+            val latest = w.state.claimedEpochs(run) { true }.maxOrNull()
             if (latest == null) {
-                assertCond(journal == null, "no-journal-before-acquire", "$run exists, never acquired")
+                assertCond(journal == null, "no-journal-before-claim", "$run exists, never claimed")
             } else {
-                expectEqual("epoch-is-the-latest-acquire", jsonLong(latest), jsonLong(journal?.epoch ?: 0))
+                expectEqual("epoch-is-the-latest-claim", jsonLong(latest), jsonLong(journal?.epoch ?: 0))
             }
             val finish = w.state.finished.firstOrNull { it.run == run }
             expectEqual(
@@ -361,7 +361,7 @@ class JournalStoreTest(
             checkRound(w, run)
             checkRefusals(w, run)
         }
-        // runIds lists exactly the runs that have a journal; the observer reads at quiet, so nothing races it.
+        // listRunIds lists exactly the runs that have a journal; the observer reads at quiet, so nothing races it.
         val listed =
             journals[JournalNodes.LISTED]
                 ?.asArray
@@ -370,8 +370,8 @@ class JournalStoreTest(
         val existing = RUNS.filter { journals[it]?.let(View::of) != null }
         assertCond(
             listed == existing,
-            "runIds-lists-the-journals",
-            "runIds(\"r\") is $listed, the journals are $existing",
+            "listRunIds-lists-the-journals",
+            "listRunIds(\"r\") is $listed, the journals are $existing",
         )
         w.state.outcomes
             .filter { it.first == w.step }
@@ -379,33 +379,33 @@ class JournalStoreTest(
     }
 
     /**
-     * A round's writes and acquires happened in some order: a write that succeeded at an epoch below one an acquire of
-     * the same round took came first, so that acquire returned it.
+     * A round's writes and claims happened in some order: a write that succeeded at an epoch below one a claim of
+     * the same round took came first, so that claim returned it.
      */
     private fun checkRound(
         w: World<Facts>,
         run: String,
     ) {
-        val acquires = w.state.acquired.filter { it.run == run && it.step == w.step }
-        for (acquire in acquires) {
+        val claims = w.state.claimed.filter { it.run == run && it.step == w.step }
+        for (claim in claims) {
             val before =
                 w.state.appended.filter {
-                    it.run == run && it.step == w.step && it.written.epoch < acquire.journal.epoch
+                    it.run == run && it.step == w.step && it.written.epoch < claim.journal.epoch
                 }
-            val missing = before.map { it.written } - acquire.journal.records.toSet()
+            val missing = before.map { it.written } - claim.journal.records.toSet()
             assertCond(
                 missing.isEmpty(),
-                "acquire-returns-the-writes-it-fenced",
-                "${acquire.node} acquired $run at epoch ${acquire.journal.epoch} in step ${w.step}, " +
-                    "which also appended $missing at lower epochs, but its journal lacks them: ${acquire.journal.records}",
+                "claim-returns-the-writes-it-fenced",
+                "${claim.node} claimed $run at epoch ${claim.journal.epoch} in step ${w.step}, " +
+                    "which also appended $missing at lower epochs, but its journal lacks them: ${claim.journal.records}",
             )
             val finish =
-                w.state.finished.firstOrNull { it.run == run && it.step == w.step && it.epoch < acquire.journal.epoch }
+                w.state.finished.firstOrNull { it.run == run && it.step == w.step && it.epoch < claim.journal.epoch }
             if (finish != null) {
                 expectEqual(
-                    "acquire-returns-the-finish-it-fenced",
+                    "claim-returns-the-finish-it-fenced",
                     jsonStr(finish.output),
-                    acquire.journal.output?.let(::jsonStr) ?: JsonNull,
+                    claim.journal.output?.let(::jsonStr) ?: JsonNull,
                 )
             }
         }
@@ -420,14 +420,14 @@ class JournalStoreTest(
         run: String,
     ) {
         val sofar = { s: Int -> s <= w.step }
-        val highest = w.state.acquiredEpochs(run, sofar).maxOrNull() ?: 0
+        val highest = w.state.claimedEpochs(run, sofar).maxOrNull() ?: 0
         val done = w.state.finishedBy(run, sofar) != null
         for (refusal in w.state.refused.filter { it.run == run && it.step == w.step }) {
             val epoch = refusal.epoch
-            if (refusal.op == "acquire") {
+            if (refusal.op == "claim") {
                 assertCond(
                     epoch != null && epoch <= highest,
-                    "acquire-refused-without-cause",
+                    "claim-refused-without-cause",
                     "${refusal.what}, but the highest epoch taken by the end of the round is $highest",
                 )
             } else {

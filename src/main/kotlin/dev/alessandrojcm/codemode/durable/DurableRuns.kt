@@ -16,15 +16,13 @@ import kotlin.time.Instant
  *   left, without running the old program again.
  * - [delete] removes a finished or abandoned run's journal and snapshots: running the session again then runs that
  *   program from the start, making its calls again.
- * - [deleteFinished] removes finished runs that started before a given time, as a retention policy.
+ * - [deleteFinishedBefore] removes finished runs that started before a given time, as a retention policy.
  *
  * A run id is [runId]`(sessionId, toolCallId)`: the session id, with `\` and `:` escaped, then `:` and the tool-call
  * id, so [runsOf] lists exactly one session's runs, whatever its id holds.
  *
  * Abandon or delete a run only once its supervisor has stopped running its session, having given up or completed: an
  * owner still running a deleted run could write to a new run under the same id once that reaches its epoch.
- *
- * Each operation needs [JournalStore.runIds] or [JournalStore.delete]; the stores in this library implement them.
  *
  * @property journal where the runs keep their journals.
  * @property snapshots where they keep their snapshots, if they take any: deleting or abandoning a run deletes its
@@ -36,24 +34,26 @@ public class DurableRuns(
 ) {
     /** The runs of [sessionId] that have a journal, by run id. */
     public suspend fun runsOf(sessionId: String): List<DurableRun> =
-        journal.runIds(runIdPrefix(sessionId)).sorted().mapNotNull { runId -> journal.read(runId)?.let(::DurableRun) }
+        journal.listRunIds(runIdPrefix(sessionId)).sorted().mapNotNull { runId ->
+            journal.read(runId)?.let(::DurableRun)
+        }
 
     /**
-     * Ends [runId] as abandoned, if it hasn't finished: acquires it with its next epoch, which fences out any owner
+     * Ends [runId] as abandoned, if it hasn't finished: claims it with its next epoch, which fences out any owner
      * still running it, and records a [ProgramResult.Failure] of kind [ABANDONED] with [reason] as its message and the
      * journal's records as its [calls][ProgramResult.Failure.calls]. Then deletes its snapshots. Returns `true` if it
      * abandoned the run, and `false` if the run had finished already. Throws [IllegalStateException] if the run was
-     * never acquired.
+     * never claimed.
      *
      * The agent run that next executes this run gets the failure, as a failed `run_code` call the LLM reads, instead of
      * replaying the program; the session carries on from there. This does not help with [ProgramMismatchException],
      * which comes before the result is read: [delete] that run, or rerun the session under a new id.
      *
      * The epoch it takes is the run's next one, which may be above the attempt numbers a supervisor such as
-     * `TemporalSupervisor` acquires with. That does no harm: an execution fenced out of a finished run still returns
+     * `TemporalSupervisor` claims with. That does no harm: an execution fenced out of a finished run still returns
      * its recorded result, here the abandoned failure.
      *
-     * If the run is deleted while this abandons it, its acquire can create the run again, empty; this then finishes and
+     * If the run is deleted while this abandons it, its claim can create the run again, empty; this then finishes and
      * deletes that journal, and returns `false`, as for a run that had finished.
      */
     public suspend fun abandon(
@@ -64,28 +64,28 @@ public class DurableRuns(
             tryAbandon(runId, reason)?.let { abandoned -> return abandoned }
         }
         error(
-            "Program run $runId was acquired by someone else each of the $MAX_ABANDON_TRIES times it was abandoned; " +
+            "Program run $runId was claimed by someone else each of the $MAX_ABANDON_TRIES times it was abandoned; " +
                 "stop its supervisor first",
         )
     }
 
     /**
      * One try at [abandon]: `true` if it abandoned the run, `false` if the run had finished, `null` if another owner
-     * acquired or finished the run between this acquire and finish.
+     * claimed or finished the run between this claim and finish.
      */
     private suspend fun tryAbandon(
         runId: String,
         reason: String,
     ): Boolean? {
-        val current = checkNotNull(journal.read(runId)) { "Program run $runId was never acquired" }
-        val owned = if (current.output == null) journal.acquire(current.header, epoch = null) else current
+        val current = checkNotNull(journal.read(runId)) { "Program run $runId was never claimed" }
+        val owned = if (current.output == null) journal.claim(current.header, epoch = null) else current
         return when {
             owned.output != null -> false
 
             // The run was deleted since the read and someone else started it again: not the run asked to be abandoned.
             owned.header != current.header -> false
 
-            // Epochs only rise while a journal lives: a lower or equal one is a journal this acquire created, the run
+            // Epochs only rise while a journal lives: a lower or equal one is a journal this claim created, the run
             // having finished and been deleted since the read. Close and delete it, so that the session runs afresh.
             owned.epoch <= current.epoch -> dropRecreated(runId, owned, reason)
 
@@ -93,7 +93,7 @@ public class DurableRuns(
         }
     }
 
-    /** Finishes [owned] as abandoned: `true`, or `null` if another owner acquired or finished it meanwhile. */
+    /** Finishes [owned] as abandoned: `true`, or `null` if another owner claimed or finished it meanwhile. */
     private suspend fun finishAbandoned(
         runId: String,
         owned: Journal,
@@ -103,7 +103,7 @@ public class DurableRuns(
         val result = ProgramResult.Failure(ABANDONED, reason, calls = calls)
         val finished =
             try {
-                journal.finish(runId, owned.epoch, result.toJson().toString())
+                journal.complete(runId, owned.epoch, result.toJson().toString())
                 true
             } catch (_: FencedOutException) {
                 false
@@ -113,8 +113,8 @@ public class DurableRuns(
     }
 
     /**
-     * Finishes and deletes [recreated], a journal [tryAbandon]'s acquire created for a run deleted under it: `false`,
-     * since the run had finished, or `null` if someone else acquired it meanwhile, which [abandon] then tries again.
+     * Finishes and deletes [recreated], a journal [tryAbandon]'s claim created for a run deleted under it: `false`,
+     * since the run had finished, or `null` if someone else claimed it meanwhile, which [abandon] then tries again.
      */
     private suspend fun dropRecreated(
         runId: String,
@@ -122,7 +122,7 @@ public class DurableRuns(
         reason: String,
     ): Boolean? {
         try {
-            journal.finish(runId, recreated.epoch, ProgramResult.Failure(ABANDONED, reason).toJson().toString())
+            journal.complete(runId, recreated.epoch, ProgramResult.Failure(ABANDONED, reason).toJson().toString())
         } catch (_: FencedOutException) {
             return null
         }
@@ -149,16 +149,15 @@ public class DurableRuns(
     /**
      * Deletes every finished run that started before [startedBefore] (its [JournalHeader.startEpochMs]), of
      * [sessionId] or, if it is `null`, of every session, with its snapshots, through
-     * [JournalStore.deleteFinished]. Runs that haven't finished are kept. Returns how many it deleted.
+     * [JournalStore.deleteFinishedBefore]. Runs that haven't finished are kept. Returns the ids of the runs it deleted.
      */
-    public suspend fun deleteFinished(
+    public suspend fun deleteFinishedBefore(
         startedBefore: Instant,
         sessionId: String? = null,
-    ): Int {
-        val deleted =
-            journal.deleteFinished(sessionId?.let(::runIdPrefix).orEmpty(), startedBefore.toEpochMilliseconds())
+    ): List<String> {
+        val deleted = journal.deleteFinishedBefore(sessionId?.let(::runIdPrefix).orEmpty(), startedBefore)
         snapshots?.let { store -> deleted.forEach { runId -> store.delete(runId) } }
-        return deleted.size
+        return deleted
     }
 
     public companion object {
@@ -201,7 +200,7 @@ public data class DurableRun(
     /** The run's id, [DurableRuns.runId] of its session and `run_code` tool-call id. */
     public val runId: String get() = journal.header.runId
 
-    /** When the run was first acquired: what `Date.now` reads in its program. */
+    /** When the run was first claimed: what `Date.now` reads in its program. */
     public val startedAt: Instant get() = Instant.fromEpochMilliseconds(journal.header.startEpochMs)
 
     /** How the run ended, or `null` if it hasn't finished. */

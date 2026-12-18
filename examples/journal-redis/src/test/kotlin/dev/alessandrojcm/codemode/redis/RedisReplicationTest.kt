@@ -37,10 +37,10 @@ class RedisReplicationTest {
         val prefix = primary.freshPrefix()
         val store = RedisJournalStore(primary.connect("waiting"), prefix, durability)
 
-        val epoch = store.acquire(header("run"), epoch = null).epoch
-        store.append("run", epoch, record(0))
-        store.append("run", epoch, record(1))
-        store.finish("run", epoch, "done")
+        val epoch = store.claim(header("run"), epoch = null).epoch
+        store.recordCall("run", epoch, record(0))
+        store.recordCall("run", epoch, record(1))
+        store.complete("run", epoch, "done")
 
         // Read on the replica as soon as the writes return: the read script declares no writes, so a replica runs it.
         val onReplica = RedisJournalStore(replica.shared, prefix).read("run")

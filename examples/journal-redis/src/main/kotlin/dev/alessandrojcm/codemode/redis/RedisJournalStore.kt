@@ -12,6 +12,7 @@ import io.lettuce.core.api.async.RedisAsyncCommands
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.future.await
+import kotlin.time.Instant
 
 /**
  * A [JournalStore] in Redis, through Lettuce: the journals of durable program runs, shared by every node whose store
@@ -36,17 +37,17 @@ import kotlinx.coroutines.future.await
  *
  * Every operation is one Lua script, which Redis runs atomically: no other command runs while it does, so the epoch
  * check and the write it guards can't be separated.
- * - [acquire] raises the epoch (`HINCRBY`) or sets an explicit one only if it is greater, creates the header if the run
+ * - [claim] raises the epoch (`HINCRBY`) or sets an explicit one only if it is greater, creates the header if the run
  *   is new, and returns the header, epoch, output and records it then holds.
- * - [append] checks that the epoch is current, the run unfinished, and the seq and call id new, then writes the index
- *   and pushes the record.
- * - [finish] checks the epoch and that the run is unfinished, then sets the output.
- * - [read] returns the same view as [acquire], from one script, so it is one consistent snapshot.
+ * - [recordCall] checks that the epoch is current, the run unfinished, and the seq and call id new, then writes the
+ *   index and pushes the record.
+ * - [complete] checks the epoch and that the run is unfinished, then sets the output.
+ * - [read] returns the same view as [claim], from one script, so it is one consistent snapshot.
  * - [delete] checks that the run has finished, then deletes its three keys.
  *
- * [runIds] walks the keyspace with `SCAN`, matching the run hashes of the prefix, so it visits every key in the
+ * [listRunIds] walks the keyspace with `SCAN`, matching the run hashes of the prefix, so it visits every key in the
  * database: it is for operators, not for a hot path. `SCAN` is not atomic: a run that exists throughout is listed,
- * and one created or deleted while it scans may or may not be, as the contract allows. [deleteFinished] lists the
+ * and one created or deleted while it scans may or may not be, as the contract allows. [deleteFinishedBefore] lists the
  * runs that way, then runs the delete script on each with the cutoff, so it deletes a run only if, at that moment, it
  * has finished and started before the cutoff; it reads no records.
  *
@@ -68,9 +69,9 @@ import kotlinx.coroutines.future.await
  *
  * By default a write returns once the primary has applied it, which is durable only if Redis is configured so
  * (`appendonly yes`, `appendfsync always`); [RedisDurability] explains the trade-offs. With [durability]
- * [RedisDurability.Fsynced] or [RedisDurability.Replicated], each acquire, append, finish and delete then waits with
- * `WAITAOF` or `WAIT`. Those commands block the connection until they return, holding up every command queued behind
- * them on it, so give a store that waits a connection of its own.
+ * [RedisDurability.Fsynced] or [RedisDurability.Replicated], each `claim`, `recordCall`, `complete` and `delete` then
+ * waits with `WAITAOF` or `WAIT`. Those commands block the connection until they return, holding up every command
+ * queued behind them on it, so give a store that waits a connection of its own.
  *
  * ## Threads
  *
@@ -105,27 +106,27 @@ public class RedisJournalStore(
     private val commands = connection.async()
     private val keys = RedisKeys(keyPrefix)
 
-    override suspend fun acquire(
+    override suspend fun claim(
         header: JournalHeader,
         epoch: Long?,
-    ): Journal = offEventLoop(dispatcher) { acquireRun(header, epoch) }
+    ): Journal = offEventLoop(dispatcher) { claimRun(header, epoch) }
 
-    override suspend fun append(
+    override suspend fun recordCall(
         runId: String,
         epoch: Long,
-        record: JournalRecord,
-    ): Unit = offEventLoop(dispatcher) { appendRecord(runId, epoch, record) }
+        call: JournalRecord,
+    ): Unit = offEventLoop(dispatcher) { recordCallRun(runId, epoch, call) }
 
-    override suspend fun finish(
+    override suspend fun complete(
         runId: String,
         epoch: Long,
-        output: String,
-    ): Unit = offEventLoop(dispatcher) { finishRun(runId, epoch, output) }
+        programResultJson: String,
+    ): Unit = offEventLoop(dispatcher) { completeRun(runId, epoch, programResultJson) }
 
     override suspend fun read(runId: String): Journal? = offEventLoop(dispatcher) { readJournal(runId) }
 
-    override suspend fun runIds(prefix: String): List<String> =
-        offEventLoop(dispatcher) { commands.runIds(keys, prefix) }
+    override suspend fun listRunIds(prefix: String): List<String> =
+        offEventLoop(dispatcher) { commands.listRunIds(keys, prefix) }
 
     override suspend fun delete(runId: String): Boolean =
         offEventLoop(dispatcher) {
@@ -137,12 +138,13 @@ public class RedisJournalStore(
             }
         }
 
-    override suspend fun deleteFinished(
+    override suspend fun deleteFinishedBefore(
         prefix: String,
-        startedBeforeEpochMs: Long,
+        startedBefore: Instant,
     ): List<String> =
         offEventLoop(dispatcher) {
-            commands.runIds(keys, prefix).filter { runId -> deleteRun(runId, startedBeforeEpochMs) == OK }
+            val cutoff = startedBefore.toEpochMilliseconds()
+            commands.listRunIds(keys, prefix).filter { runId -> deleteRun(runId, cutoff) == OK }
         }
 
     /**
@@ -165,12 +167,12 @@ public class RedisJournalStore(
         return status
     }
 
-    private suspend fun acquireRun(
+    private suspend fun claimRun(
         header: JournalHeader,
         epoch: Long?,
     ): Journal {
         val reply =
-            RedisScript.ACQUIRE.run<List<Any?>>(
+            RedisScript.CLAIM.run<List<Any?>>(
                 commands,
                 ScriptOutputType.MULTI,
                 arrayOf(keys.run(header.runId), keys.records(header.runId)),
@@ -191,18 +193,18 @@ public class RedisJournalStore(
             }
 
             else -> {
-                error("Unexpected reply '$status' from the acquire script")
+                error("Unexpected reply '$status' from the claim script")
             }
         }
     }
 
-    private suspend fun appendRecord(
+    private suspend fun recordCallRun(
         runId: String,
         epoch: Long,
         record: JournalRecord,
     ) {
         val reply =
-            RedisScript.APPEND.run<List<Any?>>(
+            RedisScript.RECORD_CALL.run<List<Any?>>(
                 commands,
                 ScriptOutputType.MULTI,
                 arrayOf(keys.run(runId), keys.records(runId), keys.index(runId)),
@@ -219,13 +221,13 @@ public class RedisJournalStore(
         }
     }
 
-    private suspend fun finishRun(
+    private suspend fun completeRun(
         runId: String,
         epoch: Long,
         output: String,
     ) {
         val reply =
-            RedisScript.FINISH.run<List<Any?>>(
+            RedisScript.COMPLETE.run<List<Any?>>(
                 commands,
                 ScriptOutputType.MULTI,
                 arrayOf(keys.run(runId)),
@@ -252,7 +254,7 @@ public class RedisJournalStore(
         }
     }
 
-    /** Why an append or finish script at [epoch] wrote nothing, from its [status] and [reply]; always throws. */
+    /** Why a record-call or complete script at [epoch] wrote nothing, from its [status] and [reply]; always throws. */
     private fun notWritable(
         runId: String,
         epoch: Long,
@@ -260,13 +262,13 @@ public class RedisJournalStore(
         reply: List<Any?>,
     ): Nothing =
         when (status) {
-            MISSING -> error("Program run $runId was never acquired")
+            MISSING -> error("Program run $runId was never claimed")
             FINISHED -> throw FencedOutException(runId, epoch, "the run has finished")
             FENCED -> throw FencedOutException(runId, epoch, "the run is at epoch ${reply.text(1)}")
             else -> error("Unexpected reply '$status' from a journal script")
         }
 
-    /** The journal in an `ok` reply of the acquire or read script. */
+    /** The journal in an `ok` reply of the claim or read script. */
     private fun List<Any?>.toJournal(runId: String): Journal {
         val codeModeTool = text(CODE_MODE_TOOL).ifEmpty { null }
         val header =
@@ -292,7 +294,7 @@ public class RedisJournalStore(
         private const val DUPLICATE_SEQ = "duplicate-seq"
         private const val DUPLICATE_CALL = "duplicate-call"
 
-        // Where each part of the journal is in an `ok` reply of the acquire or read script, after the status.
+        // Where each part of the journal is in an `ok` reply of the claim or read script, after the status.
         private const val PROGRAM_HASH = 1
         private const val SEED = 2
         private const val START_EPOCH_MS = 3
@@ -308,7 +310,7 @@ public class RedisJournalStore(
 private const val SCAN_COUNT = 1_000L
 
 /** The ids of [keys]' runs that start with [prefix], from a `SCAN` of the keyspace for their run hashes. */
-private suspend fun RedisAsyncCommands<ByteArray, ByteArray>.runIds(
+private suspend fun RedisAsyncCommands<ByteArray, ByteArray>.listRunIds(
     keys: RedisKeys,
     prefix: String,
 ): List<String> {
