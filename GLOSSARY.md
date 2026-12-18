@@ -45,7 +45,7 @@ The append-only record of a **program run**'s delivered tool results, in **deliv
 _Avoid_: log, history, event store
 
 **Delivery order**:
-The order in which tool results were released to the program, recorded as `seq`; distinct from call order (`callId`).
+The order in which tool results were released to the program, recorded as `seq`, one per call; distinct from call order (`callId`).
 _Avoid_: completion order
 
 **Replay**:
