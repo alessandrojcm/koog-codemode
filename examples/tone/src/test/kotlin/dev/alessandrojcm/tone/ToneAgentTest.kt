@@ -9,6 +9,7 @@ import ai.koog.serialization.JSONElement
 import ai.koog.serialization.JSONObject
 import ai.koog.serialization.JSONPrimitive
 import ai.koog.utils.io.use
+import dev.alessandrojcm.codemode.CodeModeLimits
 import dev.alessandrojcm.codemode.CodeModeTool
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
@@ -107,45 +108,73 @@ class ToneAgentTest {
             assertEquals(2, aggregated.getValue("mostNegative").jsonArray.size)
         }
 
+    /** What the fan-out of a 50-sentence document, 150 calls under `Promise.all`, did. */
+    private class FanOut(
+        val leafStarts: Int,
+        val maxInFlight: Int,
+        val runCodeResult: JSONElement,
+        val document: String,
+    )
+
+    /** Runs the fan-out with its programs bounded by [limits]. */
+    private suspend fun fanOut(limits: CodeModeLimits = CodeModeLimits()): FanOut {
+        val templates = sentencesOf(DEMO_DOCUMENT)
+        val document = List(50) { index -> templates[index % templates.size] }.joinToString(" ")
+        val leafStarts = AtomicInteger()
+        val inFlight = AtomicInteger()
+        val maxInFlight = AtomicInteger()
+        val runCodeResult = ConcurrentLinkedQueue<JSONElement>()
+
+        val _ =
+            toneCodeModeAgent(
+                fanOutExecutor(document, ANSWER),
+                // Each call waits, as the notebook's tools wait for their LLM, so overlapping calls show.
+                toneTools = ToneTools(latency = 50.milliseconds),
+                limits = limits,
+            ) {
+                handleEvents {
+                    onToolCallStarting { event ->
+                        if (event.toolName != CodeModeTool.NAME) {
+                            leafStarts.incrementAndGet()
+                            maxInFlight.accumulateAndGet(inFlight.incrementAndGet(), ::maxOf)
+                        }
+                    }
+                    onToolCallCompleted { event ->
+                        if (event.toolName == CodeModeTool.NAME) {
+                            runCodeResult += checkNotNull(event.toolResult)
+                        } else {
+                            inFlight.decrementAndGet()
+                        }
+                    }
+                }
+            }.use { it.run(document) }
+        return FanOut(leafStarts.get(), maxInFlight.get(), runCodeResult.single(), document)
+    }
+
+    private fun FanOut.assertSummarized() {
+        val aggregated = programValue(runCodeResult)
+        val expected = summarize(document)
+        Tone.entries.forEach { tone -> assertEquals(expected.counts[tone] ?: 0, aggregated.count(tone), "$tone") }
+    }
+
     @Test
     fun `a 50-sentence document fans out to 150 calls that overlap, each a tool event`() =
         runTest {
-            val templates = sentencesOf(DEMO_DOCUMENT)
-            val document = List(50) { index -> templates[index % templates.size] }.joinToString(" ")
-            val leafStarts = AtomicInteger()
-            val inFlight = AtomicInteger()
-            val maxInFlight = AtomicInteger()
-            val runCodeResult = ConcurrentLinkedQueue<JSONElement>()
+            val fanOut = fanOut()
 
-            val _ =
-                toneAgent(
-                    fanOutExecutor(document, ANSWER),
-                    mode = ToneMode.CODE_MODE,
-                    // Each call waits, as the notebook's tools wait for their LLM, so overlapping calls show.
-                    toneTools = ToneTools(latency = 50.milliseconds),
-                ) {
-                    handleEvents {
-                        onToolCallStarting { event ->
-                            if (event.toolName != CodeModeTool.NAME) {
-                                leafStarts.incrementAndGet()
-                                maxInFlight.accumulateAndGet(inFlight.incrementAndGet(), ::maxOf)
-                            }
-                        }
-                        onToolCallCompleted { event ->
-                            if (event.toolName == CodeModeTool.NAME) {
-                                runCodeResult += checkNotNull(event.toolResult)
-                            } else {
-                                inFlight.decrementAndGet()
-                            }
-                        }
-                    }
-                }.use { it.run(document) }
+            assertEquals(150, fanOut.leafStarts)
+            assertEquals(150, fanOut.maxInFlight, "Promise.all has every call in flight at once")
+            fanOut.assertSummarized()
+        }
 
-            assertEquals(150, leafStarts.get())
-            assertEquals(150, maxInFlight.get(), "Promise.all has every call in flight at once")
-            val aggregated = programValue(runCodeResult.single())
-            val expected = summarize(document)
-            Tone.entries.forEach { tone -> assertEquals(expected.counts[tone] ?: 0, aggregated.count(tone), "$tone") }
+    @Test
+    fun `with maxConcurrentToolCalls the fan-out never has more calls in flight than that`() =
+        runTest {
+            val fanOut = fanOut(CodeModeLimits(timeout = null, maxConcurrentToolCalls = 10))
+
+            assertEquals(150, fanOut.leafStarts)
+            assertEquals(10, fanOut.maxInFlight, "the calls past 10 wait for a running one to finish")
+            fanOut.assertSummarized()
         }
 
     @Test

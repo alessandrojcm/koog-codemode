@@ -3,11 +3,13 @@ package dev.alessandrojcm.tone
 import ai.koog.agents.core.agent.AIAgent
 import ai.koog.agents.core.agent.GraphAIAgent
 import ai.koog.agents.core.agent.config.AIAgentConfig
+import ai.koog.agents.core.agent.entity.AIAgentGraphStrategy
 import ai.koog.agents.core.tools.ToolRegistry
 import ai.koog.prompt.dsl.prompt
 import ai.koog.prompt.executor.model.PromptExecutor
 import ai.koog.prompt.llm.LLModel
 import ai.koog.prompt.params.LLMParams
+import dev.alessandrojcm.codemode.CodeModeLimits
 import dev.alessandrojcm.codemode.CodeModeTool
 
 /**
@@ -38,8 +40,14 @@ enum class ToneMode(
     ),
 }
 
-/** Code mode over the tone tools: programs call them as `tools.positive_tone_analyzer({ text })` and so on. */
-fun toneCodeModeTool(tools: ToneTools = ToneTools()): CodeModeTool = CodeModeTool(tools.asTools().map { it.descriptor })
+/**
+ * Code mode over the tone tools: programs call them as `tools.positive_tone_analyzer({ text })` and so on, bounded by
+ * [limits].
+ */
+fun toneCodeModeTool(
+    tools: ToneTools = ToneTools(),
+    limits: CodeModeLimits = CodeModeLimits(),
+): CodeModeTool = CodeModeTool(tools.asTools().map { it.descriptor }, limits)
 
 /** The model an agent calls, with the parameters of its requests. */
 class LlmSetup(
@@ -57,6 +65,41 @@ fun toneAgent(
     toneTools: ToneTools = ToneTools(),
     llm: LlmSetup = LIVE_LLM,
     installFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+): GraphAIAgent<String, String> =
+    when (mode) {
+        ToneMode.TOOL_CALLING -> {
+            agent(promptExecutor, mode, llm, toneStrategy to ToolRegistry { tools(toneTools) }, installFeatures)
+        }
+
+        ToneMode.CODE_MODE -> {
+            toneCodeModeAgent(promptExecutor, toneTools, llm = llm, installFeatures = installFeatures)
+        }
+    }
+
+/** The tone agent in [ToneMode.CODE_MODE], as [toneAgent] makes it, with its programs bounded by [limits]. */
+fun toneCodeModeAgent(
+    promptExecutor: PromptExecutor,
+    toneTools: ToneTools = ToneTools(),
+    limits: CodeModeLimits = CodeModeLimits(),
+    llm: LlmSetup = LIVE_LLM,
+    installFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
+): GraphAIAgent<String, String> {
+    val codeMode = toneCodeModeTool(toneTools, limits)
+    // The leaf tools are in the registry for the environment to run; the strategy shows the LLM only run_code.
+    val registry =
+        ToolRegistry {
+            tools(toneTools)
+            tool(codeMode)
+        }
+    return agent(promptExecutor, ToneMode.CODE_MODE, llm, toneCodeModeStrategy(codeMode) to registry, installFeatures)
+}
+
+private fun agent(
+    promptExecutor: PromptExecutor,
+    mode: ToneMode,
+    llm: LlmSetup,
+    graph: Pair<AIAgentGraphStrategy<String, String>, ToolRegistry>,
+    installFeatures: GraphAIAgent.FeatureContext.() -> Unit,
 ): GraphAIAgent<String, String> {
     val agentConfig =
         AIAgentConfig(
@@ -64,28 +107,11 @@ fun toneAgent(
             model = llm.model,
             maxAgentIterations = MAX_AGENT_ITERATIONS,
         )
-    val (strategy, toolRegistry) =
-        when (mode) {
-            ToneMode.TOOL_CALLING -> {
-                toneStrategy to ToolRegistry { tools(toneTools) }
-            }
-
-            // The leaf tools are in the registry for the environment to run; the strategy shows the LLM only run_code.
-            ToneMode.CODE_MODE -> {
-                toneCodeModeTool(toneTools).let { codeMode ->
-                    toneCodeModeStrategy(codeMode) to
-                        ToolRegistry {
-                            tools(toneTools)
-                            tool(codeMode)
-                        }
-                }
-            }
-        }
     return AIAgent(
         promptExecutor = promptExecutor,
         agentConfig = agentConfig,
-        strategy = strategy,
-        toolRegistry = toolRegistry,
+        strategy = graph.first,
+        toolRegistry = graph.second,
         installFeatures = installFeatures,
     )
 }

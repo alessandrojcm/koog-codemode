@@ -6,6 +6,8 @@ import ai.koog.agents.testing.tools.MockExecutorDSLBuilder
 import ai.koog.agents.testing.tools.getMockExecutor
 import ai.koog.prompt.message.MessagePart
 import ai.koog.utils.io.use
+import dev.alessandrojcm.codemode.CodeModeClock
+import dev.alessandrojcm.codemode.CodeModeLimits
 import dev.alessandrojcm.codemode.CodeModeTool
 import dev.alessandrojcm.examples.support.OpenCodeGo
 import kotlinx.coroutines.test.runTest
@@ -91,7 +93,7 @@ class GuesserAgentTest {
         user: GuesserUser,
         observed: Observed,
         range: Int = DEFAULT_RANGE,
-        timeout: Duration? = CodeModeTool.DEFAULT_TIMEOUT,
+        limits: CodeModeLimits = CodeModeLimits(),
         llm: MockExecutorDSLBuilder.(tool: CodeModeTool) -> Unit,
     ): String {
         val executor =
@@ -99,7 +101,7 @@ class GuesserAgentTest {
                 llm(guesserCodeModeTool(GuesserTool(user)))
                 mockLLMAnswer(ANSWER).asDefaultResponse
             }
-        val game = GuesserGame(range, codeModeTimeout = timeout)
+        val game = GuesserGame(range, codeModeLimits = limits)
         return guesserAgent(executor, OpenCodeGo.deepSeekV41Flash, user, game) {
             observed.install(this)
         }.use { it.run(START_PROMPT) }
@@ -153,9 +155,9 @@ class GuesserAgentTest {
         }
 
     /**
-     * CodeModeTool's KDoc and the README say time spent waiting for tools does not count against the timeout. It does:
-     * psychoscript's default clock, which the library uses, is the run's wall time from its start. A user who takes
-     * 100 ms per answer exhausts a 300 ms timeout after three of the eight questions.
+     * The default timeout is wall-clock time from the program's start, as CodeModeLimits documents: time spent waiting
+     * for the user counts. A user who takes 100 ms per answer exhausts a 300 ms timeout after three of the eight
+     * questions.
      */
     @Test
     fun `time spent waiting for the user counts against the program's timeout`() =
@@ -164,15 +166,67 @@ class GuesserAgentTest {
             val observed = Observed()
 
             val _ =
-                run(user, observed, timeout = 300.milliseconds) { tool ->
+                run(user, observed, limits = CodeModeLimits(timeout = 300.milliseconds)) { tool ->
                     mockLLMToolCall(tool, CodeModeTool.Args(searchProgram(DEFAULT_RANGE))) onRequestEquals START_PROMPT
                 }
 
             assertTrue(user.questions.get() < 8, "${user.questions.get()}")
             assertEquals(
-                "TimeoutExceeded: Execution timed out after 300ms.",
+                "TimeoutExceeded: Execution timed out after 300ms.\n" +
+                    "Limit: timeout = 300ms, wall-clock time with tool waits included.",
                 observed.resultsReadByLLM.first(),
             )
+        }
+
+    /**
+     * On the CPU clock the same 300 ms timeout counts the program's computing, and the user's 800 ms of answers fit
+     * within the ten times as long it allows for waits; a program that loops without asking still times out.
+     */
+    @Test
+    fun `on the CPU clock a slow user finishes the search, and a looping program still times out`() =
+        runTest {
+            val user = CountingUser(ScriptedGuesserUser(SECRET), delay = 100.milliseconds)
+            val observed = Observed()
+            val limits = CodeModeLimits(timeout = 300.milliseconds, clock = CodeModeClock.ThreadCpu)
+
+            val result =
+                run(user, observed, limits = limits) { tool ->
+                    mockLLMToolCall(tool, CodeModeTool.Args("let lo = 1\nwhile (lo < 100) {}")) onRequestEquals
+                        START_PROMPT
+                    mockLLMToolCall(tool, CodeModeTool.Args(searchProgram(DEFAULT_RANGE))) onRequestContains
+                        "TimeoutExceeded"
+                }
+
+            assertEquals(ANSWER, result)
+            val (failure, success) = observed.resultsReadByLLM.toList()
+            assertTrue(failure.startsWith("TimeoutExceeded: Execution timed out after 300ms.\n"), failure)
+            assertEquals("$SECRET", success)
+            assertEquals(8, user.questions.get())
+        }
+
+    @Test
+    fun `the console's limits let a slow user finish, and stop a program that never asks`() =
+        runTest {
+            val user = CountingUser(ScriptedGuesserUser(SECRET), delay = 100.milliseconds)
+            val observed = Observed()
+            val limits = CONSOLE_LIMITS.copy(slice = 200.milliseconds)
+
+            val result =
+                run(user, observed, limits = limits) { tool ->
+                    mockLLMToolCall(tool, CodeModeTool.Args("let lo = 1\nwhile (lo < 100) {}")) onRequestEquals
+                        START_PROMPT
+                    mockLLMToolCall(tool, CodeModeTool.Args(searchProgram(DEFAULT_RANGE))) onRequestContains
+                        "SliceExceeded"
+                }
+
+            assertEquals(ANSWER, result)
+            val (failure, success) = observed.resultsReadByLLM.toList()
+            assertTrue(
+                failure.startsWith("SliceExceeded: The program ran longer than 200ms without awaiting.\n"),
+                failure,
+            )
+            assertEquals("$SECRET", success)
+            assertEquals(8, user.questions.get())
         }
 
     @Test
@@ -182,7 +236,7 @@ class GuesserAgentTest {
             val observed = Observed()
 
             val _ =
-                run(user, observed, timeout = null) { tool ->
+                run(user, observed, limits = CodeModeLimits(timeout = null)) { tool ->
                     mockLLMToolCall(tool, CodeModeTool.Args(searchProgram(DEFAULT_RANGE))) onRequestEquals START_PROMPT
                 }
 
@@ -234,9 +288,10 @@ class GuesserAgentTest {
     fun `a program that outruns its timeout is reported to the LLM, which rewrites it`() =
         runTest {
             val observed = Observed()
+            val limits = CodeModeLimits(timeout = 200.milliseconds)
 
             val result =
-                run(ScriptedGuesserUser(SECRET), observed, timeout = 200.milliseconds) { tool ->
+                run(ScriptedGuesserUser(SECRET), observed, limits = limits) { tool ->
                     mockLLMToolCall(tool, CodeModeTool.Args("let lo = 1\nwhile (lo < 100) {}")) onRequestEquals
                         START_PROMPT
                     mockLLMToolCall(tool, CodeModeTool.Args(searchProgram(DEFAULT_RANGE))) onRequestContains
@@ -245,7 +300,11 @@ class GuesserAgentTest {
 
             assertEquals(ANSWER, result)
             val (failure, success) = observed.resultsReadByLLM.toList()
-            assertEquals("TimeoutExceeded: Execution timed out after 200ms.", failure)
+            assertEquals(
+                "TimeoutExceeded: Execution timed out after 200ms.\n" +
+                    "Limit: timeout = 200ms, wall-clock time with tool waits included.",
+                failure,
+            )
             assertEquals("$SECRET", success)
         }
 

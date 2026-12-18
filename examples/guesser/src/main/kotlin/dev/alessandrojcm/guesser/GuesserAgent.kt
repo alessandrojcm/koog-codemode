@@ -8,8 +8,8 @@ import ai.koog.prompt.dsl.prompt
 import ai.koog.prompt.executor.model.PromptExecutor
 import ai.koog.prompt.llm.LLModel
 import ai.koog.prompt.params.LLMParams
+import dev.alessandrojcm.codemode.CodeModeLimits
 import dev.alessandrojcm.codemode.CodeModeTool
-import kotlin.time.Duration
 
 /** The default upper bound of the number the user is thinking of: 1..[DEFAULT_RANGE], as in the notebook. */
 const val DEFAULT_RANGE = 100
@@ -26,20 +26,28 @@ private const val MAX_AGENT_ITERATIONS = 50
  */
 fun guesserCodeModeTool(
     guesserTool: GuesserTool,
-    timeout: Duration? = CodeModeTool.DEFAULT_TIMEOUT,
-): CodeModeTool = CodeModeTool(guesserTool.asTools().map { it.descriptor }, timeout)
+    limits: CodeModeLimits = CodeModeLimits(),
+): CodeModeTool = CodeModeTool(guesserTool.asTools().map { it.descriptor }, limits)
 
 /**
  * How a game is played: the user's number is between 1 and [range]; the LLM samples with [params].
  *
- * [codeModeTimeout] caps the program's wall time, including the time the user takes to answer (despite what
- * [CodeModeTool]'s KDoc says), so a person answering at the console needs `null`, no cap.
+ * [codeModeLimits] bound each program. Their default timeout is wall-clock time and counts the time the user takes to
+ * answer, so a person answering at the console needs other limits: see [CONSOLE_LIMITS].
  */
 data class GuesserGame(
     val range: Int = DEFAULT_RANGE,
     val params: LLMParams = LLMParams(temperature = 0.0),
-    val codeModeTimeout: Duration? = CodeModeTool.DEFAULT_TIMEOUT,
+    val codeModeLimits: CodeModeLimits = CodeModeLimits(),
 )
+
+/**
+ * Limits for a game against a person, who may take any time to answer: no timeout, since it would count their
+ * thinking; instead a slice stops a program that computes for 10 seconds between two answers, as a loop that never
+ * asks does, and a cap on tool calls stops one that keeps asking. A binary search of 1..2^99 asks 100 questions.
+ */
+val CONSOLE_LIMITS: CodeModeLimits =
+    CodeModeLimits(timeout = null, slice = CodeModeLimits.DEFAULT_TIMEOUT, maxToolCalls = 100)
 
 /** A code-mode agent that guesses [user]'s number in [game]'s range by binary search, as one program. */
 fun guesserAgent(
@@ -52,7 +60,7 @@ fun guesserAgent(
     // The question tools run in the environment when a program calls them; the LLM sees only run_code, so it must
     // write the whole search rather than ask one question per turn.
     val guesserTool = GuesserTool(user)
-    val codeMode = guesserCodeModeTool(guesserTool, game.codeModeTimeout)
+    val codeMode = guesserCodeModeTool(guesserTool, game.codeModeLimits)
     val agentConfig =
         AIAgentConfig(
             prompt = prompt("guesser", game.params) { system(systemPrompt(game.range)) },
