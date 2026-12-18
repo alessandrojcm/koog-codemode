@@ -73,6 +73,56 @@ val cargoBuild =
         outputs.files(libraryFile, bindgenFile)
     }
 
+// The crate's own tests (rust/src/delivery_order_tests.rs): in which order tool results reach a program, polled by hand.
+// They run twice, the second time in psychoscript's round-trip test mode, which restores runs into a fresh VM as a
+// resume would. Same cargo, profile and features as cargoBuild, so they reuse its build.
+fun registerCargoTest(
+    name: String,
+    roundTrip: Boolean,
+): TaskProvider<Exec> =
+    tasks.register<Exec>(name) {
+        description =
+            if (roundTrip) {
+                "Runs the native library's tests in psychoscript's round-trip mode"
+            } else {
+                "Runs the native library's tests"
+            }
+        workingDir = crateDir.asFile
+        commandLine(
+            "cargo",
+            "test",
+            "--lib",
+            "--quiet",
+            "--release",
+            "--locked",
+            "--features",
+            "cli",
+            "--target-dir",
+            cargoTargetDir.get().asFile.absolutePath,
+        )
+        // Set either way, so a value in the caller's environment can't change which mode a task tests.
+        environment("PSYCHOSCRIPT_ROUNDTRIP", if (roundTrip) "1" else "0")
+        inputs.files(
+            crateDir.file("Cargo.toml"),
+            crateDir.file("Cargo.lock"),
+            crateDir.file("build.rs"),
+            crateDir.file("rust-toolchain.toml"),
+        )
+        inputs.dir(crateDir.dir("src"))
+        // A record that the tests passed, so an unchanged crate isn't tested again.
+        val passed = layout.buildDirectory.file("cargo-test/$name")
+        outputs.file(passed)
+        doLast { passed.get().asFile.writeText("passed\n") }
+        mustRunAfter(cargoBuild)
+    }
+
+val cargoTest = registerCargoTest("cargoTest", roundTrip = false)
+val cargoTestRoundTrip = registerCargoTest("cargoTestRoundTrip", roundTrip = true)
+
+tasks.named("check") {
+    dependsOn(cargoTest, cargoTestRoundTrip)
+}
+
 val generateBindings =
     tasks.register<Exec>("generateBindings") {
         description = "Generates the Kotlin bindings of the native library"

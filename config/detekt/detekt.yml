@@ -11,6 +11,17 @@ config:
   validation: true
   warningsAsErrors: true
 
+# The rules detekt relaxes for tests by path, also relaxed for test fixtures (src/testFixtures): they hold test code
+# for other builds, such as JournalStoreContract, with backticked test names, literal test data and a test per case.
+# The excludes are detekt's defaults plus '**/testFixtures/**'.
+complexity:
+  TooManyFunctions:
+    excludes: ['**/test/**', '**/testFixtures/**', '**/androidTest/**', '**/commonTest/**', '**/jvmTest/**', '**/androidUnitTest/**', '**/androidInstrumentedTest/**', '**/androidHostTest/**', '**/jsTest/**', '**/webTest/**', '**/iosTest/**']
+
+naming:
+  FunctionNaming:
+    excludes: ['**/test/**', '**/testFixtures/**', '**/androidTest/**', '**/commonTest/**', '**/jvmTest/**', '**/androidUnitTest/**', '**/androidInstrumentedTest/**', '**/androidHostTest/**', '**/jsTest/**', '**/webTest/**', '**/iosTest/**']
+
 comments:
   OutdatedDocumentation:
     active: true
@@ -84,6 +95,9 @@ style:
         value: 'java.math.BigDecimal.<init>(kotlin.Double)'
       - reason: 'Use `kotlin.time.measureTime` instead.'
         value: 'kotlin.system.measureTimeMillis'
+  MagicNumber:
+    # See complexity.TooManyFunctions above.
+    excludes: ['**/test/**', '**/testFixtures/**', '**/androidTest/**', '**/commonTest/**', '**/jvmTest/**', '**/androidUnitTest/**', '**/androidInstrumentedTest/**', '**/androidHostTest/**', '**/jsTest/**', '**/webTest/**', '**/iosTest/**', '**/*.kts']
   MandatoryBracesLoops:
     active: true
   OptionalUnit:

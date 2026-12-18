@@ -1,0 +1,95 @@
+package dev.alessandrojcm.codemode.durable
+
+/**
+ * What a [journal][Journal] is about, written once when its program run is first acquired and never changed.
+ *
+ * A replay reinstalls the same [seed] and [startEpochMs], so `Math.random`, `crypto` and `Date.now` give the program
+ * the same values as the first time. `Date.now` always reads [startEpochMs]: a program run cannot measure elapsed time.
+ *
+ * @property runId the program run's identity.
+ * @property programHash a hash of the program text and the names of the tools it may call; a replay of another program
+ *   under the same run id fails with [ProgramMismatchException].
+ * @property seed the seed of the run's `Math.random` and `crypto`.
+ * @property startEpochMs what `Date.now` reads throughout the run, in milliseconds since the Unix epoch.
+ */
+public data class JournalHeader(
+    val runId: String,
+    val programHash: String,
+    val seed: Long,
+    val startEpochMs: Long,
+)
+
+/**
+ * One tool call's result, as the program received it.
+ *
+ * @property callId the call's place in program order: the `n`th host call the program made, from 0. With the run id it
+ *   forms the call key `<runId>:<callId>`.
+ * @property seq the call's place in delivery order: the `n`th result released to the program, from 0. A journal's
+ *   records have the seqs `0` to `size - 1`, in order.
+ * @property tool the name of the tool called.
+ * @property argsJson the JSON object the program passed.
+ * @property result what the program received.
+ */
+public data class JournalRecord(
+    val callId: Long,
+    val seq: Long,
+    val tool: String,
+    val argsJson: String,
+    val result: CallResult,
+)
+
+/** What a tool call gave the program. */
+public sealed interface CallResult {
+    /** The tool's result, as JSON. */
+    public data class Success(
+        val json: String,
+    ) : CallResult
+
+    /** The failure the program saw as a thrown `Error` with [message]: what Koog would have told the LLM. */
+    public data class Failure(
+        val message: String,
+    ) : CallResult
+}
+
+/**
+ * A program run's journal as a [JournalStore] holds it.
+ *
+ * @property header the run's header, as first written.
+ * @property epoch the run's current epoch: the owner that acquired it last.
+ * @property records the delivered results, in delivery order (`seq` `0` to `records.size - 1`).
+ * @property output the run's final output, which the LLM reads back, once the run has finished; `null` until then.
+ */
+public data class Journal(
+    val header: JournalHeader,
+    val epoch: Long,
+    val records: List<JournalRecord>,
+    val output: String?,
+)
+
+/**
+ * An append or finish carried an [epoch] that is no longer the run's current one: another owner has acquired the run
+ * since, or the run has finished. The caller has lost the run and must stop; nothing it does can reach the journal.
+ */
+public class FencedOutException(
+    public val runId: String,
+    public val epoch: Long,
+    reason: String,
+) : IllegalStateException("Program run $runId: epoch $epoch is fenced out: $reason")
+
+/** A replay ran a program other than the one [runId]'s journal was written for. */
+public class ProgramMismatchException(
+    public val runId: String,
+) : IllegalStateException(
+        "Program run $runId was journaled for another program or tool set; " +
+            "a run id must not be reused for a new program",
+    )
+
+/**
+ * A replay made a call that differs from the journal's record of the same call: the program is not deterministic, or
+ * its tools changed. Replay cannot continue safely.
+ */
+public class ReplayDivergedException(
+    public val runId: String,
+    public val callId: Long,
+    detail: String,
+) : IllegalStateException("Program run $runId diverged from its journal at call $callId: $detail")
