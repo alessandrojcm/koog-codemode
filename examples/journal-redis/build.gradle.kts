@@ -31,10 +31,11 @@ kotlin {
     }
 }
 
-val demo: SourceSet by sourceSets.creating {
-    compileClasspath += sourceSets.main.get().output
-    runtimeClasspath += sourceSets.main.get().output
-}
+val demo: SourceSet =
+    sourceSets.create("demo") {
+        compileClasspath += sourceSets.main.get().output
+        runtimeClasspath += sourceSets.main.get().output
+    }
 
 dependencies {
     // The store interfaces it implements, and the Redis client its constructors take.
