@@ -41,13 +41,12 @@ dependencies {
     api(libs.koog.agents.features.snapshot)
     // The FFI types stay off consumers' compile classpath.
     implementation(project(":ffi"))
-    // Only ProgramRunSpanAdapter uses it, and only agents that install OpenTelemetry load that class.
-    compileOnly(libs.koog.agents.features.opentelemetry)
 
     // The library's KDoc and its adapters' in one site. Dokka publishes only the modules listed here, so the library
     // lists itself.
     dokka(project(":"))
     dokka(project(":koog-codemode-jdbc"))
+    dokka(project(":koog-codemode-opentelemetry"))
     dokka(project(":koog-codemode-temporal"))
 
     testFixturesApi(kotlin("test-junit5"))

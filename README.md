@@ -313,14 +313,13 @@ there, the run skips that snapshot and asks again after another `snapshotEvery` 
 snapshot at a particular count. Wait for the store to hold one covering at least the count you need, as
 `examples/journal-memory` and `examples/journal-postgres` do before they crash.
 
-`FencedOutException`, `ProgramMismatchException`, `ReplayDivergedException` and `DurableCodeModeSetupException` stop
-the agent run instead of reaching the LLM, and the supervisors don't retry them; a journal store's own errors also stop
-it, and are retried. See
-[After a supervisor gives up](#after-a-supervisor-gives-up) for what to do with such a session. Each
-execution of a durable run reports what it replayed, ran live, or resumed from a snapshot as a `ProgramRunReport`,
-through `DurableCodeMode`'s `onProgramRun`; `ProgramRunSpanAdapter` puts it on the `run_code` span. Its
-`unjournaledCalls` counts the calls that started but whose results never reached the journal, such as the call in
-flight at a crash: their effects may have happened, and a recovery runs them again.
+`FencedOutException`, `ProgramMismatchException`, `ReplayDivergedException` and `DurableCodeModeSetupException` stop the
+agent run instead of reaching the LLM, and the supervisors don't retry them; a journal store's own errors also stop it,
+and are retried. See [After a supervisor gives up](#after-a-supervisor-gives-up) for what to do with such a session.
+Each execution of a durable run reports what it replayed, ran live, or resumed from a snapshot as a `ProgramRunReport`,
+through `DurableCodeMode`'s `onProgramRun`. `ProgramRunSpanAdapter`, in the `koog-codemode-opentelemetry` module, puts
+it on the `run_code` span. Its `unjournaledCalls` counts the calls that started but whose results never reached the
+journal, such as the call in flight at a crash: their effects may have happened, and a recovery runs them again.
 
 ### Tools with side effects
 
@@ -595,9 +594,11 @@ and add the dependency:
 ```kotlin
 dependencies {
     implementation("dev.alessandrojcm:koog-codemode:0.1.0")
-    // Optional: the JDBC journal and snapshot stores, and the Temporal supervisor.
+    // Optional: the JDBC journal and snapshot stores, the Temporal supervisor, and program run reports on
+    // OpenTelemetry spans.
     implementation("dev.alessandrojcm:koog-codemode-jdbc:0.1.0")
     implementation("dev.alessandrojcm:koog-codemode-temporal:0.1.0")
+    implementation("dev.alessandrojcm:koog-codemode-opentelemetry:0.1.0")
 }
 ```
 
@@ -614,6 +615,8 @@ system property `koog.codemode.library` at a `koog_codemode` library built for t
   contract suites, and `mockLLMProgram` for tests with Koog's mock executor.
 - `jdbc/`: `koog-codemode-jdbc`, the PostgreSQL journal and snapshot stores.
 - `temporal/`: `koog-codemode-temporal`, the Temporal supervisor.
+- `opentelemetry/`: `koog-codemode-opentelemetry`, `ProgramRunSpanAdapter`, which puts durable program run reports on
+  OpenTelemetry spans.
 - `examples/calculator`: the calculator example.
 - `examples/tone`: Koog's Tone notebook, with one program that fans out to every tone tool for every sentence.
 - `examples/guesser`: Koog's Guesser notebook, with the whole binary search as one program.

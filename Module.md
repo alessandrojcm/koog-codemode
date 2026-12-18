@@ -37,7 +37,8 @@ value comes back as a [ProgramResult][dev.alessandrojcm.codemode.ProgramResult].
 Durable code mode, which lets a program survive a crash. Each tool result is saved in a journal before the program
 receives it. When a supervisor runs the session again, the program runs again, and each call with a saved result gets
 that result instead of running its tool. The in-memory stores here work within one process. The `koog-codemode-jdbc`
-module has PostgreSQL stores for several machines.
+module has PostgreSQL stores for several machines. The `koog-codemode-opentelemetry` module shows what each run
+replayed on its OpenTelemetry span.
 
 The test fixtures add `JournalStoreContract`, `JournalStoreNodesContract` and `SnapshotStoreContract`. Extend them in
 your tests to check a store you write.

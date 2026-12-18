@@ -15,7 +15,6 @@ import ai.koog.agents.core.tools.ToolBase
 import ai.koog.agents.core.tools.ToolCallMetadata
 import ai.koog.agents.core.tools.ToolRegistry
 import ai.koog.agents.features.eventHandler.feature.handleEvents
-import ai.koog.agents.features.opentelemetry.feature.OpenTelemetry
 import ai.koog.agents.snapshot.feature.Persistence
 import ai.koog.agents.snapshot.providers.InMemoryPersistenceStorageProvider
 import ai.koog.agents.testing.tools.MockExecutorDSLBuilder
@@ -31,24 +30,18 @@ import dev.alessandrojcm.codemode.durable.DurableCodeModeSetupException
 import dev.alessandrojcm.codemode.durable.FencedOutException
 import dev.alessandrojcm.codemode.durable.InMemoryJournalStore
 import dev.alessandrojcm.codemode.durable.InMemorySnapshotStore
-import dev.alessandrojcm.codemode.durable.JournalHeader
 import dev.alessandrojcm.codemode.durable.JournalStore
 import dev.alessandrojcm.codemode.durable.ProgramRunListener
 import dev.alessandrojcm.codemode.durable.ProgramRunReport
-import dev.alessandrojcm.codemode.durable.ProgramRunSpanAdapter
 import dev.alessandrojcm.codemode.durable.ProgramSnapshot
-import dev.alessandrojcm.codemode.durable.RecordedCall
-import dev.alessandrojcm.codemode.durable.RecordedResult
 import dev.alessandrojcm.codemode.durable.SNAPSHOT_BUILD
 import dev.alessandrojcm.codemode.durable.SnapshotStore
-import dev.alessandrojcm.codemode.durable.programHash
 import dev.alessandrojcm.codemode.supervision.Attempt
 import dev.alessandrojcm.codemode.supervision.LocalSupervisor
 import dev.alessandrojcm.codemode.supervision.SupervisedAgent
 import dev.alessandrojcm.codemode.supervision.SupervisedSessionFailedException
 import dev.alessandrojcm.codemode.testing.mockLLMProgram
 import dev.alessandrojcm.codemode.testing.mockLLMPrograms
-import io.opentelemetry.kotlin.ExperimentalApi
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -68,7 +61,6 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.time.Duration.Companion.seconds
-import kotlin.time.Instant
 
 private const val SESSION = "session-1"
 private const val CALL_ID = "call-1"
@@ -474,55 +466,5 @@ class DurableCodeModeAgentTest {
             assertEquals(emptyList(), checkNotNull(session.journal.read(RUN_ID)).calls)
             assertNull(session.journal.read(RUN_ID)?.programResultJson)
             assertIs<FencedOutException>(session.reports.single().failure)
-        }
-
-    @OptIn(ExperimentalApi::class)
-    @Test
-    fun `a recovered run's replay shows on its run_code span`() =
-        runTest(timeout = 30.seconds) {
-            val session = Session()
-            // An earlier attempt journaled a and b.
-            val header =
-                JournalHeader(
-                    RUN_ID,
-                    programHash(PROGRAM, listOf(session.letters.descriptor)),
-                    1,
-                    Instant.fromEpochMilliseconds(0),
-                )
-            val epoch = session.journal.claim(header, epoch = null).epoch
-            listOf("a", "b").forEachIndexed { i, name ->
-                val record =
-                    RecordedCall(
-                        i.toLong(),
-                        i.toLong(),
-                        "step",
-                        """{"name":"$name"}""",
-                        RecordedResult.Returned("\"$name\""),
-                    )
-                session.journal.recordCall(RUN_ID, epoch, record)
-            }
-            val collector = CollectingSpanProcessor()
-            val programRuns = ProgramRunSpanAdapter()
-
-            val answer =
-                withContext(Attempt(SESSION, 2, epoch = 2)) {
-                    session.run(programRuns) {
-                        install(OpenTelemetry) {
-                            addSpanProcessor { collector }
-                            addSpanAdapter(programRuns)
-                            setShutdownOnAgentClose(true)
-                        }
-                    }
-                }
-
-            assertEquals(ANSWER, answer)
-            assertEquals(listOf("c", "d"), session.letters.calls)
-            val attributes =
-                collector.spans.single { it.name == TOOL_SPAN_PREFIX + CodeModeTool.DEFAULT_NAME }.attributes
-            assertEquals(RUN_ID, attributes[ProgramRunSpanAdapter.RUN_ID])
-            assertEquals("2", attributes[ProgramRunSpanAdapter.EPOCH])
-            assertEquals("2", attributes[ProgramRunSpanAdapter.REPLAYED_CALLS])
-            assertEquals("2", attributes[ProgramRunSpanAdapter.LIVE_CALLS])
-            assertEquals("false", attributes[ProgramRunSpanAdapter.RECORDED_OUTPUT])
         }
 }

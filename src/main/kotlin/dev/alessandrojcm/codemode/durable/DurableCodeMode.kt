@@ -145,8 +145,8 @@ public class DurableCodeMode private constructor(
 
         /**
          * Calls [listener] with a [ProgramRunReport] each time a durable program run's execution ends, in the order
-         * registered. Replayed calls emit no Koog tool events, so this is how a recovered run is observed; see
-         * [ProgramRunSpanAdapter] for OpenTelemetry.
+         * registered. Replayed calls emit no Koog tool events, so this is how a recovered run is observed; for
+         * OpenTelemetry, see `ProgramRunSpanAdapter` in the `koog-codemode-opentelemetry` module.
          */
         public fun onProgramRun(listener: ProgramRunListener) {
             listeners += listener

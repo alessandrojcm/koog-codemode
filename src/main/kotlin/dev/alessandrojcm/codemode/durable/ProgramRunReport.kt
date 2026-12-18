@@ -45,7 +45,8 @@ public data class ProgramRunReport(
 
 /**
  * Receives a [ProgramRunReport] for every durable program run a [DurableCodeMode] agent executes. Register it with
- * [DurableCodeMode.Config.onProgramRun]; [ProgramRunSpanAdapter] is one that puts the report on OpenTelemetry spans.
+ * [DurableCodeMode.Config.onProgramRun]. `ProgramRunSpanAdapter`, in the `koog-codemode-opentelemetry` module, is one
+ * that puts the report on OpenTelemetry spans.
  *
  * Called once per execution, after the run's last journal write and before its `run_code` tool call completes (and so
  * before Koog's tool events and spans for that call end), on the coroutine that ran the program. It must not block
