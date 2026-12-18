@@ -18,6 +18,17 @@ jobs:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
       - run: mise run check
+      # The log is quiet (`gradle --quiet`), so a failed test is known only from its report.
+      - name: Upload test reports
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-reports-linux
+          path: |
+            **/build/reports/tests/
+            **/build/test-results/
+          if-no-files-found: ignore
+          retention-days: 14
 
   plain:
     name: ./gradlew check, JDK and rustup only (Windows)
@@ -33,3 +44,13 @@ jobs:
           java-version: 17
       - run: ./gradlew check
         shell: bash
+      - name: Upload test reports
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-reports-windows
+          path: |
+            **/build/reports/tests/
+            **/build/test-results/
+          if-no-files-found: ignore
+          retention-days: 14
