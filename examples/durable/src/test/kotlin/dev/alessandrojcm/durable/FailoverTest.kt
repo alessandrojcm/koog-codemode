@@ -248,7 +248,7 @@ class FailoverTest {
 
         private fun mockLLM() =
             getMockExecutor {
-                val codeMode = CodeModeTool(listOf(Adder().descriptor))
+                val codeMode = CodeModeTool(listOf(Adder()))
                 mockLLMToolCall(codeMode, CodeModeTool.Args(PROGRAM), RUN_CODE_CALL_ID) onRequestEquals QUESTION
                 mockLLMAnswer(ANSWER) onRequestContains "36"
                 mockLLMAnswer("unexpected request").asDefaultResponse

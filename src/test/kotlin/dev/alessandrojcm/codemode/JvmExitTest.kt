@@ -33,7 +33,7 @@ suspend fun main(args: Array<String>) {
     val probe = ScopeProbe()
     val durable =
         DurableProgramRun(InMemoryJournalStore(), "exit-run", snapshots = InMemorySnapshotStore(), snapshotEvery = 1)
-    val codeMode = CodeModeTool(probe.asTools().map { it.descriptor }, CodeModeLimits(timeout = 1.seconds))
+    val codeMode = CodeModeTool(probe.asTools(), CodeModeLimits(timeout = 1.seconds))
     val program =
         """
         for (let i = 0; i < 3; i++) await tools.coroutineName()

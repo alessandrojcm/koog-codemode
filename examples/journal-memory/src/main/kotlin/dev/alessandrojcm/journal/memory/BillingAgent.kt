@@ -110,7 +110,7 @@ class BillingAgent(
     private val programRuns: ProgramRunListener = ProgramRunListener {},
 ) {
     /** The code-mode tool, whose program calls [charge]. */
-    val codeMode: CodeModeTool = CodeModeTool(listOf(charge.descriptor))
+    val codeMode: CodeModeTool = CodeModeTool(listOf(charge))
 
     /**
      * What the supervisor runs: a fresh agent instance per attempt, run with the session id as Koog's, so that the

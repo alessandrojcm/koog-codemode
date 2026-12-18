@@ -56,9 +56,7 @@ private val SYSTEM_PROMPT =
  */
 internal fun bankingCodeModeTool(sendMoney: SendMoneyTool = SendMoneyTool(Payments())): CodeModeTool =
     CodeModeTool(
-        MoneyTransferTools().asTools().map { it.descriptor } +
-            sendMoney.descriptor +
-            TransactionAnalysisTools().asTools().map { it.descriptor },
+        MoneyTransferTools().asTools() + sendMoney + TransactionAnalysisTools().asTools(),
     )
 
 /**

@@ -27,7 +27,7 @@ private const val MAX_AGENT_ITERATIONS = 50
 fun guesserCodeModeTool(
     guesserTool: GuesserTool,
     limits: CodeModeLimits = CodeModeLimits(),
-): CodeModeTool = CodeModeTool(guesserTool.asTools().map { it.descriptor }, limits)
+): CodeModeTool = CodeModeTool(guesserTool.asTools(), limits)
 
 /**
  * How a game is played: the user's number is between 1 and [range]; the LLM samples with [params].

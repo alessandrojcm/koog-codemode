@@ -25,7 +25,7 @@ class CodeModeLimitsTest {
         limits: CodeModeLimits,
         toolSet: ToolSet = Arithmetic(),
     ): String {
-        val codeMode = CodeModeTool(toolSet.asTools().map { it.descriptor }, limits)
+        val codeMode = CodeModeTool(toolSet.asTools(), limits)
         return withContext(CodeModeEnvironment(RecordingEnvironment(toolSet))) {
             codeMode.run(CodeModeTool.Args(program.trimIndent())).render()
         }

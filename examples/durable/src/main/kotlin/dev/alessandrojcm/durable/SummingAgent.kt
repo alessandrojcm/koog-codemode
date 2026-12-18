@@ -98,7 +98,7 @@ class SummingAgent(
     private val programRuns: ProgramRunListener = ProgramRunListener {},
 ) {
     /** The code-mode tool, whose program calls [adder]. */
-    val codeMode: CodeModeTool = CodeModeTool(listOf(adder.descriptor))
+    val codeMode: CodeModeTool = CodeModeTool(listOf(adder))
 
     /** What a supervisor runs: a fresh agent instance per attempt, run with the session id as Koog's. */
     val supervised: SupervisedAgent<String, String> =

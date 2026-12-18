@@ -112,7 +112,7 @@ class GuesserAgentTest {
         val description = guesserCodeModeTool(GuesserTool(ScriptedGuesserUser(SECRET))).descriptor.description
 
         listOf("lessThan", "greaterThan", "proposeNumber").forEach { name ->
-            assertTrue("- tools.$name({ value: number })" in description, description)
+            assertTrue("- tools.$name({ value: number }): Promise<string> // Asks whether" in description, description)
         }
     }
 
@@ -280,9 +280,10 @@ class GuesserAgentTest {
 
             assertEquals(ANSWER, result)
             val (failure, success) = observed.resultsReadByLLM.toList()
-            // The error kind, psychoscript's message and the location in the program; not the names that do exist.
+            // The error kind, psychoscript's message with the tools that do exist, and the location in the program.
             assertEquals(
-                "ExecutionFailure: TypeError: tools.compare is not a function.\n    at <program>:1:14",
+                "ExecutionFailure: TypeError: tools.compare is not a function. The tools are greaterThan, lessThan, " +
+                    "proposeNumber.\n    at <program>:1:14",
                 failure,
             )
             assertEquals("$SECRET", success)

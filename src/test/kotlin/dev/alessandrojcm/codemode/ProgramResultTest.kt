@@ -113,7 +113,7 @@ private suspend fun observe(
     durable: (DurableCodeMode.Config.() -> Unit)? = null,
 ): Observed {
     val observed = Observed()
-    val codeMode = CodeModeTool(Arithmetic().asTools().map { it.descriptor }, limits)
+    val codeMode = CodeModeTool(Arithmetic().asTools(), limits)
     val executor =
         getMockExecutor {
             mockLLMToolCall(codeMode, CodeModeTool.Args(program), CALL_ID) onRequestEquals QUESTION
@@ -313,7 +313,7 @@ class ProgramResultTest {
         runTest {
             val store = InMemoryJournalStore()
             val environment = RecordingEnvironment(Arithmetic())
-            val codeMode = CodeModeTool(Arithmetic().asTools().map { it.descriptor })
+            val codeMode = CodeModeTool(Arithmetic().asTools())
             val program = CodeModeTool.Args("await tools.plus({ a: 1, b: 2 })\nthrow new Error('boom')")
 
             suspend fun attempt(): ProgramFailureException =
@@ -334,10 +334,11 @@ class ProgramResultTest {
         runTest {
             val store = InMemoryJournalStore()
             val environment = RecordingEnvironment(Arithmetic())
-            val tools = Arithmetic().asTools().map { it.descriptor }
+            val tools = Arithmetic().asTools()
             val program = "await tools.plus({ a: 1, b: 2 })\nawait tools.plus({ a: 2, b: 2 })\nthrow new Error('boom')"
             // The journal of an execution that died after the first call.
-            val header = JournalHeader("run", programHash(program, tools), seed = 1, startEpochMs = 0)
+            val header =
+                JournalHeader("run", programHash(program, tools.map { it.descriptor }), seed = 1, startEpochMs = 0)
             val epoch = store.acquire(header, epoch = null).epoch
             store.append("run", epoch, JournalRecord(0, 0, "plus", """{"a":1,"b":2}""", CallResult.Success("3.0")))
 

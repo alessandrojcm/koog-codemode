@@ -3,10 +3,9 @@ package dev.alessandrojcm.codemode
 import ai.koog.agents.core.environment.AIAgentEnvironment
 import ai.koog.agents.core.environment.ToolResultKind
 import ai.koog.agents.core.tools.Tool
+import ai.koog.agents.core.tools.ToolBase
 import ai.koog.agents.core.tools.ToolCallMetadata
 import ai.koog.agents.core.tools.ToolDescriptor
-import ai.koog.agents.core.tools.ToolParameterDescriptor
-import ai.koog.agents.core.tools.ToolParameterType
 import ai.koog.agents.core.tools.annotations.LLMDescription
 import ai.koog.prompt.message.MessagePart
 import ai.koog.serialization.JSONElement
@@ -46,6 +45,13 @@ import kotlin.time.Duration
  * Code mode's one tool, [NAME]: its argument is a JavaScript program that calls the [leaf tools][tools] as
  * `tools.<name>(args)`, so the LLM writes a whole computation once instead of making a round trip per tool call.
  *
+ * Its description lists each tool as a TypeScript-like signature, such as
+ * `- tools.plus({ a: number, b: number }): Promise<number> // Adds two numbers.`, with a line for each described
+ * argument. The result type comes from the serializer of the tool's [ToolBase.resultType], as Koog's default JSON
+ * encodes it: a type without a serializer, or whose shape is known only at run time (a `JsonElement`, an open
+ * polymorphic or contextual type), is `unknown`, and objects nested more than three deep are `object`. A tool that
+ * overrides [ToolBase.encodeResult] to return another shape is still described by its result type.
+ *
  * It runs only inside [nodeExecuteToolsInCodeMode], which gives it the agent's environment: every call a program makes
  * goes through that environment like a call the LLM made, so the leaf tools must be in the agent's tool registry, and
  * Koog's tool events, tracing and OpenTelemetry see each one. Use [codeModeToolSelection] to show the LLM only
@@ -53,8 +59,12 @@ import kotlin.time.Duration
  *
  * The program runs in psychoscript, a confined interpreter with no file system, network, process or timers, which this
  * library carries as a native library. A failed call reaches the program as a thrown `Error` whose message is what Koog
- * would tell the LLM, which the program may catch. [limits] bound each program; see [CodeModeLimits]. By default that
- * is only a 10-second timeout of wall-clock time from the program's start, **time spent waiting for tools included**.
+ * would tell the LLM, which the program may catch; if the tool could not take the arguments, the message says how they
+ * don't match its signature instead, naming each missing, mistyped or unknown argument by its path and expected type,
+ * such as `tools.plus({ a: number, b: number }) was called with arguments that don't match its signature: "b" must be
+ * number, got "two" (string).` A program that calls a tool that doesn't exist fails with a message listing the tools
+ * that do. [limits] bound each program; see [CodeModeLimits]. By default that is only a 10-second timeout of
+ * wall-clock time from the program's start, **time spent waiting for tools included**.
  * For slow tools, such as a person answering, bound the program's own computing instead with
  * [CodeModeClock.ThreadCpu] (waits then count up to ten times the timeout) or [CodeModeLimits.slice].
  *
@@ -75,12 +85,12 @@ import kotlin.time.Duration
  * [DurableProgramRun].
  */
 public class CodeModeTool(
-    tools: List<ToolDescriptor>,
+    tools: List<ToolBase<*, *>>,
     private val limits: CodeModeLimits = CodeModeLimits(),
 ) : Tool<CodeModeTool.Args, ProgramResult>(typeToken<Args>(), typeToken<ProgramResult>(), NAME, describe(tools)) {
     /** Bounds programs only by [timeout], as `CodeModeLimits(timeout = timeout)` does; `null` is no limit at all. */
     public constructor(
-        tools: List<ToolDescriptor>,
+        tools: List<ToolBase<*, *>>,
         timeout: Duration?,
     ) : this(tools, CodeModeLimits(timeout = timeout))
 
@@ -91,8 +101,9 @@ public class CodeModeTool(
         val code: String,
     )
 
-    private val tools = tools.toList()
-    private val toolNames = tools.map { it.name }
+    private val tools = tools.map { it.descriptor }
+    private val toolsByName = this.tools.associateBy { it.name }
+    private val toolNames = this.tools.map { it.name }
 
     /**
      * Runs [args]' program and returns its [ProgramResult.Success]. If the program failed, throws
@@ -193,12 +204,13 @@ public class CodeModeTool(
             val host =
                 ScopedToolHost(this, fatal.takeIf { journal != null }) { callKey, name, argsJson ->
                     // Only calls that run take a permit: a durable run's replayed calls don't run their tool.
+                    val tool = toolsByName.getValue(name)
                     val live =
                         suspend {
                             if (running == null) {
-                                environment.callTool(callKey, name, argsJson)
+                                environment.callTool(callKey, tool, argsJson)
                             } else {
-                                running.withPermit { environment.callTool(callKey, name, argsJson) }
+                                running.withPermit { environment.callTool(callKey, tool, argsJson) }
                             }
                         }
                     if (journal == null) {
@@ -222,7 +234,7 @@ public class CodeModeTool(
                 coroutineContext.cancelChildren()
                 if (fatal.isCompleted) throw fatal.await()
                 val calls = if (outcome.error == null) emptyList() else journal?.completedCalls() ?: completed.toList()
-                outcome.toResult(limits, calls)
+                outcome.toResult(limits, calls, toolNames)
             }
         }
 
@@ -282,17 +294,25 @@ private fun ProgramRunReport.describe(): String {
 /**
  * Runs a program's call as the agent runs the LLM's: decoded, executed, encoded and reported to Koog's features by the
  * environment. The call's id is its [callKey], which the tool also finds in its metadata under [CodeModeTool.CALL_KEY].
- * The program receives the tool's result JSON, or a failure with what the LLM would read.
+ * The program receives the tool's result JSON, or a failure with what the LLM would read. When the tool could not take
+ * the arguments (see [isArgumentFailure]), the failure says how they don't match [tool]'s signature instead, since
+ * Koog's message would describe the Kotlin code that decodes them.
+ *
+ * The call reaches the environment even when its arguments don't match, so that Koog's features see it, and a tool
+ * that tolerates them, such as one that ignores an unknown argument, still runs.
  */
 private suspend fun AIAgentEnvironment.callTool(
     callKey: String,
-    name: String,
+    tool: ToolDescriptor,
     argsJson: String,
 ): CallResult {
-    val call = MessagePart.Tool.Call(id = callKey, tool = name, args = argsJson)
+    val call = MessagePart.Tool.Call(id = callKey, tool = tool.name, args = argsJson)
     val result = executeTool(call, ToolCallMetadata.of(CodeModeTool.CALL_KEY to callKey))
-    if (result.resultKind !is ToolResultKind.Success) {
-        return CallResult.Failure(result.output)
+    val kind = result.resultKind
+    if (kind !is ToolResultKind.Success) {
+        val failure = (kind as? ToolResultKind.Failure)?.error
+        val readable = if (failure != null && isArgumentFailure(failure)) tool.argumentError(argsJson) else null
+        return CallResult.Failure(readable ?: result.output)
     }
     return CallResult.Success(result.result?.toKotlinxJsonElement()?.toString() ?: "null")
 }
@@ -342,62 +362,31 @@ private class ScopedToolHost(
 
 /**
  * The program's [ProgramResult]. An error from one of [limits] names the limit and its value, and lists the [calls]
- * that completed.
+ * that completed. An error from calling a tool that isn't one of [toolNames] lists them.
  */
 private fun ProgramOutcome.toResult(
     limits: CodeModeLimits,
     calls: List<ProgramResult.Call>,
+    toolNames: List<String>,
 ): ProgramResult {
     val failure = error
     return if (failure == null) {
         ProgramResult.Success(Json.parseToJsonElement(valueJson ?: "null"), logs)
     } else {
-        ProgramResult.Failure(failure.kind, failure.message, limits.describe(failure.kind), logs, calls)
+        val message = failure.message.listingTools(toolNames)
+        ProgramResult.Failure(failure.kind, message, limits.describe(failure.kind), logs, calls)
     }
 }
 
-private fun describe(tools: List<ToolDescriptor>): String =
-    buildString {
-        appendLine(
-            "Runs a JavaScript program and returns its completion value as JSON; top-level `await` and `return` work.",
-        )
-        appendLine(
-            "The program has no I/O. It reaches the outside only through these async functions, each taking one " +
-                "object of named arguments:",
-        )
-        tools.forEach { tool -> appendLine(tool.signature()) }
-        append(
-            "Write one program for the whole task, running independent calls together with `Promise.all`. " +
-                "A tool's error is thrown in the program. `console.log` output is returned too, even if the program " +
-                "fails; a failed program's result also lists the tool calls that completed before it failed.",
-        )
-    }
+/** psychoscript's message for `tools.<name>(…)` when `tools` has no such function. */
+private val NOT_A_FUNCTION = Regex("""tools\.([A-Za-z_$][\w$]*) is not a function\.""")
 
-private fun ToolDescriptor.signature(): String {
-    val parameters =
-        requiredParameters.map { "${it.name}: ${it.type.typeScript()}" } +
-            optionalParameters.map { "${it.name}?: ${it.type.typeScript()}" }
-    val arguments = if (parameters.isEmpty()) "" else parameters.joinToString(prefix = "{ ", postfix = " }")
-    val parameterDocs =
-        (requiredParameters + optionalParameters)
-            .filter { it.description.isNotBlank() }
-            .joinToString("") { "\n    ${it.name}: ${it.description}" }
-    return "- tools.$name($arguments): $description$parameterDocs"
-}
-
-private fun ToolParameterType.typeScript(): String =
-    when (this) {
-        ToolParameterType.String -> "string"
-        ToolParameterType.Null -> "null"
-        ToolParameterType.Integer, ToolParameterType.Float -> "number"
-        ToolParameterType.Boolean -> "boolean"
-        is ToolParameterType.Enum -> entries.joinToString(" | ") { "\"$it\"" }
-        is ToolParameterType.List -> "Array<${itemsType.typeScript()}>"
-        is ToolParameterType.AnyOf -> types.joinToString(" | ") { it.type.typeScript() }
-        is ToolParameterType.Object -> properties.joinToString(prefix = "{ ", postfix = " }") { it.field(this) }
-    }
-
-private fun ToolParameterDescriptor.field(owner: ToolParameterType.Object): String {
-    val optional = if (name in owner.requiredProperties) "" else "?"
-    return "$name$optional: ${type.typeScript()}"
+/**
+ * This message, with the tools' names added if it says that a `tools.<name>` that isn't one of [toolNames] is not a
+ * function: `TypeError: tools.compare is not a function. The tools are lessThan, greaterThan.`
+ */
+private fun String.listingTools(toolNames: List<String>): String {
+    val match = NOT_A_FUNCTION.find(this)?.takeIf { it.groupValues[1] !in toolNames } ?: return this
+    val tools = if (toolNames.isEmpty()) "There are no tools." else "The tools are ${toolNames.joinToString()}."
+    return replaceRange(match.range, "${match.value} $tools")
 }

@@ -144,7 +144,7 @@ private suspend fun runDurably(
     store: JournalStore,
     runId: String = RUN_ID,
     environment: AIAgentEnvironment = StepsEnvironment(steps),
-): String = runDurably(program, CodeModeTool(listOf(steps.descriptor)), environment, DurableProgramRun(store, runId))
+): String = runDurably(program, CodeModeTool(listOf(steps)), environment, DurableProgramRun(store, runId))
 
 /**
  * Runs [program] as [nodeExecuteToolsInCodeMode] would, in [codeMode] as [durable], its calls going to [environment].
@@ -219,7 +219,7 @@ class DurableCodeModeTest {
                 steps: Steps,
                 limits: CodeModeLimits,
             ): String {
-                val codeMode = CodeModeTool(listOf(steps.descriptor), limits)
+                val codeMode = CodeModeTool(listOf(steps), limits)
                 return runDurably(program, codeMode, StepsEnvironment(steps), DurableProgramRun(store, RUN_ID))
             }
             // c never finishes the first time: the run dies with a and b journaled and c in flight.
