@@ -16,8 +16,8 @@ use std::time::{Duration, Instant};
 
 use super::snapshots::Envelope;
 use super::{
-    CodeModeRuntime, Determinism, Divergence, DurableOptions, DurableOutcome, ResumePoint, RunStart, SnapshotSink,
-    ToolCallError, ToolHost, ToolOutcome, ToolReply,
+    CodeModeRuntime, Determinism, Divergence, DurableOptions, DurableOutcome, ResumePoint, RunStart, RuntimeLimits,
+    SnapshotSink, ToolCallError, ToolHost, ToolOutcome, ToolReply,
 };
 
 const RUN_ID: &str = "run";
@@ -241,7 +241,8 @@ struct Process {
 impl Process {
     fn new(host: Arc<JournalHost>, offload: bool) -> Self {
         let tools = vec!["echo".to_owned(), "fail".to_owned()];
-        let runtime = CodeModeRuntime::make(tools, host.clone(), TIMEOUT_MS, Some(DETERMINISM), offload);
+        let limits = RuntimeLimits::timeout(TIMEOUT_MS);
+        let runtime = CodeModeRuntime::make(tools, host.clone(), limits, Some(DETERMINISM), offload);
         Self {
             runtime,
             host,

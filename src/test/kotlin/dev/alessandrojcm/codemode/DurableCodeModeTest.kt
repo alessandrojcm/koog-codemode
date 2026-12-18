@@ -142,12 +142,20 @@ private suspend fun runDurably(
     store: JournalStore,
     runId: String = RUN_ID,
     environment: AIAgentEnvironment = StepsEnvironment(steps),
-): String {
-    val codeMode = CodeModeTool(listOf(steps.descriptor))
-    return withContext(CodeModeEnvironment(environment) + DurableProgramRun(store, runId)) {
+): String = runDurably(program, CodeModeTool(listOf(steps.descriptor)), environment, DurableProgramRun(store, runId))
+
+/**
+ * Runs [program] as [nodeExecuteToolsInCodeMode] would, in [codeMode] as [durable], its calls going to [environment].
+ */
+private suspend fun runDurably(
+    program: String,
+    codeMode: CodeModeTool,
+    environment: AIAgentEnvironment,
+    durable: DurableProgramRun,
+): String =
+    withContext(CodeModeEnvironment(environment) + durable) {
         codeMode.execute(CodeModeTool.Args(program.trimIndent()))
     }
-}
 
 class DurableCodeModeTest {
     /** Three calls in parallel, then one depending on all of them. */
@@ -186,6 +194,49 @@ class DurableCodeModeTest {
             assertEquals(resumed, journal.output)
             assertEquals(listOf(0L, 1L, 2L, 3L), journal.records.map { it.seq })
             assertEquals(listOf(0L, 1L, 2L, 3L), journal.records.map { it.callId }.sorted())
+        }
+
+    @Test
+    fun `a resumed run counts its replayed calls toward maxToolCalls, under limits outside the program hash`() =
+        runTest(timeout = 20.seconds) {
+            val program =
+                """
+                const out = []
+                for (const name of ["a", "b", "c", "d"]) {
+                  try { out.push(await tools.step({ name })) } catch (error) { out.push(error.message) }
+                }
+                return out
+                """
+            val store = ObservedStore()
+
+            suspend fun run(
+                steps: Steps,
+                limits: CodeModeLimits,
+            ): String {
+                val codeMode = CodeModeTool(listOf(steps.descriptor), limits)
+                return runDurably(program, codeMode, StepsEnvironment(steps), DurableProgramRun(store, RUN_ID))
+            }
+            // c never finishes the first time: the run dies with a and b journaled and c in flight.
+            val first = Steps("c")
+            val crashed = launch { val _ = run(first, CodeModeLimits(maxToolCalls = 3)) }
+            val _ = store.appends.first { it == 2 }
+            crashed.cancel()
+            crashed.join()
+
+            // Other limits than the first execution's: they are no part of the program hash, so the run resumes.
+            val second = Steps()
+            val limits =
+                CodeModeLimits(timeout = null, maxToolCalls = 3, maxConcurrentToolCalls = 1, maxSteps = 100_000)
+            val resumed = run(second, limits)
+
+            val refused = "The program made more than 3 tool calls; tools.step was not called."
+            assertEquals("""["a","b","c","$refused"]""", resumed)
+            assertEquals(listOf("c"), second.calls, "a and b replay and count; d, the fourth call, is refused")
+            assertEquals(
+                listOf("a", "b", "c"),
+                store.records().map { it.result.json() },
+                "a refused call is not journaled",
+            )
         }
 
     @Test

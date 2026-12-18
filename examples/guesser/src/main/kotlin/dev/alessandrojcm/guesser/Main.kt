@@ -5,7 +5,7 @@ import ai.koog.prompt.executor.model.PromptExecutor
 import ai.koog.prompt.llm.LLModel
 import ai.koog.prompt.params.LLMParams
 import ai.koog.utils.io.use
-import dev.alessandrojcm.codemode.CodeModeTool
+import dev.alessandrojcm.codemode.CodeModeLimits
 import dev.alessandrojcm.examples.support.OpenCodeGo
 
 /**
@@ -68,9 +68,9 @@ suspend fun main(args: Array<String>) {
     )
 
     OpenCodeGo.executor(apiKey).use { executor ->
-        // The timeout counts the time a person takes to answer, so a console run has none.
-        val timeout = if (console) null else CodeModeTool.DEFAULT_TIMEOUT
-        play(executor, user, GuesserGame(range, LIVE_PARAMS, timeout))
+        // The default timeout counts the time a person takes to answer, so a console run is bounded otherwise.
+        val limits = if (console) CONSOLE_LIMITS else CodeModeLimits()
+        play(executor, user, GuesserGame(range, LIVE_PARAMS, limits))
     }
 }
 

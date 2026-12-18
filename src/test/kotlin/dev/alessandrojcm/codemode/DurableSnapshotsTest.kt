@@ -37,6 +37,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.seconds
 
 /** One tool, `step`, returning the name it is given once that name's gate, if any, is open; it records each call. */
@@ -158,8 +159,17 @@ private suspend fun runDurably(
     snapshots: SnapshotStore?,
     snapshotEvery: Int = 1,
 ): String {
-    val codeMode = CodeModeTool(listOf(steps.descriptor))
     val durable = DurableProgramRun(store, RUN_ID, snapshots = snapshots, snapshotEvery = snapshotEvery)
+    return runDurably(program, steps, durable, CodeModeLimits())
+}
+
+private suspend fun runDurably(
+    program: String,
+    steps: GatedSteps,
+    durable: DurableProgramRun,
+    limits: CodeModeLimits,
+): String {
+    val codeMode = CodeModeTool(listOf(steps.descriptor), limits)
     return withContext(CodeModeEnvironment(GatedEnvironment(steps)) + durable) {
         codeMode.execute(CodeModeTool.Args(program.trimIndent()))
     }
@@ -225,6 +235,25 @@ class DurableSnapshotsTest {
                 assertFailsWith<ReplayDivergedException> {
                     runDurably(sequential, GatedSteps(), copyJournal(tampered), snapshots = null)
                 }
+        }
+
+    @Test
+    fun `a run resumed from a snapshot counts the calls before it toward maxToolCalls`() =
+        runTest(timeout = 30.seconds) {
+            val journal = CountingJournal()
+            val snapshots = WatchedSnapshots()
+            val _ = crashWaitingForD(journal, snapshots)
+
+            // a, b and c are behind the snapshot, never made again; d is the fourth call and e the fifth.
+            val fromSnapshot = GatedSteps()
+            val durable = DurableProgramRun(journal, RUN_ID, snapshots = snapshots)
+            val resumed = runDurably(sequential, fromSnapshot, durable, CodeModeLimits(maxToolCalls = 4))
+
+            assertTrue(
+                resumed.startsWith("ToolCallLimitExceeded: Error: The program made more than 4 tool calls"),
+                resumed,
+            )
+            assertEquals(listOf("d"), fromSnapshot.calls)
         }
 
     @Test

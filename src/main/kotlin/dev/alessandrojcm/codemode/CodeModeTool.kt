@@ -31,10 +31,11 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.Serializable
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Duration
-import kotlin.time.Duration.Companion.seconds
 
 /**
  * Code mode's one tool, [NAME]: its argument is a JavaScript program that calls the [leaf tools][tools] as
@@ -47,8 +48,10 @@ import kotlin.time.Duration.Companion.seconds
  *
  * The program runs in psychoscript, a confined interpreter with no file system, network, process or timers, which this
  * library carries as a native library. A failed call reaches the program as a thrown `Error` whose message is what Koog
- * would tell the LLM, which the program may catch. [timeout], if not null, caps the program's own computing time; time
- * spent waiting for tools does not count.
+ * would tell the LLM, which the program may catch. [limits] bound each program; see [CodeModeLimits]. By default that
+ * is only a 10-second timeout of wall-clock time from the program's start, **time spent waiting for tools included**.
+ * For slow tools, such as a person answering, bound the program's own computing instead with
+ * [CodeModeClock.ThreadCpu] (waits then count up to ten times the timeout) or [CodeModeLimits.slice].
  *
  * Calls run as children of the coroutine running [NAME], so they keep the agent's context and are cancelled with it;
  * cancelling it also ends the program. Calls the program never awaited are cancelled when it ends. Each call's
@@ -62,8 +65,14 @@ import kotlin.time.Duration.Companion.seconds
  */
 public class CodeModeTool(
     tools: List<ToolDescriptor>,
-    timeout: Duration? = DEFAULT_TIMEOUT,
+    private val limits: CodeModeLimits = CodeModeLimits(),
 ) : SimpleTool<CodeModeTool.Args>(typeToken<Args>(), NAME, describe(tools)) {
+    /** Bounds programs only by [timeout], as `CodeModeLimits(timeout = timeout)` does; `null` is no limit at all. */
+    public constructor(
+        tools: List<ToolDescriptor>,
+        timeout: Duration?,
+    ) : this(tools, CodeModeLimits(timeout = timeout))
+
     /** [NAME]'s argument. */
     @Serializable
     public data class Args(
@@ -73,11 +82,6 @@ public class CodeModeTool(
 
     private val tools = tools.toList()
     private val toolNames = tools.map { it.name }
-    private val timeoutMs =
-        timeout?.let {
-            require(it.isPositive()) { "timeout must be positive, was $it" }
-            it.inWholeMilliseconds.toULong()
-        }
 
     override suspend fun execute(args: Args): String {
         val environment =
@@ -86,7 +90,7 @@ public class CodeModeTool(
             }.environment
         val durable = currentCoroutineContext()[DurableProgramRun]
         return if (durable == null) {
-            runProgram(args.code, environment, journal = null).render()
+            runProgram(args.code, environment, journal = null).render(limits)
         } else {
             runDurably(args.code, environment, durable)
         }
@@ -126,7 +130,7 @@ public class CodeModeTool(
 
             is JournaledRun.Acquired.Running -> {
                 tally.run = acquired.run
-                runProgram(code, environment, acquired.run).render().also {
+                runProgram(code, environment, acquired.run).render(limits).also {
                     acquired.run.finish(it)
                 }
             }
@@ -144,9 +148,18 @@ public class CodeModeTool(
         // A runtime per run: it is cheap to make, and its host is bound to this run's scope.
         supervisorScope {
             val fatal = CompletableDeferred<Throwable>()
+            val running = limits.maxConcurrentToolCalls?.let { Semaphore(it) }
             val host =
                 ScopedToolHost(this, fatal.takeIf { journal != null }) { callKey, name, argsJson ->
-                    val live = suspend { environment.callTool(callKey, name, argsJson) }
+                    // Only calls that run take a permit: a durable run's replayed calls don't run their tool.
+                    val live =
+                        suspend {
+                            if (running == null) {
+                                environment.callTool(callKey, name, argsJson)
+                            } else {
+                                running.withPermit { environment.callTool(callKey, name, argsJson) }
+                            }
+                        }
                     if (journal == null) {
                         ToolReply(seq = null, live().toOutcome())
                     } else {
@@ -155,7 +168,7 @@ public class CodeModeTool(
                         journal.call(callKey, name, argsJson, live)
                     }
                 }
-            CodeModeRuntime(toolNames, host, timeoutMs, journal?.determinism).use { runtime ->
+            CodeModeRuntime(toolNames, host, limits.runtimeLimits(), journal?.determinism).use { runtime ->
                 val abortOnFailure =
                     launch {
                         val _ = fatal.await()
@@ -180,8 +193,8 @@ public class CodeModeTool(
          */
         public const val CALL_KEY: String = "koog.codemode.callKey"
 
-        /** [CodeModeTool]'s default cap on a program's own computing time. */
-        public val DEFAULT_TIMEOUT: Duration = 10.seconds
+        /** [CodeModeLimits]' default timeout: wall-clock time from the program's start, tool waits included. */
+        public val DEFAULT_TIMEOUT: Duration = CodeModeLimits.DEFAULT_TIMEOUT
     }
 }
 
@@ -260,11 +273,15 @@ private class ScopedToolHost(
     }
 }
 
-/** What the LLM reads back: the value as JSON or the error, then anything the program logged. */
-private fun ProgramOutcome.render(): String =
+/**
+ * What the LLM reads back: the value as JSON or the error, then anything the program logged. An error from one of
+ * [limits] names the limit and its value.
+ */
+private fun ProgramOutcome.render(limits: CodeModeLimits): String =
     buildString {
         val failure = error
         append(if (failure == null) valueJson.orEmpty() else "${failure.kind}: ${failure.message}")
+        failure?.let { limits.describe(it.kind) }?.let { append("\nLimit: ").append(it).append('.') }
         if (logs.isNotEmpty()) {
             appendLine()
             appendLine()
