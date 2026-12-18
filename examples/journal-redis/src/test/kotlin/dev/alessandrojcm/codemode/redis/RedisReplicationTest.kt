@@ -61,15 +61,19 @@ class RedisReplicationTest {
         }
 
     companion object {
-        private const val POLLS = 400
+        /** Up to 30 seconds for the replica to link: a slow CI runner takes several times longer than a laptop. */
+        private const val POLLS = 1_200
         private const val POLL_INTERVAL_MS = 25L
 
         private val network: Network = Network.newNetwork()
         private val aof = arrayOf("--appendonly", "yes", "--appendfsync", "always")
 
+        // By default a primary waits 5 seconds (repl-diskless-sync-delay) for more replicas before the first full sync,
+        // which took up half of the time the replica had to link.
         @Container
         @JvmField
-        val primary: RedisContainer = RedisContainer(*aof).on(network, "primary")
+        val primary: RedisContainer =
+            RedisContainer(*aof, "--repl-diskless-sync-delay", "0").on(network, "primary")
 
         @Container
         @JvmField

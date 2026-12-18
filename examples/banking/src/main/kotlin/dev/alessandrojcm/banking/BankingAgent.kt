@@ -54,7 +54,7 @@ private val SYSTEM_PROMPT =
  * output (no tools), so one program covers both subgraphs. The mock executor builds a second instance with the same
  * descriptor, since it must encode the `run_code` tool call without running the agent's own.
  */
-internal fun bankingCodeModeTool(sendMoney: SendMoneyTool = SendMoneyTool(TransferLedger())): CodeModeTool =
+internal fun bankingCodeModeTool(sendMoney: SendMoneyTool = SendMoneyTool(Payments())): CodeModeTool =
     CodeModeTool(
         MoneyTransferTools().asTools().map { it.descriptor } +
             sendMoney.descriptor +
@@ -68,17 +68,17 @@ internal fun bankingCodeModeTool(sendMoney: SendMoneyTool = SendMoneyTool(Transf
  * @param executor the LLM client both the classifier and the code-mode subgraphs call.
  * @param model the model for every LLM call, including the classifier's structure fixing.
  * @param params the prompt's LLM parameters.
- * @param ledger the idempotency store [SendMoneyTool] uses to apply each transfer once.
+ * @param payments the payment system [SendMoneyTool] sends each transfer through, once per call key.
  * @param installFeatures more features for each agent instance, such as event handlers.
  */
 fun bankingAgent(
     executor: PromptExecutor,
     model: LLModel,
     params: LLMParams = LLMParams(temperature = 0.0),
-    ledger: TransferLedger = TransferLedger(),
+    payments: Payments = Payments(),
     installFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
 ): GraphAIAgent<String, String> {
-    val sendMoney = SendMoneyTool(ledger)
+    val sendMoney = SendMoneyTool(payments)
     val codeMode = bankingCodeModeTool(sendMoney)
     return AIAgent(
         promptExecutor = executor,
@@ -202,14 +202,14 @@ class BankingDurability(
 
 /**
  * The durable banking agent: a [SupervisedAgent] a supervisor runs, with Koog's [Persistence] checkpointing the graph
- * and [DurableCodeMode] journaling each program run. Share [durability]'s stores and [ledger] across every agent
+ * and [DurableCodeMode] journaling each program run. Share [durability]'s stores and [payments] across every agent
  * instance that may recover the same sessions, so a retry resumes the program instead of re-sending a transfer.
  */
 class DurableBanking(
     private val executor: PromptExecutor,
     private val model: LLModel,
     private val params: LLMParams,
-    private val ledger: TransferLedger,
+    private val payments: Payments,
     private val durability: BankingDurability,
     private val installFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
 ) {
@@ -221,7 +221,7 @@ class DurableBanking(
 
     /** A new agent instance sharing this durable storage. */
     fun agent(): GraphAIAgent<String, String> =
-        bankingAgent(executor, model, params, ledger) {
+        bankingAgent(executor, model, params, payments) {
             install(Persistence) {
                 storage = durability.checkpoints
                 enableAutomaticPersistence = true

@@ -35,6 +35,8 @@ dependencies {
     // Code mode's API is made of Koog types: tools, nodes and tool selection.
     api(libs.koog.agents.core)
     api(libs.kotlinx.coroutines.core)
+    // DurableCodeMode checks that Koog's Persistence is installed next to it.
+    implementation(libs.koog.agents.features.snapshot)
     // The FFI types stay off consumers' compile classpath.
     implementation(project(":ffi"))
     // Only ProgramRunSpanAdapter uses it, and only agents that install OpenTelemetry load that class.

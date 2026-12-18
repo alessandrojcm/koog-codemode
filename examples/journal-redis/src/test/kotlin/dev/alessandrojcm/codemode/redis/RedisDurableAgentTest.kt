@@ -69,7 +69,7 @@ class RedisDurableAgentTest {
             assertEquals(listOf("a", "b", "c", "c", "d"), node.steps.calls)
             val (crashed, resumed) = reports.toList()
             assertIs<NodeCrash>(crashed.failure)
-            assertEquals(ProgramRunReport(runId, 1, null, 0, 2, false, crashed.failure), crashed)
+            assertEquals(ProgramRunReport(runId, 1, null, 0, 2, false, crashed.failure, unjournaledCalls = 1), crashed)
             assertEquals(ProgramRunReport(runId, 2, 2, 0, 2, false, null), resumed)
 
             // Redis holds the finished journal, and no snapshots any more.

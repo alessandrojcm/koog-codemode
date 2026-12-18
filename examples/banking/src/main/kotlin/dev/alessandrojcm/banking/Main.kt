@@ -32,9 +32,9 @@ internal suspend fun runDemo(
     params: LLMParams,
     prompts: List<String>,
 ): List<String> {
-    val ledger = TransferLedger()
+    val payments = Payments()
     val agent =
-        bankingAgent(executor, model, params, ledger) {
+        bankingAgent(executor, model, params, payments) {
             handleEvents {
                 onLLMCallCompleted { println("LLM call completed (${it.response?.parts?.size ?: 0} parts)") }
                 onToolCallStarting { println("Tool called: ${it.toolName}, args=${it.toolArgs}") }
@@ -48,7 +48,7 @@ internal suspend fun runDemo(
             println("> $prompt")
             agent.run(prompt).also { answer ->
                 println("Answer: $answer")
-                println("Transfers applied so far: ${ledger.applied}")
+                println("Transfers applied so far: ${payments.applied}")
                 println()
             }
         }

@@ -145,8 +145,10 @@ Durable code mode makes a program run recoverable instead.
   program, or different tool schemas, under the same run id fails with `ProgramMismatchException`; a replay that
   departs from the journal fails with `ReplayDivergedException`.
 - **At least once for the call in flight.** A call that was running when the node died runs again on recovery. Each
-  call has a stable call key, `<runId>:<callId>`, the same in every attempt, which a tool reads from its
-  `ToolCallMetadata` under `CodeModeTool.CALL_KEY` to apply its effect once.
+  call has a stable call key, `<runId>:<generation>:<callId>`, the same in every attempt, which a tool reads from its
+  `ToolCallMetadata` with `CodeModeTool.callKeyOf` to apply its effect once (see
+  [Tools with side effects](#tools-with-side-effects)). The generation is drawn when the run's journal is created, so a
+  run deleted and run again gets new call keys.
 - **Fencing.** Each attempt acquires the run's journal with a higher epoch. A node that was presumed dead and is still
   running can't append any more: it fails with `FencedOutException`, and no call of its runs after that.
 - **Snapshots are an accelerator.** With a snapshot store, a run saves its VM every `snapshotEvery` results (32 by
@@ -154,16 +156,60 @@ Durable code mode makes a program run recoverable instead.
   only on the psychoscript build that wrote it; otherwise, or if the store fails, recovery replays the whole journal
   with the same result.
 
-`FencedOutException`, `ProgramMismatchException` and `ReplayDivergedException` stop the agent run instead of reaching
-the LLM, and the supervisors don't retry them; a journal store's own errors also stop it, and are retried. See
+`FencedOutException`, `ProgramMismatchException`, `ReplayDivergedException` and `DurableCodeModeSetupException` stop
+the agent run instead of reaching the LLM, and the supervisors don't retry them; a journal store's own errors also stop
+it, and are retried. See
 [After a supervisor gives up](#after-a-supervisor-gives-up) for what to do with such a session. Each
 execution of a durable run reports what it replayed, ran live, or resumed from a snapshot as a `ProgramRunReport`,
-through `DurableCodeMode`'s `onProgramRun`; `ProgramRunSpanAdapter` puts it on the `run_code` span.
+through `DurableCodeMode`'s `onProgramRun`; `ProgramRunSpanAdapter` puts it on the `run_code` span. Its
+`unjournaledCalls` counts the calls that started but whose results never reached the journal, such as the call in
+flight at a crash: their effects may have happened, and a recovery runs them again.
+
+### Tools with side effects
+
+A tool that changes the world must make the call in flight at a crash safe to run again. Four rules apply:
+
+- **Return the original result.** A call key seen before must get the result the first call returned, not just skip the
+  effect: otherwise the recovered program may take another path, or diverge from its journal.
+- **Only a `ToolBase` sees the key.** Koog passes a call's metadata to `ToolBase.execute(args, metadata)`; `@Tool`
+  methods of a `ToolSet` and `Tool` subclasses don't receive it, so they can't dedupe.
+- **A crash between the effect and its record repeats the effect,** unless the tool's storage writes both in one
+  transaction, such as a payment and its idempotency row.
+- **The key is stable only in durable code mode,** with a shared journal store, `Persistence` restoring the LLM response
+  that made the `run_code` call, and the same session id. Without `DurableCodeMode` each execution gets a random run id,
+  so no key repeats.
+
+`CallKeyLedger` stores a result by call key, and `once` applies an effect once per key, returning the recorded result
+on a repeat:
+
+```kotlin
+class SendMoney(private val ledger: CallKeyLedger) : ToolBase<SendMoney.Args, Receipt>(…) {
+    override suspend fun execute(args: Args, metadata: ToolCallMetadata): Receipt {
+        val callKey = checkNotNull(CodeModeTool.callKeyOf(metadata)) { "sendMoney runs only in code mode" }
+        return ledger.once(callKey) { payments.send(args) }
+    }
+}
+```
+
+`InMemoryCallKeyLedger` keeps the results in the process, as `InMemoryJournalStore` keeps journals; across nodes,
+implement `CallKeyLedger` on storage they share, ideally the storage the effect writes to. An effect that throws records
+nothing and runs again on recovery, so record a failure the program should see the same way as a result.
+`examples/banking` and `examples/projectgen` use it.
 
 ### Wiring
 
 Install `DurableCodeMode` next to Koog's `Persistence`, with stores that outlive the agent instance, and run the agent
-with a stable session id. The run id of each program run is `<session id>:<run_code tool-call id>`.
+with a stable session id. The run id of each program run is `DurableRuns.runId(sessionId, toolCallId)`: the session id,
+with `\` and `:` escaped as `\\` and `\:`, then `:` and the `run_code` call's id, such as `order-42:call-1`.
+
+Durable code mode checks the wiring mistakes that would recover nothing, or the wrong thing:
+
+- `journal` has no default: installing `DurableCodeMode` without one fails. A store created per agent instance would
+  leave a supervisor's next attempt, usually a new instance, with an empty journal.
+- A `run_code` call fails the agent run with `DurableCodeModeSetupException`, which the supervisors don't retry, when
+  `Persistence` isn't installed (a retry would ask the LLM again and get new tool-call ids), when the call has no
+  tool-call id, or when another tool call in the session's prompt has the same id (a provider or mock that reuses ids
+  would get the other run's recorded result). The last check sees only the calls the prompt still holds.
 
 In one process, with `LocalSupervisor` retrying a session whose agent run throws:
 
@@ -223,22 +269,22 @@ were. `DurableRuns(journal, snapshots)`, given the stores the agents use, inspec
 val runs = DurableRuns(journals, snapshotStore)
 runs.runsOf("order-42").forEach { run -> println("${run.runId}: ${run.journal.records.size} calls, ${run.result}") }
 runs.abandon("order-42:call-1", "The order system is down; tell the user.")
-runs.delete("order-42:call-1") // a finished or abandoned run only
+runs.delete("order-42:call-1") // a finished or abandoned run only, once the supervisor has stopped
 runs.deleteFinished(startedBefore = Clock.System.now() - 30.days) // retention
 ```
 
-- `runsOf(sessionId)` lists the session's runs: each `DurableRun` has the `journal` (epoch, records, header) and, once
-  finished, the `result`.
+- `runsOf(sessionId)` lists the session's runs, and no other session's: each `DurableRun` has the `journal` (epoch,
+  records, header) and, once finished, the `result`.
 - `abandon(runId, reason)` ends an unfinished run. It takes the run's next epoch, which fences out an owner still
   running it, and records a `ProgramResult.Failure` of kind `Abandoned` with `reason` and the journal's calls. Running
   the session again then gives the LLM that failure for the program, instead of replaying it, and the LLM can write a
   new program for what is left. It also deletes the run's snapshots.
 - `delete(runId)` deletes a finished or abandoned run's journal and snapshots. Running the session again then runs that
-  program from the start, at epoch 1, making its calls again. A run that hasn't finished can't be deleted: abandon it
-  first.
+  program from the start, at epoch 1, making its calls again under call keys of a new generation, so tools that dedupe
+  on the key run them. A run that hasn't finished can't be deleted: abandon it first.
 - `deleteFinished(startedBefore, sessionId)` deletes the finished runs that started before a time, of one session or
-  all. Nothing else removes journals: `InMemoryJournalStore` keeps them for as long as the process lives, and the JDBC
-  and Redis stores keep them for good.
+  all, through `JournalStore.deleteFinished` (one `DELETE` in PostgreSQL). Nothing else removes journals:
+  `InMemoryJournalStore` keeps them for as long as the process lives, and the JDBC and Redis stores keep them for good.
 
 What to do depends on why the last attempt failed:
 
@@ -247,28 +293,32 @@ What to do depends on why the last attempt failed:
 | A retryable failure, after `maxAttempts` | The journal is intact | Run the session again: it resumes. Or abandon the run, so that the LLM moves on |
 | `ReplayDivergedException` | The program or its tools changed, or the program isn't deterministic | Abandon the run, so that the LLM reads it as failed and moves on; or abandon and delete it, to run the program again from the start |
 | `ProgramMismatchException` | Another program, or other tool schemas, under a journaled run id | Abandon and delete the run, so that the new program gets a journal of its own; abandoning alone doesn't help, since the program is checked first |
-| `FencedOutException` | Another owner took the run over, or, with `TemporalSupervisor`, attempt numbers started again at 1 | With `LocalSupervisor`, let the other owner finish, or run the session again. With `TemporalSupervisor`, rerun under a new session id, or abandon and delete the session's runs and run it again |
+| `FencedOutException` | Another owner took the run over, or, with `TemporalSupervisor`, attempt numbers started again at 1 | With `LocalSupervisor`, let the other owner finish, or run the session again. With `TemporalSupervisor`, rerun under a new session id, or abandon the session's unfinished runs and run it again |
+| `DurableCodeModeSetupException` | `Persistence` is missing, or the LLM gave a `run_code` call no id, or one another call has | Fix the agent's setup or the provider; the session's journals are untouched |
 
-Abandoning takes the run's next epoch, so with `TemporalSupervisor`, which acquires with its attempt numbers, only
-abandon runs of a session it has given up on. Deleting a run forgets its epochs: delete only runs whose supervisor has
-stopped, since an owner still running the old run could otherwise write to a new run under the same id.
+Abandon and delete runs only once their supervisor has stopped running the session. Abandoning takes the run's next
+epoch, which may be above `TemporalSupervisor`'s attempt numbers; that does no harm, since an execution fenced out of a
+finished run still returns its recorded result. Deleting a run forgets its epochs, so an owner still running the old
+run could write to a new run under the same id once that reaches its epoch.
 
 ### Extension points
 
-- `JournalStore`: `acquire`, `append`, `finish` and `read`, plus `runIds` and `delete` for `DurableRuns`. It needs one
-  capability, a conditional write that rejects an append at an old epoch. `InMemoryJournalStore` and
-  `JdbcJournalStore` implement it, and [`examples/journal-redis`](examples/journal-redis) shows how to write one, on
-  Redis. `runIds` and `delete` default to throwing `UnsupportedOperationException`, so a store written before them
-  still compiles, but can't be cleaned up.
+- `JournalStore`: `acquire`, `append`, `finish` and `read`, plus `runIds`, `delete` and `deleteFinished` for
+  `DurableRuns`. It needs one capability, a conditional write that rejects an append at an old epoch.
+  `InMemoryJournalStore` and `JdbcJournalStore` implement it, and [`examples/journal-redis`](examples/journal-redis)
+  shows how to write one, on Redis. `runIds` and `delete` default to throwing `UnsupportedOperationException`, so a store written before them
+  still compiles, but can't be cleaned up; `deleteFinished` defaults to reading each run, which a store should replace
+  with a bulk delete if it can.
 - `SnapshotStore`: `put`, `latest` and `delete`, with no fencing. `InMemorySnapshotStore` and `JdbcSnapshotStore`
-  implement it.
+  implement it. The library saves and asks for snapshots of build `ProgramSnapshot.currentBuild`.
 - `Supervisor`: runs a session's attempts until one completes, each with an `Attempt(sessionId, number, epoch)` in its
   coroutine context. A supervisor that can run two attempts of a session at once must give increasing epochs; one that
   runs them one after another in one process gives `null`, each journal's next epoch. `LocalSupervisor` and
   `TemporalSupervisor` implement it.
 
 Each interface's KDoc is its contract, and the library's test fixtures check an implementation against it: extend
-`JournalStoreContract`, `SnapshotStoreContract` or `SupervisorContract` in your tests, with
+`JournalStoreContract`, `JournalStoreNodesContract` (two store instances on one backend racing, as nodes do),
+`SnapshotStoreContract` or `SupervisorContract` in your tests, with
 `testImplementation(testFixtures("dev.alessandrojcm:koog-codemode:0.1.0"))`. `SupervisorContract` hands your factory
 the agents each test runs and its maximum number of attempts, so a distributed supervisor can register the agents on
 its workers before any session starts.
@@ -281,8 +331,12 @@ its workers before any session starts.
   wouldn't be stable.
 - Resetting a session's Temporal workflow restarts its attempt numbers, and with them its epochs, at 1. It is not
   supported. Likewise, once Temporal's retention period has removed a closed session's workflow, running that session
-  id again starts at attempt 1 and is fenced out by its old journal. Rerun a session under a new session id, or delete
-  its runs first (see [After a supervisor gives up](#after-a-supervisor-gives-up)).
+  id again starts at attempt 1. Its finished runs still return their recorded results, but an unfinished run is fenced
+  out by its old journal. Rerun a session under a new session id, or abandon its unfinished runs first (see
+  [After a supervisor gives up](#after-a-supervisor-gives-up)).
+- Run ids of sessions whose ids contain `\` or `:` changed when run ids became separator-safe: finish or abandon such
+  sessions' runs before upgrading from a version that used `<session id>:<tool-call id>` as it was. Likewise call keys
+  gained the generation: a call in flight across the upgrade runs again under a new key.
 - While a recovering run replays, its computation runs on the thread polling it rather than psychoscript's worker
   thread, so a replay that stalls (waits for a result whose call the program never makes) can be detected and fails
   with `ReplayDivergedException` instead of hanging. That lasts until every journaled result is delivered, or, with

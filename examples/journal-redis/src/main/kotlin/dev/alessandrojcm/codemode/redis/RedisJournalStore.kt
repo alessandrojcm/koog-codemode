@@ -46,7 +46,14 @@ import kotlinx.coroutines.future.await
  * - [delete] checks that the run has finished, then deletes its three keys.
  *
  * [runIds] walks the keyspace with `SCAN`, matching the run hashes of the prefix, so it visits every key in the
- * database: it is for operators, not for a hot path. A run created or deleted while it scans may or may not be listed.
+ * database: it is for operators, not for a hot path. `SCAN` is not atomic: a run that exists throughout is listed,
+ * and one created or deleted while it scans may or may not be, as the contract allows. [deleteFinished] lists the
+ * runs that way, then runs the delete script on each with the cutoff, so it deletes a run only if, at that moment, it
+ * has finished and started before the cutoff; it reads no records.
+ *
+ * The store takes a [StatefulRedisConnection], to a standalone server or a Sentinel-managed primary: it does not run
+ * on Redis Cluster. Each script touches one run's keys, which share a hash slot, but `SCAN` on a cluster connection
+ * would visit one node only.
  *
  * Every check comes before the script's first write, because Redis doesn't roll back a script that fails half-way;
  * the scripts also check the keys' types first, so a key holding something else fails the script before it writes.
@@ -123,31 +130,41 @@ public class RedisJournalStore(
 
     override suspend fun delete(runId: String): Boolean =
         offEventLoop(dispatcher) {
-            val reply =
-                RedisScript.DELETE.run<List<Any?>>(
-                    commands,
-                    ScriptOutputType.MULTI,
-                    arrayOf(keys.run(runId), keys.records(runId), keys.index(runId)),
-                )
-            when (val status = reply.text(0)) {
-                OK -> {
-                    commands.awaitDurable(durability)
-                    true
-                }
-
-                MISSING -> {
-                    false
-                }
-
-                RUNNING -> {
-                    error("Program run $runId has not finished; abandon it before deleting it")
-                }
-
-                else -> {
-                    error("Unexpected reply '$status' from the delete script")
-                }
+            when (val status = deleteRun(runId, startedBeforeEpochMs = null)) {
+                OK -> true
+                MISSING -> false
+                RUNNING -> error("Program run $runId has not finished; abandon it before deleting it")
+                else -> error("Unexpected reply '$status' from the delete script")
             }
         }
+
+    override suspend fun deleteFinished(
+        prefix: String,
+        startedBeforeEpochMs: Long,
+    ): List<String> =
+        offEventLoop(dispatcher) {
+            commands.runIds(keys, prefix).filter { runId -> deleteRun(runId, startedBeforeEpochMs) == OK }
+        }
+
+    /**
+     * Runs the delete script on [runId], deleting it if it has finished and, unless [startedBeforeEpochMs] is `null`,
+     * started before then; waits for the deletion to be durable. Returns the script's status.
+     */
+    private suspend fun deleteRun(
+        runId: String,
+        startedBeforeEpochMs: Long?,
+    ): String {
+        val reply =
+            RedisScript.DELETE.run<List<Any?>>(
+                commands,
+                ScriptOutputType.MULTI,
+                arrayOf(keys.run(runId), keys.records(runId), keys.index(runId)),
+                startedBeforeEpochMs?.toString().orEmpty().bytes(),
+            )
+        val status = reply.text(0)
+        if (status == OK) commands.awaitDurable(durability)
+        return status
+    }
 
     private suspend fun acquireRun(
         header: JournalHeader,

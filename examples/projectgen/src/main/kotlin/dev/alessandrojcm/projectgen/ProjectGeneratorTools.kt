@@ -6,11 +6,12 @@ import ai.koog.agents.core.tools.ToolCallMetadata
 import ai.koog.agents.core.tools.annotations.LLMDescription
 import ai.koog.serialization.typeToken
 import dev.alessandrojcm.codemode.CodeModeTool
+import dev.alessandrojcm.codemode.durable.CallKeyLedger
+import dev.alessandrojcm.codemode.durable.once
 import kotlinx.serialization.Serializable
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlin.io.path.isDirectory
 import kotlin.io.path.isRegularFile
@@ -52,46 +53,17 @@ data class Effect(
 )
 
 /**
- * The results of the side effects applied so far, by call key: what makes the tools idempotent on
- * [CodeModeTool.CALL_KEY].
- *
- * A durable program run answers the calls in its journal without running them, but the call that was in flight when the
- * run died runs again on recovery with the same call key. The tools answer that call with the result it recorded the
- * first time, instead of applying the effect again, so the program gets the same result either way.
- *
- * The record and the effect are not atomic: a node dying after the effect but before the tool records it leaves an
- * effect that a recovery applies again. Closing that window needs the effect and the record in one transaction, which a
- * file system or a process can't give; a real deployment would also keep this ledger in storage every node shares.
- */
-class EffectLedger {
-    private val results = ConcurrentHashMap<String, OpResult>()
-
-    /** The result recorded for [callKey], if its effect has been applied. */
-    fun recorded(callKey: String): OpResult? = results[callKey]
-
-    /**
-     * Records [result] as [callKey]'s. Concurrent calls with one key don't happen: a program run makes each call key
-     * once, and a supervisor runs attempts one after another.
-     */
-    fun record(
-        callKey: String,
-        result: OpResult,
-    ) {
-        results[callKey] = result
-    }
-
-    /** How many effects have been recorded. */
-    val size: Int get() = results.size
-}
-
-/**
  * The project generator's tools, confined to [root]: Koog's example's tools, adapted to code mode. The ones with side
- * effects are idempotent on the call key through [ledger]. After applying an effect and recording it, they call
+ * effects are idempotent on the call key through [ledger], the library's [CallKeyLedger]: a call that was in flight
+ * when a durable program run died runs again on recovery with the same call key, and gets the result it recorded the
+ * first time instead of applying its effect again. The record and the effect are not atomic: a node dying after the
+ * effect but before the record applies it again on recovery, which a file system can't prevent. After applying an
+ * effect and recording it, they call
  * [onEffect], before answering; the crash test throws from it to kill a run with a call in flight.
  */
 class ProjectGeneratorTools(
     root: Path,
-    private val ledger: EffectLedger,
+    private val ledger: CallKeyLedger,
     private val onEffect: suspend (Effect) -> Unit = {},
 ) {
     private val absoluteRoot = root.toAbsolutePath().normalize()
@@ -127,20 +99,22 @@ class ProjectGeneratorTools(
         apply: () -> OpResult,
     ): OpResult {
         val callKey =
-            checkNotNull(metadata[CodeModeTool.CALL_KEY] as? String) {
+            checkNotNull(CodeModeTool.callKeyOf(metadata)) {
                 "$tool runs only in a code-mode program, which gives each call a call key"
             }
-        ledger.recorded(callKey)?.let { return it }
+        var applied = false
         val result =
-            try {
-                apply()
-            } catch (failure: IOException) {
-                OpResult(ok = false, message = failure.message)
-            } catch (failure: IllegalArgumentException) {
-                OpResult(ok = false, message = failure.message)
+            ledger.once(callKey) {
+                applied = true
+                try {
+                    apply()
+                } catch (failure: IOException) {
+                    OpResult(ok = false, message = failure.message)
+                } catch (failure: IllegalArgumentException) {
+                    OpResult(ok = false, message = failure.message)
+                }
             }
-        ledger.record(callKey, result)
-        onEffect(Effect(callKey, tool, target))
+        if (applied) onEffect(Effect(callKey, tool, target))
         return result
     }
 

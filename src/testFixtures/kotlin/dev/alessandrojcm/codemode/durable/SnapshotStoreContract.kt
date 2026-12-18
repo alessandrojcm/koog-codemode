@@ -12,6 +12,7 @@ import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /**
  * The [SnapshotStore] contract as tests. To check an adapter, extend this class in the adapter's tests and return a
@@ -30,6 +31,12 @@ abstract class SnapshotStoreContract(
 ) {
     /** A store holding no snapshots. */
     abstract suspend fun newStore(): SnapshotStore
+
+    /**
+     * Whether [thread] is one the store's client needs for itself, such as its I/O event loop, which a caller with no
+     * dispatcher of its own must never be resumed on. By default none is.
+     */
+    open fun isStoreThread(thread: Thread): Boolean = false
 
     private fun snapshot(
         delivered: Long,
@@ -154,6 +161,38 @@ abstract class SnapshotStoreContract(
             store.put(snapshot(2))
 
             assertSame(snapshot(2), store.latest("run-1", "build-a"))
+        }
+
+    @Test
+    fun `a snapshot of the library's build reads back under that build`() =
+        runTest {
+            val store = newStore()
+            val build = ProgramSnapshot.currentBuild
+
+            store.put(snapshot(3, build = build))
+
+            assertSame(snapshot(3, build = build), store.latest("run-1", build))
+            assertNull(store.latest("run-1", "$build-other"))
+        }
+
+    @Test
+    fun `a caller with no dispatcher of its own never resumes on the store's own threads`() =
+        runTest {
+            val store = newStore()
+
+            val threads =
+                withoutDispatcher {
+                    buildList {
+                        store.put(snapshot(1))
+                        add(Thread.currentThread())
+                        val _ = store.latest("run-1", "build-a")
+                        add(Thread.currentThread())
+                        store.delete("run-1")
+                        add(Thread.currentThread())
+                    }
+                }
+
+            assertTrue(threads.none(::isStoreThread), "resumed on ${threads.map { it.name }}")
         }
 
     @Test

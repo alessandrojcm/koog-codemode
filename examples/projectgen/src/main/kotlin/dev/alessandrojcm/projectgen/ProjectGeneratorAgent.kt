@@ -16,7 +16,9 @@ import ai.koog.prompt.llm.LLModel
 import ai.koog.prompt.params.LLMParams
 import ai.koog.utils.io.use
 import dev.alessandrojcm.codemode.CodeModeTool
+import dev.alessandrojcm.codemode.durable.CallKeyLedger
 import dev.alessandrojcm.codemode.durable.DurableCodeMode
+import dev.alessandrojcm.codemode.durable.InMemoryCallKeyLedger
 import dev.alessandrojcm.codemode.durable.InMemoryJournalStore
 import dev.alessandrojcm.codemode.durable.InMemorySnapshotStore
 import dev.alessandrojcm.codemode.durable.JournalStore
@@ -85,7 +87,7 @@ class ProjectStorage(
     val journal: JournalStore = InMemoryJournalStore(),
     val snapshots: SnapshotStore? = InMemorySnapshotStore(),
     val checkpoints: PersistenceStorageProvider<*> = InMemoryPersistenceStorageProvider(),
-    val effects: EffectLedger = EffectLedger(),
+    val effects: CallKeyLedger = InMemoryCallKeyLedger(),
 )
 
 /** The LLM an agent talks to: [executor], running [model] with [params]. */

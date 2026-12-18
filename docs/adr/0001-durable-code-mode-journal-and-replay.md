@@ -43,3 +43,9 @@ A **program run** executes inside a single Koog node, so Koog's `Persistence` ch
 - **Program checkpoints in Koog's `PersistenceStorageProvider`**: that interface can't do conditional writes, so it can't fence. A program checkpoint can also hide the latest node checkpoint from `rollbackToLatestCheckpoint`.
 - **The agent's run id as the run id**: one agent run can hold several program runs, which would then share a journal.
 - **A Kotlin-side sequencer**: releasing results in `seq` order from Kotlin left the order the program saw up to thread scheduling. With the Rust turn disabled, both race tests failed on every run.
+
+## Amendments
+
+- **Run ids are separator-safe.** The session id in a run id has `\` and `:` escaped (`DurableRuns.runId`), so the run ids of a session `a` no longer include those of a session `a:b`. A session id without either character gives the same run id as before.
+- **Call keys carry the journal's generation.** A durable call key is `<runId>:<generation>:<callId>`, where the generation comes from the journal header's random seed. Deleting a run and running it again starts a new journal, so a tool deduping on the call key doesn't mistake the new run's calls for the deleted run's. Replaying an existing journal needs no change: records are matched by call id, not by key.
+- **A fenced-out execution of a finished run returns its recorded result.** A finished journal takes no more writes, so an execution whose explicit epoch is too low (after an operator abandoned the run, or Temporal restarted attempt numbers) returns the run's output instead of failing.

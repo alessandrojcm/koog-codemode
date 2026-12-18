@@ -17,12 +17,20 @@ A tool call of a **program run** whose tool returned before the run ended, with 
 _Avoid_: partial result
 
 **Run id**:
-The identity of one **program run**, unique per `run_code` call: `<sessionId>:<run_code tool-call id>`.
+The identity of one **program run**, unique per `run_code` call: the session id, with `\` and `:` escaped, then `:` and the `run_code` tool-call id (`DurableRuns.runId`).
 _Avoid_: execution id, workflow id, session id
 
+**Generation**:
+Which of the **journals** a **run id** has had: drawn at random when the journal is created, so a run deleted and run again gets a new one.
+_Avoid_: version, incarnation
+
 **Call key**:
-`<runId>:<callId>`, the stable identity of one tool call within a **program run**; also its idempotency key.
+`<runId>:<generation>:<callId>` in a durable **program run**, the stable identity of one tool call within it; also its idempotency key, which a **call-key ledger** dedupes on.
 _Avoid_: tool call id, request id
+
+**Call-key ledger**:
+Where a tool with side effects records each call's result by **call key**, so that a call made again on recovery gets the first result instead of repeating the effect.
+_Avoid_: idempotency cache, effect log
 
 **Journal**:
 The append-only record of a **program run**'s delivered tool results, in **delivery order**; the run's source of truth.

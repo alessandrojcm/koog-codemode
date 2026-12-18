@@ -11,6 +11,7 @@ import ai.koog.serialization.kotlinx.KotlinxSerializer
 import ai.koog.serialization.typeToken
 import dev.alessandrojcm.codemode.durable.CallResult
 import dev.alessandrojcm.codemode.durable.DurableProgramRun
+import dev.alessandrojcm.codemode.durable.DurableRuns
 import dev.alessandrojcm.codemode.durable.FencedOutException
 import dev.alessandrojcm.codemode.durable.InMemoryJournalStore
 import dev.alessandrojcm.codemode.durable.JournalHeader
@@ -39,6 +40,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.seconds
 
 /**
@@ -249,11 +251,33 @@ class DurableCodeModeTest {
             val steps = Steps()
             val environment = StepsEnvironment(steps)
 
-            val _ = runDurably(parallelProgram, steps, InMemoryJournalStore(), "keyed", environment)
+            val store = InMemoryJournalStore()
+            val _ = runDurably(parallelProgram, steps, store, "keyed", environment)
 
-            val expected = (0..3).map { "keyed:$it" }
+            val generation = checkNotNull(store.read("keyed")).header.generation
+            val expected = (0..3).map { "keyed:$generation:$it" }
             assertEquals(expected, steps.keys.sorted())
             assertEquals(expected, environment.callIds.sorted())
+        }
+
+    @Test
+    fun `a run deleted and run again makes its calls under call keys of a new generation`() =
+        runTest {
+            val steps = Steps()
+            val store = InMemoryJournalStore()
+            val _ = runDurably(parallelProgram, steps, store, "again")
+            val first = checkNotNull(store.read("again")).header.generation
+
+            assertTrue(DurableRuns(store).delete("again"))
+            val _ = runDurably(parallelProgram, steps, store, "again")
+
+            val second = checkNotNull(store.read("again")).header.generation
+            assertNotEquals(first, second)
+            assertEquals(
+                ((0..3).map { "again:$first:$it" } + (0..3).map { "again:$second:$it" }).sorted(),
+                steps.keys.sorted(),
+                "a tool deduping on the call key runs the new run's calls",
+            )
         }
 
     /** Starts the slow call first, so a replay answering in call order would make it win. */

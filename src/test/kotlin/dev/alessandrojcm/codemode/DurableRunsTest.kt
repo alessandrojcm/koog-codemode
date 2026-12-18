@@ -6,8 +6,10 @@ import dev.alessandrojcm.codemode.durable.DurableRuns
 import dev.alessandrojcm.codemode.durable.FencedOutException
 import dev.alessandrojcm.codemode.durable.InMemoryJournalStore
 import dev.alessandrojcm.codemode.durable.InMemorySnapshotStore
+import dev.alessandrojcm.codemode.durable.Journal
 import dev.alessandrojcm.codemode.durable.JournalHeader
 import dev.alessandrojcm.codemode.durable.JournalRecord
+import dev.alessandrojcm.codemode.durable.JournalStore
 import dev.alessandrojcm.codemode.durable.ProgramSnapshot
 import dev.alessandrojcm.codemode.durable.programHash
 import kotlinx.coroutines.test.runTest
@@ -33,9 +35,12 @@ class DurableRunsTest {
     private val runs = DurableRuns(journal, snapshots)
     private val environment = RecordingEnvironment(Arithmetic())
 
-    /** Runs [PROGRAM] durably as [runId], as the session's next agent run would. */
-    private suspend fun execute(runId: String): ProgramResult =
-        withContext(CodeModeEnvironment(environment) + DurableProgramRun(journal, runId)) {
+    /** Runs [PROGRAM] durably as [runId], as the session's next agent run would, at [epoch] (`null` for the next). */
+    private suspend fun execute(
+        runId: String,
+        epoch: Long? = null,
+    ): ProgramResult =
+        withContext(CodeModeEnvironment(environment) + DurableProgramRun(journal, runId, epoch)) {
             CodeModeTool(tools).run(CodeModeTool.Args(PROGRAM))
         }
 
@@ -134,5 +139,74 @@ class DurableRunsTest {
             assertEquals(setOf("old:running", "new:finished"), journal.runIds("").toSet())
             assertEquals(1, runs.deleteFinished(cutoff + 1.milliseconds))
             assertEquals(listOf("old:running"), journal.runIds(""))
+        }
+
+    @Test
+    fun `runsOf tells sessions apart whatever their ids hold`() =
+        runTest {
+            val sessions = listOf("a", "a:b", "a\\", "a\\:b", "a:", ":")
+            sessions.forEach { session -> val _ = execute(DurableRuns.runId(session, "call-1")) }
+
+            sessions.forEach { session ->
+                assertEquals(
+                    listOf(DurableRuns.runId(session, "call-1")),
+                    runs.runsOf(session).map { it.runId },
+                    "runsOf(\"$session\")",
+                )
+            }
+            assertEquals("order-42:call-1", DurableRuns.runId("order-42", "call-1"), "a plain session id is kept")
+            assertEquals("a\\:b:c", DurableRuns.runId("a:b", "c"))
+        }
+
+    @Test
+    fun `an execution whose explicit epoch an abandon overtook still gets the abandoned result`() =
+        runTest {
+            // A supervisor numbering its attempts ran attempt 1; an operator abandoned the run, taking epoch 2.
+            val header = JournalHeader("s:call-1", programHash(PROGRAM, tools), seed = 1, startEpochMs = 0)
+            val _ = journal.acquire(header, epoch = 1)
+            assertTrue(runs.abandon("s:call-1"))
+            assertEquals(2, journal.read("s:call-1")?.epoch)
+
+            val failure = assertIs<ProgramResult.Failure>(execute("s:call-1", epoch = 2))
+
+            assertEquals(DurableRuns.ABANDONED, failure.kind)
+            assertEquals(emptyList(), environment.calls.toList())
+        }
+
+    @Test
+    fun `an abandon that a delete overtakes leaves no run behind`() =
+        runTest {
+            val _ = died("s:call-1")
+            // The run finishes and is deleted between the abandon's read and its acquire.
+            val racing =
+                object : JournalStore by journal {
+                    var raced = false
+
+                    override suspend fun read(runId: String): Journal? =
+                        journal.read(runId).also {
+                            if (!raced) {
+                                raced = true
+                                journal.finish(runId, checkNotNull(it).epoch, "{}")
+                                val _ = journal.delete(runId)
+                            }
+                        }
+                }
+
+            assertFalse(DurableRuns(racing, snapshots).abandon("s:call-1"))
+
+            assertNull(journal.read("s:call-1"), "the journal the abandon's acquire created is gone")
+            assertEquals(ProgramResult.Success(JsonPrimitive(5)), execute("s:call-1"))
+            assertEquals(1, journal.read("s:call-1")?.epoch)
+        }
+
+    @Test
+    fun `deleteFinished deletes the deleted runs' snapshots`() =
+        runTest {
+            val _ = execute("s:call-1")
+            snapshots.put(ProgramSnapshot("s:call-1", "build", delivered = 1, bytes = byteArrayOf(1)))
+
+            assertEquals(1, runs.deleteFinished(Instant.DISTANT_FUTURE))
+
+            assertNull(snapshots.latest("s:call-1", "build"))
         }
 }

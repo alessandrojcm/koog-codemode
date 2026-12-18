@@ -8,9 +8,12 @@ import ai.koog.agents.core.tools.reflect.ToolSet
 import ai.koog.agents.core.tools.validateNotNull
 import ai.koog.serialization.typeToken
 import dev.alessandrojcm.codemode.CodeModeTool
+import dev.alessandrojcm.codemode.durable.CallKeyLedger
+import dev.alessandrojcm.codemode.durable.InMemoryCallKeyLedger
+import dev.alessandrojcm.codemode.durable.once
 import kotlinx.serialization.Serializable
 import java.util.Locale
-import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
 
 private const val DEFAULT_CURRENCY = "EUR"
 
@@ -93,7 +96,7 @@ class MoneyTransferTools : ToolSet {
     }
 }
 
-/** One applied transfer, keyed by its call key so a durable replay cannot apply it twice. */
+/** One transfer sent, with the call key of the `sendMoney` call that sent it. */
 data class Transfer(
     val callKey: String,
     val senderId: Int,
@@ -103,43 +106,41 @@ data class Transfer(
 )
 
 /**
- * The idempotency store behind [SendMoneyTool]: a transfer's effect is applied at most once per call key, and a
- * repeated call key gets the reply the first call got, so a program that makes the call again after a crash sees the
- * same result. In a real system this is a table keyed by the call key, written in the same transaction as the
- * payment; here it is an in-process map that every agent instance of a session shares, as they share the journal
- * store.
+ * The payment system behind [SendMoneyTool]: it sends a transfer at most once per call key, through [calls], the
+ * library's [CallKeyLedger], so that a repeated call key gets the reply the first call got and a program that makes the
+ * call again after a crash sees the same result. In a real system the ledger is a table keyed by the call key, written
+ * in the same transaction as the payment; here both are in process, shared by every agent instance of a session, as
+ * they share the journal store.
  */
-class TransferLedger {
-    private class Entry(
-        val transfer: Transfer,
-        val reply: String,
-    )
+class Payments(
+    private val calls: CallKeyLedger = InMemoryCallKeyLedger(),
+) {
+    private val sent = ConcurrentLinkedQueue<Transfer>()
 
-    private val entries = ConcurrentHashMap<String, Entry>()
-
-    /**
-     * Applies [transfer] with [apply] unless its call key already has; returns the reply of the call that applied it.
-     * Concurrent calls with one key apply it once.
-     */
-    fun applyOnce(
+    /** Sends [transfer], unless its call key has sent one already; returns the reply of the call that sent it. */
+    suspend fun send(
         transfer: Transfer,
-        apply: () -> String,
-    ): String = entries.computeIfAbsent(transfer.callKey) { Entry(transfer, apply()) }.reply
+        reply: () -> String,
+    ): String =
+        calls.once(transfer.callKey) {
+            sent += transfer
+            reply()
+        }
 
-    /** The transfers applied so far. */
-    val applied: List<Transfer> get() = entries.values.map { it.transfer }
+    /** The transfers sent so far. */
+    val applied: List<Transfer> get() = sent.toList()
 }
 
 /**
  * The one effectful transfer tool. It reads its call key from [ToolCallMetadata] under [CodeModeTool.CALL_KEY] and
- * records the transfer in [ledger] at most once per key, so that a durable program run that repeats the call after a
- * crash does not send the money twice.
+ * sends the transfer through [payments] at most once per key, so that a durable program run that repeats the call
+ * after a crash does not send the money twice.
  *
  * Reading the call key needs a [ToolBase]: Koog's `@Tool` methods and [Tool] subclasses do not receive the call's
  * metadata.
  */
 class SendMoneyTool(
-    private val ledger: TransferLedger,
+    private val payments: Payments,
 ) : ToolBase<SendMoneyTool.Args, String>(
         typeToken<Args>(),
         typeToken<String>(),
@@ -181,11 +182,11 @@ class SendMoneyTool(
             return "REQUIRES_CONFIRMATION: $summary"
         }
         val callKey =
-            checkNotNull(metadata[CodeModeTool.CALL_KEY] as? String) {
+            checkNotNull(CodeModeTool.callKeyOf(metadata)) {
                 "sendMoney runs only in a code-mode program, which gives each call a call key"
             }
         val transfer = Transfer(callKey, args.senderId, args.amount, args.recipientId, args.purpose)
-        // In a real system the payment API call goes here, inside the ledger's once-per-key guard.
-        return ledger.applyOnce(transfer) { "Money was sent. $summary" }
+        // In a real system the payment API call goes here, inside the once-per-key guard.
+        return payments.send(transfer) { "Money was sent. $summary" }
     }
 }

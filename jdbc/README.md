@@ -53,7 +53,7 @@ dependencies {
 
 ## Tests
 
-Both stores pass the library's contract suites (`JournalStoreContract`, `SnapshotStoreContract`), and further tests
-cover nodes racing with separate pools, lock ordering, timeouts and failed commits. The tests run a real PostgreSQL
+Both stores pass the library's contract suites (`JournalStoreContract`, `JournalStoreNodesContract` with a pool per
+node, `SnapshotStoreContract`), and further tests cover lock ordering, timeouts and failed commits. The tests run a real PostgreSQL
 from [zonky's embedded binaries](https://github.com/zonkyio/embedded-postgres), with no Docker and no network: macOS
 (Apple silicon and Intel), Linux x64 and Windows x64.

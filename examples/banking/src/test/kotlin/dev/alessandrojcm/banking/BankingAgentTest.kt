@@ -99,12 +99,12 @@ class BankingAgentTest {
     @Test
     fun `a transfer is routed to code mode, where one program finds the recipient and sends the money`() =
         runTest {
-            val ledger = TransferLedger()
+            val payments = Payments()
             val toolsOffered = mutableListOf<List<String>>()
             val toolsStarted = ConcurrentLinkedQueue<String>()
 
             val result =
-                bankingAgent(transferLLM(), model, ledger = ledger) {
+                bankingAgent(transferLLM(), model, payments = payments) {
                     handleEvents {
                         onLLMCallStarting { event -> toolsOffered += event.tools.map { it.name } }
                         onToolCallStarting { toolsStarted += it.toolName }
@@ -117,7 +117,7 @@ class BankingAgentTest {
             assertEquals(listOf(CodeModeTool.NAME, "getContacts", "sendMoney"), toolsStarted.toList())
             // Without DurableCodeMode a program run's id is random, so only the call key's tail is predictable:
             // sendMoney is the program's second call, call id 1.
-            val transfer = ledger.applied.single()
+            val transfer = payments.applied.single()
             assertTrue(transfer.callKey.endsWith(":1"), transfer.callKey)
             assertEquals(Transfer(transfer.callKey, USER_ID, 25.0, 100, "Concert tickets"), transfer)
         }
@@ -186,7 +186,7 @@ class BankingAgentTest {
     fun `a transfer interrupted after it was applied is not applied again when the supervisor retries`() =
         runTest {
             val journal = InMemoryJournalStore()
-            val ledger = TransferLedger()
+            val payments = Payments()
             val llmCalls = AtomicInteger()
             val sendMoneyRuns = ConcurrentLinkedQueue<String>()
             val reports = ConcurrentLinkedQueue<ProgramRunReport>()
@@ -195,7 +195,7 @@ class BankingAgentTest {
                     executor = transferLLM(),
                     model = model,
                     params = LLMParams(temperature = 0.0),
-                    ledger = ledger,
+                    payments = payments,
                     durability =
                         BankingDurability(
                             journal = CrashesAfterFirstSendMoney(journal),
@@ -213,10 +213,10 @@ class BankingAgentTest {
             val answer = LocalSupervisor(maxAttempts = 2).run(banking.supervised, SESSION, TRANSFER_REQUEST)
 
             assertEquals(TRANSFER_ANSWER, answer)
-            // sendMoney ran in both attempts, with the same call key, and the ledger applied it once.
+            // sendMoney ran in both attempts, with the same call key, and the payments sent it once.
             assertEquals(2, sendMoneyRuns.size)
             assertEquals(1, sendMoneyRuns.toSet().size, "both runs carry the same call key: $sendMoneyRuns")
-            assertEquals(sendMoneyRuns.first(), ledger.applied.single().callKey)
+            assertEquals(sendMoneyRuns.first(), payments.applied.single().callKey)
             // The retry resumed from the checkpoint: no new classification and no new program, just the result.
             assertEquals(3, llmCalls.get(), "classify + program on attempt 1, send results on attempt 2")
             // The second attempt replayed getContacts from the journal and ran only sendMoney live.

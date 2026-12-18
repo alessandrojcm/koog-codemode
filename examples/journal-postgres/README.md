@@ -38,10 +38,10 @@ Node A:
 Node A, session invoices-2026-12
   journal of invoices-2026-12:call-1: none
   ledger: 0 charges
-  charge ada 1200 -> rcpt-1 (charged; key invoices-2026-12:call-1:0)
-  charge grace 800 -> rcpt-2 (charged; key invoices-2026-12:call-1:1)
-  charge alan 1500 -> rcpt-3 (charged; key invoices-2026-12:call-1:2)
-  charge edsger 300 -> rcpt-4 (charged; key invoices-2026-12:call-1:3)
+  charge ada 1200 -> rcpt-1 (charged; key invoices-2026-12:call-1:7c1e0a9b42d5f8e3:0)
+  charge grace 800 -> rcpt-2 (charged; key invoices-2026-12:call-1:7c1e0a9b42d5f8e3:1)
+  charge alan 1500 -> rcpt-3 (charged; key invoices-2026-12:call-1:7c1e0a9b42d5f8e3:2)
+  charge edsger 300 -> rcpt-4 (charged; key invoices-2026-12:call-1:7c1e0a9b42d5f8e3:3)
   snapshot stored after 2 results
   node A dies (exit 137) before the program gets rcpt-4
 ```
@@ -52,15 +52,15 @@ Node B:
 Node B, session invoices-2026-12
   journal of invoices-2026-12:call-1: epoch 1, 3 records, unfinished
   ledger: 4 charges
-  charge edsger 300 -> rcpt-4 (already charged by node A, same receipt; key invoices-2026-12:call-1:3)
-  charge barbara 950 -> rcpt-5 (charged; key invoices-2026-12:call-1:4)
+  charge edsger 300 -> rcpt-4 (already charged by node A, same receipt; key invoices-2026-12:call-1:7c1e0a9b42d5f8e3:3)
+  charge barbara 950 -> rcpt-5 (charged; key invoices-2026-12:call-1:7c1e0a9b42d5f8e3:4)
   program run invoices-2026-12:call-1, epoch 2: resumed from the snapshot after 2 results; replayed 1 from the journal, ran 2 live
 < Charged 5 invoices: rcpt-1, rcpt-2, rcpt-3, rcpt-4, rcpt-5.
 LLM calls on node B: 1
 Ledger:
-  rcpt-1: ada 1200, charged by node A (key invoices-2026-12:call-1:0)
+  rcpt-1: ada 1200, charged by node A (key invoices-2026-12:call-1:7c1e0a9b42d5f8e3:0)
   ...
-  rcpt-5: barbara 950, charged by node B (key invoices-2026-12:call-1:4)
+  rcpt-5: barbara 950, charged by node B (key invoices-2026-12:call-1:7c1e0a9b42d5f8e3:4)
 ```
 
 B restores the agent graph from A's last checkpoint, so it never asks the LLM for the program. It acquires the

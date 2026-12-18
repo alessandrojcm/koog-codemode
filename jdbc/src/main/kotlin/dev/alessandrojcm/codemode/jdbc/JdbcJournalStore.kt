@@ -38,10 +38,11 @@ import javax.sql.DataSource
  *   … FROM owner`. No row, no insert.
  * - [finish] is `UPDATE … SET output = ? WHERE run_id = ? AND epoch = ? AND output IS NULL`.
  * - [delete] is `DELETE … WHERE run_id = ? AND output IS NOT NULL`; the records go with the run row (`ON DELETE
- *   CASCADE`). A finished run takes no more writes, so no owner can race it.
+ *   CASCADE`). A finished run takes no more writes, so no owner can race it. [deleteFinished] is one such `DELETE …
+ *   RETURNING run_id` for every run of a prefix that finished and started before the cutoff.
  *
- * [runIds] compares the prefix with `starts_with(run_id, ?)` (PostgreSQL 11 or later), which treats no character as a
- * wildcard. It scans the runs table: it is for operators, not for a hot path.
+ * [runIds] and [deleteFinished] compare the prefix with `starts_with(run_id, ?)` (PostgreSQL 11 or later), which treats
+ * no character as a wildcard. They scan the runs table: they are for operators, not for a hot path.
  *
  * At READ COMMITTED, which the store sets for its own transactions whatever the pool's default, a statement that waits
  * on a row lock rechecks its `WHERE` against the row as the other transaction committed it. So an append or finish
@@ -192,6 +193,22 @@ public class JdbcJournalStore(
                 connection.state(runId) == null -> false
                 else -> error("Program run $runId has not finished; abandon it before deleting it")
             }
+        }
+
+    override suspend fun deleteFinished(
+        prefix: String,
+        startedBeforeEpochMs: Long,
+    ): List<String> =
+        dataSource.transaction(dispatcher) { connection ->
+            connection
+                .prepareStatement(
+                    "DELETE FROM $runs WHERE starts_with(run_id, ?) AND output IS NOT NULL AND start_epoch_ms < ? " +
+                        "RETURNING run_id",
+                ).use { statement ->
+                    statement.bind(prefix, startedBeforeEpochMs).executeQuery().use { rows ->
+                        buildList { while (rows.next()) add(rows.getString("run_id")) }
+                    }
+                }
         }
 
     /** Inserts [header]'s run at [epoch], or applies [onConflict] (`r` is the existing row). True if a row changed. */
