@@ -64,6 +64,9 @@ import kotlin.time.Clock
  * With [snapshots], the run also saves a [snapshot][ProgramSnapshot] of its VM each time [snapshotEvery] more results
  * have been delivered, and a recovery resumes from the latest one instead of replaying the whole journal (ADR 0003).
  * Snapshots only save time; the journal stays the source of truth:
+ * - The count is not exact. Once [snapshotEvery] more results have been delivered, the run is stopped at its next
+ *   step boundary, and results delivered meanwhile are in the snapshot too. A stop psychoscript refuses skips that
+ *   snapshot, and the run asks again [snapshotEvery] results later.
  * - A snapshot is saved only after every result it covers is journaled, and in the background: the run doesn't wait
  *   for [SnapshotStore.put]. Taking one stops the run at its next step boundary and resumes it in place, which costs
  *   about a fifth of a millisecond for a small program and grows with its state: about half a millisecond for 75 KB.
@@ -77,7 +80,7 @@ import kotlin.time.Clock
  * @property runId the program run's identity, unique per `run_code` call.
  * @property epoch the epoch to acquire the run with; `null` takes the next one.
  * @property snapshots where the run's snapshots go; `null` takes none, and recovery always replays the whole journal.
- * @property snapshotEvery how many results are delivered between two snapshots; must be positive.
+ * @property snapshotEvery how many results are delivered before the run asks for the next snapshot; must be positive.
  */
 public class DurableProgramRun(
     public val store: JournalStore,

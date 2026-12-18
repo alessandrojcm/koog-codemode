@@ -55,7 +55,7 @@ import kotlin.coroutines.cancellation.CancellationException
  * - Its **epoch** is the [Attempt.epoch] in the agent run's coroutine context, which a
  *   [Supervisor][dev.alessandrojcm.codemode.supervision.Supervisor] puts there; without one, or when it is `null`, each
  *   execution takes the run's next epoch.
- * - With [snapshots], it saves a snapshot every [snapshotEvery] delivered results and a recovery resumes from the
+ * - With [snapshots], it saves a snapshot about every [snapshotEvery] delivered results and a recovery resumes from the
  *   latest one, replaying only the journal records after it (see [DurableProgramRun]).
  * - Its program's calls are tied to the code-mode call in Koog's events, spans and metadata, as
  *   [CodeModeTracing][dev.alessandrojcm.codemode.CodeModeTracing] ties them; installing both does no harm.
@@ -99,7 +99,10 @@ public class DurableCodeMode private constructor(
          */
         public var snapshots: SnapshotStore? = null
 
-        /** How many results a program run delivers between two snapshots; must be positive. */
+        /**
+         * How many results a program run delivers before it asks for the next snapshot; must be positive. A snapshot
+         * may cover more (see [DurableProgramRun]).
+         */
         public var snapshotEvery: Int = DurableProgramRun.DEFAULT_SNAPSHOT_EVERY
 
         internal val listeners = mutableListOf<ProgramRunListener>()

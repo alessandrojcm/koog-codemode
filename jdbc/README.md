@@ -11,6 +11,17 @@ val journals = JdbcJournalStore(dataSource)
 val snapshots = JdbcSnapshotStore(dataSource)
 ```
 
+These stores hold program runs only. Koog's `Persistence` checkpoints need a shared store too; on the same database,
+use Koog's `PostgresPersistenceStorageProvider` (module `ai.koog:agents-features-sql`):
+
+```kotlin
+val checkpoints = PostgresPersistenceStorageProvider(Database.connect(dataSource)) // Exposed's Database
+checkpoints.migrate() // creates agent_checkpoints
+installDurableCodeMode(DurableStorage(journals, checkpoints, snapshots))
+```
+
+[`examples/journal-postgres`](../examples/journal-postgres) wires all three this way.
+
 ## Tables
 
 `JdbcSchema.ddl(prefix)` creates three tables, named with a prefix (`codemode_` by default, optionally
@@ -55,6 +66,6 @@ dependencies {
 ## Tests
 
 Both stores pass the library's contract suites (`JournalStoreContract`, `JournalStoreNodesContract` with a pool per
-node, `SnapshotStoreContract`), and further tests cover lock ordering, timeouts and failed commits. The tests run a real PostgreSQL
-from [zonky's embedded binaries](https://github.com/zonkyio/embedded-postgres), with no Docker and no network: macOS
+node, `SnapshotStoreContract`), and further tests cover lock ordering, timeouts and failed commits. The tests run a
+real PostgreSQL from [zonky's embedded binaries](https://github.com/zonkyio/embedded-postgres), with no Docker and no network: macOS
 (Apple silicon and Intel), Linux x64 and Windows x64.
