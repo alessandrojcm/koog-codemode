@@ -3,9 +3,9 @@ package dev.alessandrojcm.calculator.compare
 import ai.koog.agents.features.eventHandler.feature.handleEvents
 import ai.koog.utils.io.use
 import dev.alessandrojcm.calculator.CalculatorMode
-import dev.alessandrojcm.calculator.OpenCodeGo
 import dev.alessandrojcm.calculator.RunStats
 import dev.alessandrojcm.calculator.calculatorAgent
+import dev.alessandrojcm.examples.support.OpenCodeGo
 import java.util.Locale
 import kotlin.time.Duration
 import kotlin.time.DurationUnit
