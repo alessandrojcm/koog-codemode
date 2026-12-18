@@ -4,20 +4,9 @@ import ai.koog.agents.core.agent.AIAgent
 import ai.koog.agents.core.agent.GraphAIAgent
 import ai.koog.agents.core.agent.config.AIAgentConfig
 import ai.koog.agents.core.agent.entity.AIAgentGraphStrategy
-import ai.koog.agents.core.dsl.builder.AIAgentNodeDelegate
-import ai.koog.agents.core.dsl.builder.AIAgentSubgraphBuilderBase
 import ai.koog.agents.core.dsl.builder.strategy
 import ai.koog.agents.core.dsl.builder.subgraph
-import ai.koog.agents.core.dsl.extension.ReceivedToolResults
-import ai.koog.agents.core.dsl.extension.ToolCalls
-import ai.koog.agents.core.dsl.extension.nodeLLMRequest
 import ai.koog.agents.core.dsl.extension.nodeLLMRequestStructured
-import ai.koog.agents.core.dsl.extension.nodeLLMSendToolResults
-import ai.koog.agents.core.dsl.extension.onTextMessage
-import ai.koog.agents.core.dsl.extension.onToolCalls
-import ai.koog.agents.core.tools.ToolRegistry
-import ai.koog.agents.snapshot.feature.Persistence
-import ai.koog.agents.snapshot.providers.PersistenceStorageProvider
 import ai.koog.prompt.dsl.prompt
 import ai.koog.prompt.executor.model.PromptExecutor
 import ai.koog.prompt.executor.model.StructureFixingParser
@@ -25,12 +14,10 @@ import ai.koog.prompt.llm.LLModel
 import ai.koog.prompt.params.LLMParams
 import ai.koog.utils.io.use
 import dev.alessandrojcm.codemode.CodeModeTool
-import dev.alessandrojcm.codemode.codeModeToolSelection
-import dev.alessandrojcm.codemode.durable.DurableCodeMode
-import dev.alessandrojcm.codemode.durable.JournalStore
+import dev.alessandrojcm.codemode.durable.DurableStorage
 import dev.alessandrojcm.codemode.durable.ProgramRunListener
-import dev.alessandrojcm.codemode.durable.SnapshotStore
-import dev.alessandrojcm.codemode.nodeExecuteToolsInCodeMode
+import dev.alessandrojcm.codemode.durable.installDurableCodeMode
+import dev.alessandrojcm.codemode.subgraphWithCodeMode
 import dev.alessandrojcm.codemode.supervision.SupervisedAgent
 import kotlinx.serialization.builtins.serializer
 
@@ -44,20 +31,16 @@ private val SYSTEM_PROMPT =
     """
     You are a banking assistant interacting with a user (userId=123).
     Your goal is to understand the user's request and determine whether it can be fulfilled using the available tools.
-    Do all of your work by writing a single program for the ${CodeModeTool.NAME} tool that calls the tools, then answer
-    with its result. If the task cannot be performed with the tools available, respond with "Can't perform the task."
+    Do all of your work by writing a single program for the code-mode tool you are given, which calls the tools, then
+    answer with its result. If the task cannot be performed with the tools available, respond with "Can't perform the
+    task."
     """.trimIndent()
 
-/**
- * The one [CodeModeTool] whose program calls every leaf tool. Its name is a fixed constant, and Koog resolves tools by
- * name, so two code-mode tools with different tool sets cannot coexist in one registry; the classifier uses structured
- * output (no tools), so one program covers both subgraphs. The mock executor builds a second instance with the same
- * descriptor, since it must encode the `run_code` tool call without running the agent's own.
- */
-internal fun bankingCodeModeTool(sendMoney: SendMoneyTool = SendMoneyTool(Payments())): CodeModeTool =
-    CodeModeTool(
-        MoneyTransferTools().asTools() + sendMoney + TransactionAnalysisTools().asTools(),
-    )
+/** The transfers subgraph's code-mode tool, whose programs look up contacts and send money. */
+internal const val TRANSFER_CODE = "run_transfer_code"
+
+/** The analysis subgraph's code-mode tool, whose programs read transactions: they can't send money. */
+internal const val ANALYSIS_CODE = "run_analysis_code"
 
 /**
  * Builds a code-mode banking agent: a routing graph that classifies the request as a transfer or an analysis, then runs
@@ -76,8 +59,8 @@ fun bankingAgent(
     payments: Payments = Payments(),
     installFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
 ): GraphAIAgent<String, String> {
-    val sendMoney = SendMoneyTool(payments)
-    val codeMode = bankingCodeModeTool(sendMoney)
+    val transfers = CodeModeTool(MoneyTransferTools().asTools() + SendMoneyTool(payments), name = TRANSFER_CODE)
+    val analysis = CodeModeTool(TransactionAnalysisTools().asTools(), name = ANALYSIS_CODE)
     return AIAgent(
         promptExecutor = executor,
         agentConfig =
@@ -86,14 +69,8 @@ fun bankingAgent(
                 model = model,
                 maxAgentIterations = MAX_AGENT_ITERATIONS,
             ),
-        strategy = bankingStrategy(codeMode, model),
-        toolRegistry =
-            ToolRegistry {
-                tools(MoneyTransferTools())
-                tool(sendMoney)
-                tools(TransactionAnalysisTools())
-                tool(codeMode)
-            },
+        strategy = bankingStrategy(transfers, analysis, model),
+        toolRegistry = transfers.toolRegistry + analysis.toolRegistry,
         installFeatures = installFeatures,
     )
 }
@@ -115,10 +92,12 @@ internal fun analysisTask(request: ClassifiedBankRequest): String =
 
 /**
  * The routing graph: classify the request, then run the transfers or the transaction-analysis subgraph. Both leaf
- * subgraphs are in code mode; the classifier uses structured output and no tools.
+ * subgraphs are in code mode, each with its own code-mode tool, so an analysis program can't send money; the
+ * classifier uses structured output and no tools.
  */
 private fun bankingStrategy(
-    codeMode: CodeModeTool,
+    transfers: CodeModeTool,
+    analysis: CodeModeTool,
     model: LLModel,
 ): AIAgentGraphStrategy<String, String> =
     strategy<String, String>("banking") {
@@ -144,14 +123,8 @@ private fun bankingStrategy(
                 edge(requestClassification forwardTo nodeFinish transformed { it.getOrThrow().data })
             }
 
-        val transfer by
-            subgraph<String, String>(toolSelectionStrategy = codeModeToolSelection(codeMode)) {
-                toolLoop(nodeExecuteToolsInCodeMode())
-            }
-        val analysis by
-            subgraph<String, String>(toolSelectionStrategy = codeModeToolSelection(codeMode)) {
-                toolLoop(nodeExecuteToolsInCodeMode())
-            }
+        val transfer by subgraphWithCodeMode(transfers, "transfer")
+        val analyze by subgraphWithCodeMode(analysis, "analysis")
 
         edge(nodeStart forwardTo classify)
         edge(
@@ -160,47 +133,26 @@ private fun bankingStrategy(
                 transformed { transferTask(it) },
         )
         edge(
-            classify forwardTo analysis
+            classify forwardTo analyze
                 onCondition { it.requestType == RequestType.Analytics }
                 transformed { analysisTask(it) },
         )
         edge(transfer forwardTo nodeFinish)
-        edge(analysis forwardTo nodeFinish)
+        edge(analyze forwardTo nodeFinish)
     }
 
 /**
- * The code-mode loop, as in the calculator example: call the LLM, run the tools it asked for (one `run_code` program),
- * feed back the results, until it answers in text.
- */
-private fun AIAgentSubgraphBuilderBase<String, String>.toolLoop(
-    executeToolsNode: AIAgentNodeDelegate<ToolCalls, ReceivedToolResults>,
-) {
-    val callLLM by nodeLLMRequest()
-    val executeTools by executeToolsNode
-    val sendToolResults by nodeLLMSendToolResults()
-
-    edge(nodeStart forwardTo callLLM)
-    edge(callLLM forwardTo executeTools onToolCalls { true })
-    edge(callLLM forwardTo nodeFinish onTextMessage { true })
-    edge(executeTools forwardTo sendToolResults)
-    edge(sendToolResults forwardTo executeTools onToolCalls { true })
-    edge(sendToolResults forwardTo nodeFinish onTextMessage { true })
-}
-
-/**
- * Where a durable banking agent keeps its state: Koog's graph [checkpoints], and code mode's program [journal] and
- * interpreter [snapshots]. [onProgramRun] hears how each program run went (calls replayed, calls run live, failure).
+ * Where a durable banking agent keeps its state, Koog's graph checkpoints and code mode's program journals and
+ * snapshots, in [storage]; [onProgramRun] hears how each program run went (calls replayed, calls run live, failure).
  */
 class BankingDurability(
-    val journal: JournalStore,
-    val snapshots: SnapshotStore?,
-    val checkpoints: PersistenceStorageProvider<*>,
+    val storage: DurableStorage,
     val onProgramRun: ProgramRunListener = ProgramRunListener {},
 )
 
 /**
- * The durable banking agent: a [SupervisedAgent] a supervisor runs, with Koog's [Persistence] checkpointing the graph
- * and [DurableCodeMode] journaling each program run. Share [durability]'s stores and [payments] across every agent
+ * The durable banking agent: a [SupervisedAgent] a supervisor runs, with Koog's `Persistence` checkpointing the graph
+ * and `DurableCodeMode` journaling each program run. Share [durability]'s stores and [payments] across every agent
  * instance that may recover the same sessions, so a retry resumes the program instead of re-sending a transfer.
  */
 class DurableBanking(
@@ -220,16 +172,8 @@ class DurableBanking(
     /** A new agent instance sharing this durable storage. */
     fun agent(): GraphAIAgent<String, String> =
         bankingAgent(executor, model, params, payments) {
-            install(Persistence) {
-                storage = durability.checkpoints
-                enableAutomaticPersistence = true
-            }
-            install(DurableCodeMode) {
-                journal = durability.journal
-                snapshots = durability.snapshots
-                onProgramRun(durability.onProgramRun)
-            }
             installFeatures()
+            installDurableCodeMode(durability.storage) { onProgramRun(durability.onProgramRun) }
         }
 
     companion object {

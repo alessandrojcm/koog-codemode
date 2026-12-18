@@ -34,6 +34,8 @@ dependencies {
     testImplementation(kotlin("test"))
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.koog.agents.test)
+    // mockLLMProgram, to mock a code-mode call.
+    testImplementation(testFixtures(project(":")))
     // Persistence, for the durable test: a retried attempt resumes the graph from its last checkpoint.
     testImplementation(libs.koog.agents.features.snapshot)
     testRuntimeOnly(libs.logback.classic)

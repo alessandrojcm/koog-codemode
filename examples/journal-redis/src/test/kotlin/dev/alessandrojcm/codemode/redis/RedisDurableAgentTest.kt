@@ -9,6 +9,7 @@ import dev.alessandrojcm.codemode.redis.demo.RUN_CODE_CALL_ID
 import dev.alessandrojcm.codemode.redis.demo.SpellingAgent
 import dev.alessandrojcm.codemode.redis.demo.Steps
 import dev.alessandrojcm.codemode.redis.demo.WatchedSnapshotStore
+import dev.alessandrojcm.codemode.redis.demo.spellingStorage
 import dev.alessandrojcm.codemode.supervision.LocalSupervisor
 import dev.alessandrojcm.codemode.supervision.SupervisedSessionFailedException
 import kotlinx.coroutines.flow.first
@@ -47,7 +48,7 @@ class RedisDurableAgentTest {
         val journal = RedisJournalStore(connection, prefix)
         val snapshots = WatchedSnapshotStore(RedisSnapshotStore(connection, prefix))
         val steps = makeSteps(snapshots)
-        val agent = SpellingAgent(journal, snapshots, checkpoints, steps) { reports += it }
+        val agent = SpellingAgent(spellingStorage(journal, snapshots, checkpoints), steps) { reports += it }
     }
 
     @Test

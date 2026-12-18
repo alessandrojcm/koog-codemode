@@ -56,26 +56,27 @@ internal class RecordingEnvironment(
 class CodeModeToolTest {
     private val calculator = RecordingEnvironment(Arithmetic())
 
-    /** Runs [program] as [nodeExecuteToolsInCodeMode] would, with [environment] running its calls. */
+    /** Runs [program] as an agent would, with [environment] running its calls. */
     private suspend fun runProgram(
         program: String,
         toolSet: ToolSet,
         environment: AIAgentEnvironment = RecordingEnvironment(toolSet),
     ): String {
         val codeMode = CodeModeTool(toolSet.asTools())
-        return withContext(CodeModeEnvironment(environment)) {
-            codeMode.run(CodeModeTool.Args(program.trimIndent())).render()
-        }
+        return codeMode.runForResult(program.trimIndent(), environment).render()
     }
 
     private suspend fun run(program: String): String = runProgram(program, Arithmetic(), calculator)
 
     @Test
-    fun `refuses to run outside nodeExecuteToolsInCodeMode`() =
+    fun `refuses to run outside an agent run`() =
         runTest {
             val codeMode = CodeModeTool(Arithmetic().asTools())
 
-            val _ = assertFailsWith<IllegalStateException> { codeMode.execute(CodeModeTool.Args("return 1")) }
+            val _ =
+                assertFailsWith<IllegalStateException> {
+                    codeMode.execute(CodeModeTool.Args("return 1"), ToolCallMetadata.EMPTY)
+                }
         }
 
     @Test

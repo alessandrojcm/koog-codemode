@@ -1,26 +1,19 @@
 package dev.alessandrojcm.projectgen
 
-import ai.koog.agents.core.agent.AIAgent
-import ai.koog.agents.core.agent.config.AIAgentConfig
-import ai.koog.agents.core.agent.entity.ToolSelectionStrategy
-import ai.koog.agents.core.dsl.builder.strategy
-import ai.koog.agents.core.tools.ToolRegistry
 import ai.koog.agents.ext.agent.SubgraphWithTaskUtils
-import ai.koog.agents.ext.agent.subgraphWithTask
 import ai.koog.agents.features.eventHandler.feature.handleEvents
 import ai.koog.agents.testing.tools.getMockExecutor
-import ai.koog.prompt.dsl.prompt
 import ai.koog.prompt.executor.model.PromptExecutor
 import ai.koog.prompt.llm.LLMCapability
 import ai.koog.prompt.llm.LLMProvider
 import ai.koog.prompt.llm.LLModel
 import ai.koog.prompt.params.LLMParams
 import ai.koog.utils.io.use
-import dev.alessandrojcm.codemode.CodeModeTool
 import dev.alessandrojcm.codemode.durable.InMemoryCallKeyLedger
 import dev.alessandrojcm.codemode.durable.ProgramRunReport
 import dev.alessandrojcm.codemode.supervision.Attempt
 import dev.alessandrojcm.codemode.supervision.LocalSupervisor
+import dev.alessandrojcm.codemode.testing.mockLLMProgram
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.test.runTest
 import java.nio.file.Files
@@ -103,8 +96,7 @@ private class NodeCrash : Error("simulated node crash")
  */
 private fun projectLLM(): PromptExecutor =
     getMockExecutor {
-        // Only its name and argument encoding matter here, which every CodeModeTool shares.
-        val codeMode = CodeModeTool(emptyList())
+        val verifyCode = ProjectGeneratorAgent.VERIFY_CODE
         val finishText = SubgraphWithTaskUtils.finishTool<String>()
         val finishVerification = SubgraphWithTaskUtils.finishTool<Verification>()
         val incomplete = Verification(successful = false, feedback = "README.md has to be written")
@@ -112,13 +104,11 @@ private fun projectLLM(): PromptExecutor =
 
         // Durable code mode needs run_code calls with ids, and only Koog's exact matches give a mocked call its id:
         // onRequestContains drops it. So run_code answers each task's exact text.
-        mockLLMToolCall(codeMode, CodeModeTool.Args(GENERATE_PROGRAM), GENERATE_CALL_ID) onRequestEquals
-            generateTask(REQUEST)
+        mockLLMProgram(GENERATE_PROGRAM, GENERATE_CALL_ID) onRequestEquals generateTask(REQUEST)
         // Each verification gets a call id of its own: the same id would make it the same, finished, program run.
-        mockLLMToolCall(codeMode, CodeModeTool.Args(VERIFY_PROGRAM), "verify-1") onRequestEquals
-            verifyTask(JUST_GENERATED)
-        mockLLMToolCall(codeMode, CodeModeTool.Args(VERIFY_PROGRAM), "verify-2") onRequestEquals verifyTask(JUST_FIXED)
-        mockLLMToolCall(codeMode, CodeModeTool.Args(FIX_PROGRAM), "fix-1") onRequestEquals fixTask(incomplete.feedback)
+        mockLLMProgram(VERIFY_PROGRAM, "verify-1", verifyCode) onRequestEquals verifyTask(JUST_GENERATED)
+        mockLLMProgram(VERIFY_PROGRAM, "verify-2", verifyCode) onRequestEquals verifyTask(JUST_FIXED)
+        mockLLMProgram(FIX_PROGRAM, "fix-1") onRequestEquals fixTask(incomplete.feedback)
         // The finish calls need no id; they answer the programs' results.
         mockLLMToolCall(finishText, "Generated the app") onRequestContains "generation done"
         mockLLMToolCall(finishVerification, incomplete) onRequestContains "incomplete"
@@ -146,10 +136,13 @@ class ProjectGeneratorAgentTest {
             assertEquals(ANSWER, answer)
             assertEquals("# hello\n", root.resolve("README.md").readText())
             assertTrue(root.resolve("src/main/kotlin/Main.kt").exists())
-            // Each subgraph offers the LLM run_code and the finish tool, nothing else.
+            // Each subgraph offers the LLM its code-mode tool and the finish tool, nothing else.
             val offered = log.filter { it.startsWith("LLM call") }
             assertEquals(LLM_CALLS, offered.size)
-            assertTrue(offered.all { it.endsWith("[run_code, finalize_task_result]") }, "$offered")
+            val generateOrFix = "[run_code, finalize_task_result]"
+            val verify = "[${ProjectGeneratorAgent.VERIFY_CODE}, finalize_task_result]"
+            val expected = listOf(generateOrFix, verify, generateOrFix, verify).flatMap { listOf(it, it) }
+            assertEquals(expected, offered.map { it.substringAfter("offering ") }, "$offered")
             // The program as the LLM wrote it, and each of its calls as a tool call of its own.
             assertTrue("run_code program:\n$GENERATE_PROGRAM" in log, "$log")
             assertEquals(EFFECTS.size, log.count { it.startsWith("  create_") && " -> " !in it })
@@ -203,42 +196,29 @@ class ProjectGeneratorAgentTest {
         }
 
     @Test
-    fun `Koog's own subgraphWithTask can't run run_code, so the LLM only reads an error`() =
+    fun `a verification program can't change the project, since its code-mode tool only reads and runs commands`() =
         runTest {
-            val tools = ProjectGeneratorTools(root, InMemoryCallKeyLedger())
-            val codeMode = CodeModeTool(tools.all)
-            val executor =
-                getMockExecutor {
-                    mockLLMToolCall(codeMode, CodeModeTool.Args(GENERATE_PROGRAM), GENERATE_CALL_ID) onRequestContains
-                        "Generate the project"
-                    mockLLMToolCall(SubgraphWithTaskUtils.finishTool<String>(), "gave up", "finish-1") onRequestContains
-                        "nodeExecuteToolsInCodeMode"
-                    mockLLMAnswer("unexpected request").asDefaultResponse
-                }
-            val failures = ConcurrentLinkedQueue<String>()
-            val koogStrategy =
-                strategy<String, String>("koog-subgraph-with-task") {
-                    val generate by subgraphWithTask<String, String>(
-                        toolSelectionStrategy = ToolSelectionStrategy.Tools(listOf(codeMode.descriptor)),
-                    ) { generateTask(it) }
-                    nodeStart then generate then nodeFinish
-                }
+            val agent = ProjectGeneratorAgent(Llm(verifyWritesLLM(), model, LLMParams()), root)
 
-            val answer =
-                AIAgent(
-                    promptExecutor = executor,
-                    agentConfig = AIAgentConfig(prompt("koog") {}, model, maxAgentIterations = 20),
-                    strategy = koogStrategy,
-                    toolRegistry =
-                        ToolRegistry {
-                            tools(tools.all)
-                            tool(codeMode)
-                        },
-                    installFeatures = { handleEvents { onToolCallFailed { failures += it.message } } },
-                ).use { it.run(REQUEST) }
+            val answer = agent.agent().use { it.run(REQUEST, SESSION) }
 
-            assertEquals("gave up", answer)
-            assertTrue(failures.single().contains("nodeExecuteToolsInCodeMode"), "$failures")
-            assertFalse(root.resolve("settings.gradle.kts").exists(), "the program never ran")
+            assertEquals(ANSWER, answer)
+            assertFalse(root.resolve("README.md").exists(), "the verification program wrote nothing")
+            val description = agent.verifyCodeMode.descriptor.description
+            assertTrue("tools.read_file(" in description && "tools.create_file(" !in description, description)
         }
 }
+
+/** The LLM of a session whose verification program tries to write the README, then reports the project complete. */
+private fun verifyWritesLLM(): PromptExecutor =
+    getMockExecutor {
+        val writeReadme = """return await tools.create_file({ path: "README.md", content: "# hello\n" })"""
+        mockLLMProgram(GENERATE_PROGRAM, GENERATE_CALL_ID) onRequestEquals generateTask(REQUEST)
+        mockLLMToolCall(SubgraphWithTaskUtils.finishTool<String>(), "Generated the app") onRequestContains
+            "generation done"
+        mockLLMProgram(writeReadme, "verify-1", ProjectGeneratorAgent.VERIFY_CODE) onRequestEquals
+            verifyTask(JUST_GENERATED)
+        mockLLMToolCall(SubgraphWithTaskUtils.finishTool<Verification>(), Verification(true, ANSWER)) onRequestContains
+            "tools.create_file is not a function"
+        mockLLMAnswer("unexpected request").asDefaultResponse
+    }

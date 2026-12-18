@@ -8,7 +8,6 @@ import ai.koog.agents.core.tools.reflect.ToolSet
 import ai.koog.agents.core.tools.validate
 import ai.koog.serialization.typeToken
 import kotlinx.coroutines.test.runTest
-import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
@@ -153,10 +152,7 @@ class ToolSignaturesTest {
     private suspend fun run(
         program: String,
         tools: List<ToolBase<*, *>>,
-    ): String =
-        withContext(CodeModeEnvironment(RecordingEnvironment(tools))) {
-            CodeModeTool(tools).run(CodeModeTool.Args(program.trimIndent())).render()
-        }
+    ): String = CodeModeTool(tools).runForResult(program.trimIndent(), RecordingEnvironment(tools)).render()
 
     private suspend fun run(
         program: String,

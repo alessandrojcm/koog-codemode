@@ -1,64 +1,69 @@
 package dev.alessandrojcm.codemode
 
-import ai.koog.agents.core.agent.context.feature
+import ai.koog.agents.core.agent.entity.AIAgentGraphStrategy
 import ai.koog.agents.core.agent.entity.ToolSelectionStrategy
-import ai.koog.agents.core.dsl.builder.AIAgentNodeDelegate
-import ai.koog.agents.core.dsl.builder.node
-import ai.koog.agents.core.dsl.extension.ReceivedToolResults
-import ai.koog.agents.core.dsl.extension.ToolCalls
-import ai.koog.agents.core.environment.AIAgentEnvironment
-import ai.koog.agents.core.environment.ReceivedToolResult
-import ai.koog.agents.core.environment.ToolResultKind
-import ai.koog.serialization.kotlinx.toKoogJSONElement
-import dev.alessandrojcm.codemode.durable.DurableCodeMode
-import kotlinx.coroutines.withContext
-import kotlin.coroutines.AbstractCoroutineContextElement
-import kotlin.coroutines.CoroutineContext
+import ai.koog.agents.core.dsl.builder.AIAgentSubgraphDelegate
+import ai.koog.agents.core.dsl.builder.strategy
+import ai.koog.agents.core.dsl.builder.subgraph
+import ai.koog.agents.core.dsl.extension.nodeExecuteTools
+import ai.koog.agents.core.dsl.extension.nodeLLMRequest
+import ai.koog.agents.core.dsl.extension.nodeLLMSendToolResults
+import ai.koog.agents.core.dsl.extension.onTextMessage
+import ai.koog.agents.core.dsl.extension.onToolCalls
+import ai.koog.agents.core.tools.ToolDescriptor
 
 /**
- * Executes the LLM's tool calls, as `nodeExecuteTools(parallel = true)` does, with code mode able to run: a
- * [CodeModeTool] call runs its program here, and the program's own calls go through this node's environment.
- *
- * Koog's features therefore see the [CodeModeTool.NAME] call and, as further tool calls in the same node, every call
- * its program makes. A [CodeModeTool.NAME] call whose program failed is a failed tool call: Koog's features see
- * `onToolCallFailed` with a [ProgramFailureException], and its result, which the LLM reads with `isError = true`, has
- * the program's [ProgramResult.Failure] as its `result` and its [rendered text][ProgramResult.render] as its `output`.
- * Read a call's [ProgramResult] with [programResult].
- *
- * Put the leaf tools in the agent's registry, and show the LLM only [CodeModeTool.NAME] with [codeModeToolSelection].
- *
- * With [DurableCodeMode] installed, each [CodeModeTool.NAME] call is a durable program run, and a failure that makes it
- * unsafe to continue fails this node, and the agent run, instead of reaching the LLM; see [DurableCodeMode].
+ * For a subgraph in code mode: the LLM sees [codeMode], and [alsoVisible], such as a finish tool the LLM calls
+ * directly, while the leaf tools stay in the registry for programs to call.
  */
-public fun nodeExecuteToolsInCodeMode(name: String? = null): AIAgentNodeDelegate<ToolCalls, ReceivedToolResults> =
-    node(name) { calls ->
-        val durable = feature(DurableCodeMode)
-        // Koog runs a tool in the coroutine that asks for it, so the tool finds the environment in its context.
-        withContext(CodeModeEnvironment(environment)) {
-            val results =
-                durable?.executeTools(this@node, calls.toolCalls)
-                    ?: environment.executeTools(calls.toolCalls)
-            ReceivedToolResults(results.map { it.withProgramFailure() })
-        }
+public fun codeModeToolSelection(
+    codeMode: CodeModeTool,
+    vararg alsoVisible: ToolDescriptor,
+): ToolSelectionStrategy = ToolSelectionStrategy.Tools(listOf(codeMode.descriptor) + alsoVisible)
+
+/**
+ * A subgraph that does its input as a task in code mode: the LLM, seeing only [codeMode], writes programs for it until
+ * it answers in text, which is the subgraph's output.
+ *
+ * Its loop is the standard one: ask the LLM; run the tool calls it makes, in parallel, with Koog's `nodeExecuteTools`;
+ * send it their results; until it answers in text. A response with both text and tool calls runs the calls. Its nodes
+ * are named after [name], so that a strategy can hold several such subgraphs.
+ *
+ * Koog's own subgraphs run code-mode calls too: for a task that ends with a typed result, use Koog's
+ * `subgraphWithTask(tools = listOf(codeMode))`, whose finish tool the LLM calls directly.
+ */
+public fun subgraphWithCodeMode(
+    codeMode: CodeModeTool,
+    name: String? = null,
+): AIAgentSubgraphDelegate<String, String> =
+    subgraph(name, toolSelectionStrategy = codeModeToolSelection(codeMode)) {
+        val prefix = name?.let { "$it-" }.orEmpty()
+        val callLLM by nodeLLMRequest("${prefix}request")
+        val executeTools by nodeExecuteTools("${prefix}execute-tools", parallel = true)
+        val sendToolResults by nodeLLMSendToolResults("${prefix}send-tool-results")
+        edge(nodeStart forwardTo callLLM)
+        // Tool-call edges come first: edges are tried in order, and a response with text and tool calls must run them.
+        edge(callLLM forwardTo executeTools onToolCalls { true })
+        edge(callLLM forwardTo nodeFinish onTextMessage { true })
+        edge(executeTools forwardTo sendToolResults)
+        edge(sendToolResults forwardTo executeTools onToolCalls { true })
+        edge(sendToolResults forwardTo nodeFinish onTextMessage { true })
     }
 
 /**
- * For a [CodeModeTool.NAME] call whose program failed, the result Koog made of its [ProgramFailureException], with the
- * program's own text for the LLM instead of Koog's wrapping of the exception's message, and its
- * [ProgramResult.Failure] as the result. Any other result is returned as is.
+ * A strategy that does its input in code mode, in one [subgraphWithCodeMode] of [codeMode], and answers with the LLM's
+ * last text. With [CodeModeTool.toolRegistry] as the registry, it is a whole code-mode agent:
+ *
+ * ```kotlin
+ * val codeMode = CodeModeTool(MyTools().asTools())
+ * val agent = AIAgent(executor, agentConfig, codeModeStrategy(codeMode), codeMode.toolRegistry)
+ * ```
  */
-private fun ReceivedToolResult.withProgramFailure(): ReceivedToolResult {
-    val failure = ((resultKind as? ToolResultKind.Failure)?.error as? ProgramFailureException)?.result ?: return this
-    return copy(output = failure.render(), result = failure.toJson().toKoogJSONElement())
-}
-
-/** For a subgraph in code mode: the LLM sees [codeMode] alone, while the leaf tools stay in the registry. */
-public fun codeModeToolSelection(codeMode: CodeModeTool): ToolSelectionStrategy =
-    ToolSelectionStrategy.Tools(listOf(codeMode.descriptor))
-
-/** The environment [nodeExecuteToolsInCodeMode] gives the [CodeModeTool] it runs. */
-internal class CodeModeEnvironment(
-    val environment: AIAgentEnvironment,
-) : AbstractCoroutineContextElement(CodeModeEnvironment) {
-    companion object Key : CoroutineContext.Key<CodeModeEnvironment>
-}
+public fun codeModeStrategy(
+    codeMode: CodeModeTool,
+    name: String = "code-mode",
+): AIAgentGraphStrategy<String, String> =
+    strategy(name) {
+        val solve by subgraphWithCodeMode(codeMode, "solve")
+        nodeStart then solve then nodeFinish
+    }

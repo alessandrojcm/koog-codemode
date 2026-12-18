@@ -7,11 +7,13 @@ Redis in Docker, along with tests for racing nodes, failed scripts and lost conn
 ```kotlin
 val connection = RedisClient.create("redis://localhost:6379").connect(ByteArrayCodec.INSTANCE)
 
-install(Persistence) { storage = checkpointsEveryNodeCanRead }
-install(DurableCodeMode) {
-    journal = RedisJournalStore(connection)
-    snapshots = RedisSnapshotStore(connection)
-}
+installDurableCodeMode(
+    DurableStorage(
+        journal = RedisJournalStore(connection),
+        checkpoints = checkpointsEveryNodeCanRead,
+        snapshots = RedisSnapshotStore(connection),
+    ),
+)
 ```
 
 Both stores take a Lettuce connection with `ByteArrayCodec`, to a standalone server or to the primary through Sentinel

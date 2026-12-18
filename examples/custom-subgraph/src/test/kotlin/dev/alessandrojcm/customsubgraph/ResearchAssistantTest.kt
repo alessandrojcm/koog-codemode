@@ -2,7 +2,6 @@ package dev.alessandrojcm.customsubgraph
 
 import ai.koog.agents.ext.agent.SubgraphWithTaskUtils
 import ai.koog.agents.features.eventHandler.feature.handleEvents
-import ai.koog.agents.snapshot.feature.Persistence
 import ai.koog.agents.snapshot.providers.InMemoryPersistenceStorageProvider
 import ai.koog.agents.testing.tools.MockExecutorDSLBuilder
 import ai.koog.agents.testing.tools.getMockExecutor
@@ -13,11 +12,13 @@ import ai.koog.prompt.message.Message
 import ai.koog.prompt.message.MessagePart
 import ai.koog.utils.io.use
 import dev.alessandrojcm.codemode.CodeModeTool
-import dev.alessandrojcm.codemode.durable.DurableCodeMode
+import dev.alessandrojcm.codemode.durable.DurableStorage
 import dev.alessandrojcm.codemode.durable.InMemoryJournalStore
 import dev.alessandrojcm.codemode.durable.ProgramRunReport
+import dev.alessandrojcm.codemode.durable.installDurableCodeMode
 import dev.alessandrojcm.codemode.supervision.LocalSupervisor
 import dev.alessandrojcm.codemode.supervision.SupervisedAgent
+import dev.alessandrojcm.codemode.testing.mockLLMProgram
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.builtins.serializer
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -73,14 +74,13 @@ private suspend fun expectedResearch(): Research {
  */
 private fun executor(
     program: String = PROGRAM,
-    extra: MockExecutorDSLBuilder.(CodeModeTool) -> Unit = {},
+    extra: MockExecutorDSLBuilder.() -> Unit = {},
 ) = getMockExecutor {
-    val codeMode = researchCodeModeTool(WebSearchTools())
     // Durable mode needs the call's id, which the mock keeps only on exact matches.
-    mockLLMToolCall(codeMode, CodeModeTool.Args(program), CALL_ID) onRequestEquals researchTask(TOPIC)
+    mockLLMProgram(program, CALL_ID) onRequestEquals researchTask(TOPIC)
     mockLLMToolCall(SubgraphWithTaskUtils.finishTool<Outline>(), OUTLINE) onRequestContains "structured outline"
     mockLLMToolCall(SubgraphWithTaskUtils.finishTool<String>(), SUMMARY) onRequestContains "informative summary"
-    extra(codeMode)
+    extra()
     mockLLMAnswer("unexpected request").asDefaultResponse
 }
 
@@ -116,7 +116,10 @@ class ResearchAssistantTest {
 
             assertEquals(SUMMARY, summary)
             val finish = SubgraphWithTaskUtils.finishTool<Outline>().name
-            assertEquals(listOf(listOf(CodeModeTool.NAME), listOf(finish), listOf(finish)), llmCalls.map { it.tools })
+            assertEquals(
+                listOf(listOf(CodeModeTool.DEFAULT_NAME), listOf(finish), listOf(finish)),
+                llmCalls.map { it.tools },
+            )
             // The program ran three searches at once, then the follow-up.
             assertEquals(FIRST_QUERIES.sorted(), searches.take(3).sorted())
             assertEquals(FOLLOW_UP, searches.last())
@@ -134,8 +137,8 @@ class ResearchAssistantTest {
     fun `a program whose value isn't search results goes back to the LLM to fix`() =
         runTest(timeout = 30.seconds) {
             val executor =
-                executor(program = """return "searched"""") { codeMode ->
-                    mockLLMToolCall(codeMode, CodeModeTool.Args(PROGRAM)) onRequestContains "\"searched\""
+                executor(program = """return "searched"""") {
+                    mockLLMProgram(PROGRAM) onRequestContains "\"searched\""
                 }
 
             val summary =
@@ -149,7 +152,10 @@ class ResearchAssistantTest {
                 }.use { it.run(TOPIC) }
 
             assertEquals(SUMMARY, summary)
-            assertEquals(listOf(CodeModeTool.NAME, CodeModeTool.NAME), llmCalls.take(2).map { it.tools.single() })
+            assertEquals(
+                listOf(CodeModeTool.DEFAULT_NAME, CodeModeTool.DEFAULT_NAME),
+                llmCalls.take(2).map { it.tools.single() },
+            )
             assertEquals("research" to expectedResearch(), subgraphOutputs.first())
         }
 
@@ -158,8 +164,8 @@ class ResearchAssistantTest {
         runTest(timeout = 30.seconds) {
             val sentToLLM = ConcurrentLinkedQueue<MessagePart.Tool.Result>()
             val executor =
-                executor(program = "throw new Error('no network')") { codeMode ->
-                    mockLLMToolCall(codeMode, CodeModeTool.Args(PROGRAM)) onRequestContains "no network"
+                executor(program = "throw new Error('no network')") {
+                    mockLLMProgram(PROGRAM) onRequestContains "no network"
                 }
 
             val summary =
@@ -176,7 +182,7 @@ class ResearchAssistantTest {
                 }.use { it.run(TOPIC) }
 
             assertEquals(SUMMARY, summary)
-            val failed = sentToLLM.first { it.tool == CodeModeTool.NAME }
+            val failed = sentToLLM.first { it.tool == CodeModeTool.DEFAULT_NAME }
             assertTrue(failed.isError)
             assertEquals("research" to expectedResearch(), subgraphOutputs.first())
         }
@@ -196,16 +202,12 @@ class ResearchAssistantTest {
             val assistant =
                 SupervisedAgent("research-assistant", String.serializer(), String.serializer()) { topic, sessionId ->
                     researchAssistant(executor, model, webSearch = search) {
-                        install(Persistence) { storage = checkpoints }
-                        install(DurableCodeMode) {
-                            this.journal = journal
-                            onProgramRun { reports += it }
-                        }
                         handleEvents {
                             onLLMCallStarting {
                                 llmCalls += LLMCall(it.tools.map { t -> t.name }, it.prompt.messages.last())
                             }
                         }
+                        installDurableCodeMode(DurableStorage(journal, checkpoints)) { onProgramRun { reports += it } }
                     }.use { it.run(topic, sessionId) }
                 }
 
@@ -222,7 +224,7 @@ class ResearchAssistantTest {
             assertEquals(ProgramRunReport(runId, 1, null, 0, 3, false, crash.failure, unjournaledCalls = 1), crash)
             assertEquals(ProgramRunReport(runId, 2, null, 3, 1, false, null), recovery)
             // The program was asked for once; attempt 2 took it from its checkpoint.
-            assertEquals(1, llmCalls.count { CodeModeTool.NAME in it.tools })
+            assertEquals(1, llmCalls.count { CodeModeTool.DEFAULT_NAME in it.tools })
             assertEquals(3, llmCalls.size)
         }
 }

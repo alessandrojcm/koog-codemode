@@ -40,8 +40,8 @@ class DurableRunsTest {
         runId: String,
         epoch: Long? = null,
     ): ProgramResult =
-        withContext(CodeModeEnvironment(environment) + DurableProgramRun(journal, runId, epoch)) {
-            CodeModeTool(tools).run(CodeModeTool.Args(PROGRAM))
+        withContext(DurableProgramRun(journal, runId, epoch)) {
+            CodeModeTool(tools).runForResult(PROGRAM, environment)
         }
 
     /** A run of [PROGRAM] that died after its first call, started at [startEpochMs]; returns its owner's epoch. */

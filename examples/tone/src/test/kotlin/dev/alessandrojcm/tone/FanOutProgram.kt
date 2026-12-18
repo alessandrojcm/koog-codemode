@@ -2,7 +2,7 @@ package dev.alessandrojcm.tone
 
 import ai.koog.agents.testing.tools.getMockExecutor
 import ai.koog.prompt.executor.model.PromptExecutor
-import dev.alessandrojcm.codemode.CodeModeTool
+import dev.alessandrojcm.codemode.testing.mockLLMProgram
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
@@ -48,7 +48,7 @@ fun fanOutExecutor(
     answer: String,
 ): PromptExecutor =
     getMockExecutor {
-        mockLLMToolCall(toneCodeModeTool(), CodeModeTool.Args(fanOutProgram(sentencesOf(document)))) onRequestEquals
+        mockLLMProgram(fanOutProgram(sentencesOf(document))) onRequestEquals
             document
         mockLLMAnswer(answer).asDefaultResponse
     }

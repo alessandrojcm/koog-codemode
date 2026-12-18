@@ -3,15 +3,7 @@ package dev.alessandrojcm.journal.postgres
 import ai.koog.agents.core.agent.AIAgent
 import ai.koog.agents.core.agent.GraphAIAgent
 import ai.koog.agents.core.agent.config.AIAgentConfig
-import ai.koog.agents.core.dsl.builder.strategy
-import ai.koog.agents.core.dsl.builder.subgraph
-import ai.koog.agents.core.dsl.extension.nodeLLMRequest
-import ai.koog.agents.core.dsl.extension.nodeLLMSendToolResults
-import ai.koog.agents.core.dsl.extension.onTextMessage
-import ai.koog.agents.core.dsl.extension.onToolCalls
-import ai.koog.agents.core.tools.ToolRegistry
 import ai.koog.agents.features.sql.providers.PostgresPersistenceStorageProvider
-import ai.koog.agents.snapshot.feature.Persistence
 import ai.koog.agents.testing.tools.getMockExecutor
 import ai.koog.prompt.dsl.prompt
 import ai.koog.prompt.executor.model.PromptExecutor
@@ -20,16 +12,17 @@ import ai.koog.prompt.llm.LLMProvider
 import ai.koog.prompt.llm.LLModel
 import ai.koog.utils.io.use
 import dev.alessandrojcm.codemode.CodeModeTool
-import dev.alessandrojcm.codemode.codeModeToolSelection
-import dev.alessandrojcm.codemode.durable.DurableCodeMode
+import dev.alessandrojcm.codemode.codeModeStrategy
+import dev.alessandrojcm.codemode.durable.DurableStorage
 import dev.alessandrojcm.codemode.durable.ProgramRunListener
 import dev.alessandrojcm.codemode.durable.ProgramSnapshot
 import dev.alessandrojcm.codemode.durable.SnapshotStore
+import dev.alessandrojcm.codemode.durable.installDurableCodeMode
 import dev.alessandrojcm.codemode.jdbc.JdbcJournalStore
 import dev.alessandrojcm.codemode.jdbc.JdbcSchema
 import dev.alessandrojcm.codemode.jdbc.JdbcSnapshotStore
-import dev.alessandrojcm.codemode.nodeExecuteToolsInCodeMode
 import dev.alessandrojcm.codemode.supervision.SupervisedAgent
+import dev.alessandrojcm.codemode.testing.mockLLMProgram
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -44,8 +37,8 @@ private const val MAX_AGENT_ITERATIONS = 20
 private const val SNAPSHOT_EVERY = 2
 
 private const val SYSTEM_PROMPT =
-    "You bill customers. Do all of the work in a single program for the ${CodeModeTool.NAME} tool: charge each " +
-        "invoice once, one after another, and return the receipt ids. Then answer with the receipt ids."
+    "You bill customers. Do all of the work in a single program for the ${CodeModeTool.DEFAULT_NAME} tool: " +
+        "charge each invoice once, one after another, and return the receipt ids. Then answer with the receipt ids."
 
 /** The invoices to bill: customer and amount in cents. */
 val INVOICES: List<Pair<String, Int>> =
@@ -81,9 +74,9 @@ private val mockModel =
     )
 
 /** A scripted LLM: it answers [REQUEST] with a `run_code` call of [PROGRAM], and the receipts with [ANSWER]. */
-private fun mockLLM(codeMode: CodeModeTool): PromptExecutor =
+private fun mockLLM(): PromptExecutor =
     getMockExecutor {
-        mockLLMToolCall(codeMode, CodeModeTool.Args(PROGRAM), RUN_CODE_CALL_ID) onRequestEquals REQUEST
+        mockLLMProgram(PROGRAM, RUN_CODE_CALL_ID) onRequestEquals REQUEST
         mockLLMAnswer(ANSWER) onRequestContains "rcpt-5"
         mockLLMAnswer("unexpected request").asDefaultResponse
     }
@@ -102,6 +95,9 @@ class SharedStorage private constructor(
     /** The payment provider. */
     val ledger: Ledger,
 ) {
+    /** The journals, snapshots and checkpoints, as durable code mode takes them, with a snapshot every two results. */
+    val durable: DurableStorage = DurableStorage(journal, checkpoints, snapshots, SNAPSHOT_EVERY)
+
     companion object {
         /** Opens the storage in [dataSource] for [node], creating any table that is missing. */
         suspend fun open(
@@ -152,13 +148,13 @@ class WatchedSnapshotStore(
  * @param programRuns told how each execution of a durable program run ended.
  */
 class BillingNode(
-    private val charge: ChargeTool,
+    charge: ChargeTool,
     private val storage: SharedStorage,
     private val installFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
     private val programRuns: ProgramRunListener = ProgramRunListener {},
 ) {
     private val codeMode = CodeModeTool(listOf(charge))
-    private val executor = mockLLM(codeMode)
+    private val executor = mockLLM()
 
     /**
      * What the supervisor runs: a fresh agent instance per attempt, run with the session id as Koog's, so that the
@@ -174,39 +170,14 @@ class BillingNode(
             promptExecutor = executor,
             agentConfig = AIAgentConfig(prompt("billing") { system(SYSTEM_PROMPT) }, mockModel, MAX_AGENT_ITERATIONS),
             strategy = strategy(),
-            toolRegistry =
-                ToolRegistry {
-                    tool(charge)
-                    tool(codeMode)
-                },
+            toolRegistry = codeMode.toolRegistry,
             installFeatures = {
-                install(Persistence) { storage = this@BillingNode.storage.checkpoints }
-                install(DurableCodeMode) {
-                    journal = this@BillingNode.storage.journal
-                    snapshots = this@BillingNode.storage.snapshots
-                    snapshotEvery = SNAPSHOT_EVERY
-                    onProgramRun(programRuns)
-                }
                 installFeatures()
+                installDurableCodeMode(storage.durable) { onProgramRun(programRuns) }
             },
         )
 
-    private fun strategy() =
-        strategy<String, String>("durable-billing") {
-            val bill by subgraph<String, String>(toolSelectionStrategy = codeModeToolSelection(codeMode)) {
-                val callLLM by nodeLLMRequest()
-                val executeTools by nodeExecuteToolsInCodeMode()
-                val sendToolResults by nodeLLMSendToolResults()
-                edge(nodeStart forwardTo callLLM)
-                edge(callLLM forwardTo executeTools onToolCalls { true })
-                edge(callLLM forwardTo nodeFinish onTextMessage { true })
-                edge(executeTools forwardTo sendToolResults)
-                edge(sendToolResults forwardTo executeTools onToolCalls { true })
-                edge(sendToolResults forwardTo nodeFinish onTextMessage { true })
-            }
-            edge(nodeStart forwardTo bill)
-            edge(bill forwardTo nodeFinish)
-        }
+    private fun strategy() = codeModeStrategy(codeMode, "durable-billing")
 
     companion object {
         /** The name of [supervised]. */

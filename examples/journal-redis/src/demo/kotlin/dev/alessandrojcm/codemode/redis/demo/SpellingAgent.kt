@@ -3,16 +3,8 @@ package dev.alessandrojcm.codemode.redis.demo
 import ai.koog.agents.core.agent.AIAgent
 import ai.koog.agents.core.agent.GraphAIAgent
 import ai.koog.agents.core.agent.config.AIAgentConfig
-import ai.koog.agents.core.dsl.builder.strategy
-import ai.koog.agents.core.dsl.builder.subgraph
-import ai.koog.agents.core.dsl.extension.nodeLLMRequest
-import ai.koog.agents.core.dsl.extension.nodeLLMSendToolResults
-import ai.koog.agents.core.dsl.extension.onTextMessage
-import ai.koog.agents.core.dsl.extension.onToolCalls
 import ai.koog.agents.core.tools.ToolBase
 import ai.koog.agents.core.tools.ToolCallMetadata
-import ai.koog.agents.core.tools.ToolRegistry
-import ai.koog.agents.snapshot.feature.Persistence
 import ai.koog.agents.snapshot.providers.PersistenceStorageProvider
 import ai.koog.agents.testing.tools.getMockExecutor
 import ai.koog.prompt.dsl.prompt
@@ -22,14 +14,15 @@ import ai.koog.prompt.llm.LLModel
 import ai.koog.serialization.typeToken
 import ai.koog.utils.io.use
 import dev.alessandrojcm.codemode.CodeModeTool
-import dev.alessandrojcm.codemode.codeModeToolSelection
-import dev.alessandrojcm.codemode.durable.DurableCodeMode
+import dev.alessandrojcm.codemode.codeModeStrategy
+import dev.alessandrojcm.codemode.durable.DurableStorage
 import dev.alessandrojcm.codemode.durable.JournalStore
 import dev.alessandrojcm.codemode.durable.ProgramRunListener
 import dev.alessandrojcm.codemode.durable.ProgramSnapshot
 import dev.alessandrojcm.codemode.durable.SnapshotStore
-import dev.alessandrojcm.codemode.nodeExecuteToolsInCodeMode
+import dev.alessandrojcm.codemode.durable.installDurableCodeMode
 import dev.alessandrojcm.codemode.supervision.SupervisedAgent
+import dev.alessandrojcm.codemode.testing.mockLLMProgram
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -123,21 +116,27 @@ class WatchedSnapshotStore(
 }
 
 /**
- * A code-mode agent whose program runs are durable, with their journals and snapshots in [journal] and [snapshots]
- * (Redis, in the demo), and Koog's `Persistence` checkpointing the agent graph in [checkpoints]. Every attempt of a
- * session builds a fresh agent instance and shares only those stores, as another node would.
+ * The demo's durable storage: journals in [journal], snapshots in [snapshots], one after every result so that the
+ * demo's short program shows one being used, and graph checkpoints in [checkpoints].
+ */
+fun spellingStorage(
+    journal: JournalStore,
+    snapshots: SnapshotStore,
+    checkpoints: PersistenceStorageProvider<*>,
+): DurableStorage = DurableStorage(journal, checkpoints, snapshots, snapshotEvery = 1)
+
+/**
+ * A code-mode agent whose program runs are durable, with their journals and snapshots in [storage] (Redis, in the
+ * demo), and Koog's `Persistence` checkpointing the agent graph there too. Every attempt of a session builds a fresh
+ * agent instance and shares only those stores, as another node would.
  *
- * @param journal where program runs keep their journals.
- * @param snapshots where program runs keep their snapshots.
- * @param checkpoints where `Persistence` keeps the agent graph's checkpoints.
+ * @param storage where program runs keep their journals and snapshots, and `Persistence` the graph's checkpoints.
  * @param steps the `step` tool.
  * @param programRuns told how each program run ended, including what it replayed and resumed.
  */
 class SpellingAgent(
-    private val journal: JournalStore,
-    private val snapshots: SnapshotStore,
-    private val checkpoints: PersistenceStorageProvider<*>,
-    private val steps: Steps,
+    private val storage: DurableStorage,
+    steps: Steps,
     private val programRuns: ProgramRunListener = ProgramRunListener {},
 ) {
     private val codeMode = CodeModeTool(listOf(steps))
@@ -145,7 +144,7 @@ class SpellingAgent(
     /** The mock LLM: it asks for [PROGRAM] in `run_code`, then answers once it reads the program's result. */
     private val executor =
         getMockExecutor {
-            mockLLMToolCall(codeMode, CodeModeTool.Args(PROGRAM), RUN_CODE_CALL_ID) onRequestEquals QUESTION
+            mockLLMProgram(PROGRAM, RUN_CODE_CALL_ID) onRequestEquals QUESTION
             mockLLMAnswer(ANSWER) onRequestContains "\"abcd\""
             mockLLMAnswer("unexpected request").asDefaultResponse
         }
@@ -161,40 +160,9 @@ class SpellingAgent(
             promptExecutor = executor,
             agentConfig = AIAgentConfig(prompt("speller") {}, model, MAX_AGENT_ITERATIONS),
             strategy = strategy(),
-            toolRegistry =
-                ToolRegistry {
-                    tool(steps)
-                    tool(codeMode)
-                },
-            installFeatures = {
-                install(Persistence) {
-                    storage = this@SpellingAgent.checkpoints
-                    enableAutomaticPersistence = true
-                }
-                install(DurableCodeMode) {
-                    journal = this@SpellingAgent.journal
-                    snapshots = this@SpellingAgent.snapshots
-                    // A snapshot after every result, so that the demo's short program shows one being used.
-                    snapshotEvery = 1
-                    onProgramRun(programRuns)
-                }
-            },
+            toolRegistry = codeMode.toolRegistry,
+            installFeatures = { installDurableCodeMode(storage) { onProgramRun(programRuns) } },
         )
 
-    private fun strategy() =
-        strategy<String, String>("durable-spelling") {
-            val solve by subgraph<String, String>(toolSelectionStrategy = codeModeToolSelection(codeMode)) {
-                val callLLM by nodeLLMRequest()
-                val executeTools by nodeExecuteToolsInCodeMode()
-                val sendToolResults by nodeLLMSendToolResults()
-                edge(nodeStart forwardTo callLLM)
-                edge(callLLM forwardTo executeTools onToolCalls { true })
-                edge(callLLM forwardTo nodeFinish onTextMessage { true })
-                edge(executeTools forwardTo sendToolResults)
-                edge(sendToolResults forwardTo executeTools onToolCalls { true })
-                edge(sendToolResults forwardTo nodeFinish onTextMessage { true })
-            }
-            edge(nodeStart forwardTo solve)
-            edge(solve forwardTo nodeFinish)
-        }
+    private fun strategy() = codeModeStrategy(codeMode, "durable-spelling")
 }

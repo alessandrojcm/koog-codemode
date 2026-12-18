@@ -43,8 +43,8 @@ class LiveRunTest {
 
             assertEquals(DEMO_ANSWER, answer)
             assertEquals("> $DEMO_DOCUMENT", log.first())
-            assertEquals(1, log.count { it.startsWith("Tool called: ${CodeModeTool.NAME},") })
-            assertEquals(45, log.count { it.startsWith("Tool called: ") && CodeModeTool.NAME !in it })
+            assertEquals(1, log.count { it.startsWith("Tool called: ${CodeModeTool.DEFAULT_NAME},") })
+            assertEquals(45, log.count { it.startsWith("Tool called: ") && CodeModeTool.DEFAULT_NAME !in it })
             assertEquals("Final result: $DEMO_ANSWER", log.last())
         }
 

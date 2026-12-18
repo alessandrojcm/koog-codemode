@@ -12,6 +12,7 @@ import dev.alessandrojcm.codemode.CodeModeLimits
 import dev.alessandrojcm.codemode.CodeModeTool
 import dev.alessandrojcm.codemode.ProgramResult
 import dev.alessandrojcm.codemode.decodeValue
+import dev.alessandrojcm.codemode.testing.mockLLMProgram
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.int
@@ -79,16 +80,20 @@ class ToneAgentTest {
                         onLLMCallStarting { event -> toolsOffered += event.tools.map { it.name } }
                         onToolCallStarting { event ->
                             toolsStarted += event.toolName
-                            if (event.toolName != CodeModeTool.NAME) innerCallIds += checkNotNull(event.toolCallId)
+                            if (event.toolName !=
+                                CodeModeTool.DEFAULT_NAME
+                            ) {
+                                innerCallIds += checkNotNull(event.toolCallId)
+                            }
                         }
                         onToolCallCompleted { event -> results += event.toolName to checkNotNull(event.toolResult) }
                     }
                 }.use { it.run(DOCUMENT) }
 
             assertEquals(ANSWER, result)
-            assertEquals(listOf(listOf(CodeModeTool.NAME), listOf(CodeModeTool.NAME)), toolsOffered)
+            assertEquals(listOf(listOf(CodeModeTool.DEFAULT_NAME), listOf(CodeModeTool.DEFAULT_NAME)), toolsOffered)
             // run_code starts first; its program's 18 calls follow in any order.
-            assertEquals(CodeModeTool.NAME, toolsStarted.first())
+            assertEquals(CodeModeTool.DEFAULT_NAME, toolsStarted.first())
             assertEquals(TONE_TOOLS.associateWith { 6 }, toolsStarted.drop(1).groupingBy { it }.eachCount())
 
             // Each inner call's id is its call key, `<runId>:<callId>` outside durable mode: one program run, calls
@@ -101,7 +106,7 @@ class ToneAgentTest {
             assertEquals(setOf("tone", "score", "matched", "evidence"), positive.entries.keys)
 
             // run_code's result holds the program's completion value as JSON, the same aggregation Kotlin computes.
-            val aggregated = programValue(results.single { it.first == CodeModeTool.NAME }.second)
+            val aggregated = programValue(results.single { it.first == CodeModeTool.DEFAULT_NAME }.second)
             val expected = summarize(DOCUMENT)
             Tone.entries.forEach { tone -> assertEquals(expected.counts[tone] ?: 0, aggregated.count(tone), "$tone") }
             assertEquals(mapOf(Tone.POSITIVE to 3, Tone.NEGATIVE to 2, Tone.NEUTRAL to 1), expected.counts)
@@ -135,13 +140,13 @@ class ToneAgentTest {
             ) {
                 handleEvents {
                     onToolCallStarting { event ->
-                        if (event.toolName != CodeModeTool.NAME) {
+                        if (event.toolName != CodeModeTool.DEFAULT_NAME) {
                             leafStarts.incrementAndGet()
                             maxInFlight.accumulateAndGet(inFlight.incrementAndGet(), ::maxOf)
                         }
                     }
                     onToolCallCompleted { event ->
-                        if (event.toolName == CodeModeTool.NAME) {
+                        if (event.toolName == CodeModeTool.DEFAULT_NAME) {
                             runCodeResult += checkNotNull(event.toolResult)
                         } else {
                             inFlight.decrementAndGet()
@@ -198,7 +203,7 @@ class ToneAgentTest {
                 val sent = ConcurrentLinkedQueue<MessagePart.Tool.Result>()
                 val executor: PromptExecutor =
                     getMockExecutor {
-                        mockLLMToolCall(toneCodeModeTool(), CodeModeTool.Args(program)) onRequestEquals DOCUMENT
+                        mockLLMProgram(program) onRequestEquals DOCUMENT
                         mockLLMAnswer(ANSWER).asDefaultResponse
                     }
                 val _ =
@@ -215,8 +220,13 @@ class ToneAgentTest {
                 return sent.single()
             }
 
+            // A failed program's text, without Koog's wrapping of a failed tool's message.
             fun MessagePart.Tool.Result.text(): String =
-                parts.filterIsInstance<MessagePart.Text>().joinToString("") { it.text }
+                parts
+                    .filterIsInstance<MessagePart.Text>()
+                    .joinToString("") { it.text }
+                    .removePrefix("Tool with name '${CodeModeTool.DEFAULT_NAME}' failed to execute due to the error: ")
+                    .removeSuffix("\n!")
 
             // Logs follow the value, so the result as a whole is no longer JSON.
             val logged = readBack("console.log('checked', 3); return { n: 3 }")

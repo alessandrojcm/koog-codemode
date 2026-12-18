@@ -6,6 +6,7 @@ import ai.koog.agents.core.agent.config.AIAgentConfig
 import ai.koog.agents.core.dsl.builder.strategy
 import ai.koog.agents.core.dsl.builder.subgraph
 import ai.koog.agents.core.dsl.extension.ToolCalls
+import ai.koog.agents.core.dsl.extension.nodeExecuteTools
 import ai.koog.agents.core.dsl.extension.nodeLLMRequest
 import ai.koog.agents.core.dsl.extension.nodeLLMSendToolResults
 import ai.koog.agents.core.dsl.extension.onTextMessage
@@ -45,6 +46,8 @@ import dev.alessandrojcm.codemode.supervision.Attempt
 import dev.alessandrojcm.codemode.supervision.LocalSupervisor
 import dev.alessandrojcm.codemode.supervision.SupervisedAgent
 import dev.alessandrojcm.codemode.supervision.SupervisedSessionFailedException
+import dev.alessandrojcm.codemode.testing.mockLLMProgram
+import dev.alessandrojcm.codemode.testing.mockLLMPrograms
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -148,8 +151,8 @@ private class Session(
     private val snapshots: SnapshotStore? = null,
     private val idCalls: Boolean = false,
     private val persistence: Boolean = true,
-    toolCalls: MockExecutorDSLBuilder.(CodeModeTool) -> Unit = {
-        mockLLMToolCall(it, CodeModeTool.Args(PROGRAM), CALL_ID) onRequestEquals QUESTION
+    toolCalls: MockExecutorDSLBuilder.() -> Unit = {
+        mockLLMProgram(PROGRAM, CALL_ID) onRequestEquals QUESTION
     },
 ) {
     val codeMode = CodeModeTool(listOf(letters))
@@ -158,7 +161,7 @@ private class Session(
     val reports = ConcurrentLinkedQueue<ProgramRunReport>()
     private val executor =
         getMockExecutor {
-            toolCalls(codeMode)
+            toolCalls()
             mockLLMAnswer(ANSWER) onRequestContains "\"abcd\""
             mockLLMAnswer("done").asDefaultResponse
         }
@@ -209,7 +212,7 @@ private class Session(
         strategy<String, String>("durable-code-mode") {
             val solve by subgraph<String, String>(toolSelectionStrategy = codeModeToolSelection(codeMode)) {
                 val callLLM by nodeLLMRequest()
-                val executeTools by nodeExecuteToolsInCodeMode()
+                val executeTools by nodeExecuteTools(parallel = true)
                 val sendToolResults by nodeLLMSendToolResults()
                 edge(nodeStart forwardTo callLLM)
                 edge(
@@ -330,11 +333,11 @@ class DurableCodeModeAgentTest {
     fun `two run_code calls in one LLM response get their own run ids and journals`() =
         runTest(timeout = 30.seconds) {
             val session =
-                Session(idCalls = true) { codeMode ->
-                    mockLLMToolCall(
+                Session(idCalls = true) {
+                    mockLLMPrograms(
                         listOf(
-                            codeMode to CodeModeTool.Args("""return await tools.step({ name: "x" })"""),
-                            codeMode to CodeModeTool.Args("""return await tools.step({ name: "y" })"""),
+                            """return await tools.step({ name: "x" })""",
+                            """return await tools.step({ name: "y" })""",
                         ),
                     ) onRequestEquals QUESTION
                 }
@@ -354,8 +357,8 @@ class DurableCodeModeAgentTest {
     fun `a run_code call without a tool-call id fails the session at once, without retries`() =
         runTest(timeout = 30.seconds) {
             val session =
-                Session { codeMode ->
-                    mockLLMToolCall(codeMode, CodeModeTool.Args(PROGRAM)) onRequestEquals QUESTION
+                Session {
+                    mockLLMProgram(PROGRAM) onRequestEquals QUESTION
                 }
 
             val failure = assertFailsWith<SupervisedSessionFailedException> { session.supervise(backgroundScope) }
@@ -384,11 +387,11 @@ class DurableCodeModeAgentTest {
     fun `a tool-call id reused by a later LLM response fails the agent run instead of replaying the first run`() =
         runTest(timeout = 30.seconds) {
             val session =
-                Session { codeMode ->
-                    mockLLMToolCall(codeMode, CodeModeTool.Args(PROGRAM), CALL_ID) onRequestEquals QUESTION
+                Session {
+                    mockLLMProgram(PROGRAM, CALL_ID) onRequestEquals QUESTION
                     // A provider that numbers tool calls per response gives the next one the same id.
                     // The mock gives a tool call an id only for an exact match: the first program's result.
-                    mockLLMToolCall(codeMode, CodeModeTool.Args(PROGRAM), CALL_ID) onRequestEquals "\"abcd\""
+                    mockLLMProgram(PROGRAM, CALL_ID) onRequestEquals "\"abcd\""
                 }
 
             val failure = assertFailsWith<DurableCodeModeSetupException> { session.run() }
@@ -480,8 +483,8 @@ class DurableCodeModeAgentTest {
             assertEquals(listOf("c", "d"), session.letters.calls)
             val span =
                 exporter
-                    .awaitSpans { spans -> spans.any { it.name == TOOL_SPAN_PREFIX + CodeModeTool.NAME } }
-                    .single { it.name == TOOL_SPAN_PREFIX + CodeModeTool.NAME }
+                    .awaitSpans { spans -> spans.any { it.name == TOOL_SPAN_PREFIX + CodeModeTool.DEFAULT_NAME } }
+                    .single { it.name == TOOL_SPAN_PREFIX + CodeModeTool.DEFAULT_NAME }
             // Koog's OpenTelemetry bridge exports every attribute value as a string.
             val attributes =
                 span.attributes

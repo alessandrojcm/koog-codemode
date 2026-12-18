@@ -4,7 +4,6 @@ import ai.koog.agents.core.agent.entity.AIAgentGraphStrategy
 import ai.koog.agents.core.dsl.builder.AIAgentNodeDelegate
 import ai.koog.agents.core.dsl.builder.AIAgentSubgraphBuilderBase
 import ai.koog.agents.core.dsl.builder.strategy
-import ai.koog.agents.core.dsl.builder.subgraph
 import ai.koog.agents.core.dsl.extension.ReceivedToolResults
 import ai.koog.agents.core.dsl.extension.ToolCalls
 import ai.koog.agents.core.dsl.extension.nodeExecuteTools
@@ -13,9 +12,6 @@ import ai.koog.agents.core.dsl.extension.nodeLLMRequest
 import ai.koog.agents.core.dsl.extension.nodeLLMSendToolResults
 import ai.koog.agents.core.dsl.extension.onTextMessage
 import ai.koog.agents.core.dsl.extension.onToolCalls
-import dev.alessandrojcm.codemode.CodeModeTool
-import dev.alessandrojcm.codemode.codeModeToolSelection
-import dev.alessandrojcm.codemode.nodeExecuteToolsInCodeMode
 
 /** Token count above which accumulated tool results are summarised before talking to the LLM again. */
 internal const val MAX_TOKENS_THRESHOLD = 1000
@@ -26,16 +22,6 @@ internal const val MAX_TOKENS_THRESHOLD = 1000
 val toneStrategy: AIAgentGraphStrategy<String, String> =
     strategy("tone") {
         toolLoop(nodeExecuteTools(parallel = true))
-    }
-
-/** [toneStrategy]'s loop in code mode, whose subgraph shows the LLM only [codeMode]. */
-fun toneCodeModeStrategy(codeMode: CodeModeTool): AIAgentGraphStrategy<String, String> =
-    strategy("tone-code-mode") {
-        val solve by subgraph<String, String>(toolSelectionStrategy = codeModeToolSelection(codeMode)) {
-            toolLoop(nodeExecuteToolsInCodeMode())
-        }
-        edge(nodeStart forwardTo solve)
-        edge(solve forwardTo nodeFinish)
     }
 
 /**

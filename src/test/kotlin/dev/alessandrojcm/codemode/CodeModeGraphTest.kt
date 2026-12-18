@@ -3,13 +3,6 @@ package dev.alessandrojcm.codemode
 import ai.koog.agents.core.agent.AIAgent
 import ai.koog.agents.core.agent.GraphAIAgent
 import ai.koog.agents.core.agent.config.AIAgentConfig
-import ai.koog.agents.core.dsl.builder.strategy
-import ai.koog.agents.core.dsl.builder.subgraph
-import ai.koog.agents.core.dsl.extension.nodeLLMRequest
-import ai.koog.agents.core.dsl.extension.nodeLLMSendToolResults
-import ai.koog.agents.core.dsl.extension.onTextMessage
-import ai.koog.agents.core.dsl.extension.onToolCalls
-import ai.koog.agents.core.tools.ToolRegistry
 import ai.koog.agents.features.eventHandler.feature.handleEvents
 import ai.koog.agents.features.opentelemetry.feature.OpenTelemetry
 import ai.koog.agents.testing.tools.getMockExecutor
@@ -18,6 +11,7 @@ import ai.koog.prompt.llm.LLMCapability
 import ai.koog.prompt.llm.LLMProvider
 import ai.koog.prompt.llm.LLModel
 import ai.koog.utils.io.use
+import dev.alessandrojcm.codemode.testing.mockLLMProgram
 import kotlinx.coroutines.test.runTest
 import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.test.Test
@@ -45,39 +39,19 @@ private val model =
         contextLength = 100_000,
     )
 
-/** The intended setup: leaf tools and code mode in the registry, a subgraph showing the LLM only code mode. */
+/** The intended setup: one code-mode tool over the leaf tools, its registry, and the code-mode strategy. */
 private fun codeModeAgent(installFeatures: GraphAIAgent.FeatureContext.() -> Unit): GraphAIAgent<String, String> {
     val codeMode = CodeModeTool(Arithmetic().asTools())
     val executor =
         getMockExecutor {
-            mockLLMToolCall(codeMode, CodeModeTool.Args(PROGRAM)) onRequestEquals QUESTION
+            mockLLMProgram(PROGRAM) onRequestEquals QUESTION
             mockLLMAnswer("-33.33").asDefaultResponse
-        }
-    val strategy =
-        strategy<String, String>("code-mode") {
-            val solve by subgraph<String, String>(toolSelectionStrategy = codeModeToolSelection(codeMode)) {
-                val callLLM by nodeLLMRequest()
-                val executeTools by nodeExecuteToolsInCodeMode()
-                val sendToolResults by nodeLLMSendToolResults()
-                edge(nodeStart forwardTo callLLM)
-                edge(callLLM forwardTo executeTools onToolCalls { true })
-                edge(callLLM forwardTo nodeFinish onTextMessage { true })
-                edge(executeTools forwardTo sendToolResults)
-                edge(sendToolResults forwardTo executeTools onToolCalls { true })
-                edge(sendToolResults forwardTo nodeFinish onTextMessage { true })
-            }
-            edge(nodeStart forwardTo solve)
-            edge(solve forwardTo nodeFinish)
         }
     return AIAgent(
         promptExecutor = executor,
         agentConfig = AIAgentConfig(prompt("test") {}, model, maxAgentIterations = 20),
-        strategy = strategy,
-        toolRegistry =
-            ToolRegistry {
-                tools(Arithmetic())
-                tool(codeMode)
-            },
+        strategy = codeModeStrategy(codeMode),
+        toolRegistry = codeMode.toolRegistry,
         installFeatures = installFeatures,
     )
 }
@@ -100,11 +74,11 @@ class CodeModeGraphTest {
                 }.use { it.run(QUESTION) }
 
             assertEquals("-33.33", answer)
-            assertEquals(listOf(listOf(CodeModeTool.NAME), listOf(CodeModeTool.NAME)), toolsOffered)
+            assertEquals(listOf(listOf(CodeModeTool.DEFAULT_NAME), listOf(CodeModeTool.DEFAULT_NAME)), toolsOffered)
             // run_code starts first; its program's calls follow, the first three in any order.
-            assertEquals(CodeModeTool.NAME, toolsStarted.first())
+            assertEquals(CodeModeTool.DEFAULT_NAME, toolsStarted.first())
             assertEquals(PROGRAM_TOOLS, toolsStarted.drop(1).sorted())
-            assertTrue("-33.333333333333336" in toolResults.toMap().getValue(CodeModeTool.NAME), "$toolResults")
+            assertTrue("-33.333333333333336" in toolResults.toMap().getValue(CodeModeTool.DEFAULT_NAME), "$toolResults")
         }
 
     @Test
@@ -120,7 +94,7 @@ class CodeModeGraphTest {
                     }
                 }.use { it.run(QUESTION) }
 
-            val expectedTools = (listOf(CodeModeTool.NAME) + PROGRAM_TOOLS).sorted()
+            val expectedTools = (listOf(CodeModeTool.DEFAULT_NAME) + PROGRAM_TOOLS).sorted()
             val toolSpans =
                 exporter
                     .awaitSpans { spans -> spans.count { it.name.startsWith(TOOL_SPAN_PREFIX) } >= expectedTools.size }

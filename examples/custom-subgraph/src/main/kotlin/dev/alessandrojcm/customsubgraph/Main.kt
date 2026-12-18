@@ -19,7 +19,7 @@ suspend fun main(args: Array<String>) {
                     onSubgraphExecutionStarting { println("== Subgraph ${it.subgraph.name}") }
                     onLLMCallStarting { println("LLM call, offered tools: ${it.tools.map { tool -> tool.name }}") }
                     onToolCallStarting { event ->
-                        if (event.toolName == CodeModeTool.NAME) {
+                        if (event.toolName == CodeModeTool.DEFAULT_NAME) {
                             println("Program:\n${event.toolArgs}")
                         } else {
                             println("Tool called: ${event.toolName}, args=${event.toolArgs}")

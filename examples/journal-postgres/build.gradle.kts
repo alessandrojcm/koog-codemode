@@ -38,6 +38,7 @@ dependencies {
     implementation(libs.koog.agents.features.sql)
     // The mock LLM each node runs with, so that the example needs no network.
     implementation(libs.koog.agents.test)
+    implementation(testFixtures(project(":")))
     implementation(libs.hikaricp)
     runtimeOnly(libs.postgresql)
     runtimeOnly(libs.logback.classic)

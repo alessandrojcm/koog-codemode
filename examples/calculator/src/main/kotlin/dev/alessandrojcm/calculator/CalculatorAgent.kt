@@ -11,6 +11,7 @@ import ai.koog.prompt.executor.model.PromptExecutor
 import ai.koog.prompt.llm.LLModel
 import ai.koog.prompt.params.LLMParams
 import dev.alessandrojcm.codemode.CodeModeTool
+import dev.alessandrojcm.codemode.codeModeStrategy
 
 /**
  * Enough for a long calculation without code mode: each round of tool calls takes two or three node runs, and a
@@ -27,9 +28,9 @@ enum class CalculatorMode(
 
     /** The LLM writes one program for [CodeModeTool], which calls the arithmetic tools. */
     CODE_MODE(
-        "You are a calculator. Do all arithmetic by writing a single program for the ${CodeModeTool.NAME} tool, " +
-            "doing every arithmetic operation with the tools rather than JavaScript operators, " +
-            "then answer with its result.",
+        "You are a calculator. Do all arithmetic by writing a single program for the " +
+            "${CodeModeTool.DEFAULT_NAME} tool, doing every arithmetic operation with the tools rather than " +
+            "JavaScript operators, then answer with its result.",
     ),
 }
 
@@ -40,9 +41,6 @@ val calculatorToolRegistry: ToolRegistry =
         tool(SayToUser)
         tools(CalculatorTools())
     }
-
-/** Code mode over the calculator tools: programs call them as `tools.plus({ a, b })` and so on. */
-fun calculatorCodeModeTool(): CodeModeTool = CodeModeTool(CalculatorTools().asTools())
 
 /** Keep the temperature in [params] low so the arithmetic plan is deterministic. */
 fun calculatorAgent(
@@ -64,15 +62,10 @@ fun calculatorAgent(
                 calculatorStrategy to calculatorToolRegistry
             }
 
-            // The leaf tools are in the registry for the environment to run; the strategy shows the LLM only run_code.
+            // Programs call the calculator tools as `tools.plus({ a, b })` and so on; the LLM sees only run_code.
             CalculatorMode.CODE_MODE -> {
-                calculatorCodeModeTool().let { codeMode ->
-                    calculatorCodeModeStrategy(codeMode) to
-                        ToolRegistry {
-                            tools(CalculatorTools())
-                            tool(codeMode)
-                        }
-                }
+                val codeMode = CodeModeTool(CalculatorTools().asTools())
+                codeModeStrategy(codeMode, "calculator-code-mode") to codeMode.toolRegistry
             }
         }
     return AIAgent(

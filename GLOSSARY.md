@@ -17,7 +17,7 @@ A tool call of a **program run** whose tool returned before the run ended, with 
 _Avoid_: partial result
 
 **Run id**:
-The identity of one **program run**, unique per `run_code` call: the session id, with `\` and `:` escaped, then `:` and the `run_code` tool-call id (`DurableRuns.runId`).
+The identity of one **program run**, unique per call of a code-mode tool (`run_code` or another name): the session id, with `\` and `:` escaped, then `:` and that call's tool-call id (`DurableRuns.runId`).
 _Avoid_: execution id, workflow id, session id
 
 **Generation**:

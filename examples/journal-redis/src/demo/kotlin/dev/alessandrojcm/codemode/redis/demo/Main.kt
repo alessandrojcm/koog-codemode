@@ -34,7 +34,10 @@ suspend fun main() {
             val snapshots = WatchedSnapshotStore(RedisSnapshotStore(connection, KEY_PREFIX))
             val steps = Steps(crashAt = "c", beforeCrash = { snapshots.stored.first { it >= 2 } })
             val reports = ConcurrentLinkedQueue<ProgramRunReport>()
-            val agent = SpellingAgent(journal, snapshots, InMemoryPersistenceStorageProvider(), steps) { reports += it }
+            val agent =
+                SpellingAgent(spellingStorage(journal, snapshots, InMemoryPersistenceStorageProvider()), steps) {
+                    reports += it
+                }
 
             println("Session $session, on $url")
             val answer = LocalSupervisor().run(agent.supervised, session, QUESTION)

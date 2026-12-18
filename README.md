@@ -12,42 +12,52 @@ times less. The [calculator example](#example) reproduces this.
 
 ## Use
 
-Code mode has three parts:
-
-- `CodeModeTool`, the `run_code` tool. Its description lists your tools as TypeScript-like signatures, with their
-  result types.
-- `nodeExecuteToolsInCodeMode()`, a node that executes tool calls as `nodeExecuteTools(parallel = true)` does. A
-  `run_code` call runs its program in this node, and the program's tool calls go through the agent's environment.
-- `codeModeToolSelection(codeMode)`, which limits the tools a subgraph shows the LLM to `run_code`.
-
-Put your tools and `run_code` in the tool registry. In the subgraph, show the LLM only `run_code`:
+`CodeModeTool` is the `run_code` tool. Its description lists your tools as TypeScript-like signatures, with their
+result types. Give it your tools, put its `toolRegistry` (your tools and itself) in the agent, and use the code-mode
+strategy, which shows the LLM only `run_code`:
 
 ```kotlin
 val codeMode = CodeModeTool(MyTools().asTools())
 
-val toolRegistry = ToolRegistry {
-    tools(MyTools()) // the environment runs these when a program calls them
-    tool(codeMode)
-}
-
-val agentStrategy = strategy<String, String>("code-mode") {
-    val solve by subgraph<String, String>(toolSelectionStrategy = codeModeToolSelection(codeMode)) {
-        val callLLM by nodeLLMRequest()
-        val executeTools by nodeExecuteToolsInCodeMode()
-        val sendToolResults by nodeLLMSendToolResults()
-        edge(nodeStart forwardTo callLLM)
-        edge(callLLM forwardTo executeTools onToolCalls { true })
-        edge(callLLM forwardTo nodeFinish onTextMessage { true })
-        edge(executeTools forwardTo sendToolResults)
-        edge(sendToolResults forwardTo executeTools onToolCalls { true })
-        edge(sendToolResults forwardTo nodeFinish onTextMessage { true })
-    }
-    edge(nodeStart forwardTo solve)
-    edge(solve forwardTo nodeFinish)
-}
+val agent = AIAgent(
+    promptExecutor = executor,
+    agentConfig = agentConfig,
+    strategy = codeModeStrategy(codeMode),
+    toolRegistry = codeMode.toolRegistry,
+)
 ```
 
-`run_code` only works inside `nodeExecuteToolsInCodeMode`; anywhere else it throws. Programs call tools as
+`run_code` is an ordinary Koog tool. It runs its program in whichever node executes the call, such as Koog's
+`nodeExecuteTools`, `nodeExecuteTool` or the loop inside `subgraphWithTask`, and the program's tool calls go through
+the agent's environment. The pieces `codeModeStrategy` is made of also build your own graphs:
+
+- `subgraphWithCodeMode(codeMode, name)`: a subgraph that asks the LLM, runs its `run_code` calls with
+  `nodeExecuteTools(parallel = true)`, sends the results back, and ends with the LLM's text answer. `name` prefixes its
+  node names, so one strategy can hold several.
+- `codeModeToolSelection(codeMode, ...)`: a subgraph's `toolSelectionStrategy` that shows the LLM only `run_code`, and
+  any other descriptors you pass, such as a finish tool.
+- Koog's `subgraphWithTask(tools = listOf(codeMode)) { task }`: the LLM does the task in programs, then calls Koog's
+  finish tool with the subgraph's output.
+
+Several code-mode tools can live in one agent, each with its own name and tools, for example to keep one subgraph's
+programs from calling another's tools:
+
+```kotlin
+val transfers = CodeModeTool(transferTools + sendMoney, name = "run_transfer_code")
+val analysis = CodeModeTool(analysisTools, name = "run_analysis_code")
+
+val agentStrategy = strategy<String, String>("banking") {
+    val transfer by subgraphWithCodeMode(transfers, "transfer")
+    val analyze by subgraphWithCodeMode(analysis, "analysis")
+    // ... route to one of them
+}
+val toolRegistry = transfers.toolRegistry + analysis.toolRegistry
+```
+
+`CodeModeTool(registry)` takes every tool of a registry but other code-mode tools. A code-mode tool's tools can't
+include another code-mode tool, two tools of the same name, or a tool named like itself.
+
+Programs call tools as
 `await tools.<name>({ ...args })`. They get back the tool's result as a value, and a failed call is thrown as an
 `Error` carrying the message Koog would give the LLM. The program's completion value goes back to the LLM as JSON,
 followed by anything it wrote with `console.log`. If the program fails, its `console.log` output still goes back, after
@@ -90,11 +100,11 @@ is rewritten. A tool's own failure keeps its message. A program that calls a too
 | Program | What the LLM reads | `isError` | Koog event |
 |---|---|---|---|
 | Returns a value | `{"n":3}`, then `console output:` and the logged lines, if any | `false` | `onToolCallCompleted` |
-| Fails | `ExecutionFailure: Error: boom` (kind and message), a `Limit: …` line for a limit, the completed calls, then any console output | `true` | `onToolCallFailed` |
+| Fails | Koog's `Tool with name 'run_code' failed to execute due to the error: …!` around `ExecutionFailure: Error: boom` (kind and message), a `Limit: …` line for a limit, the completed calls, then any console output | `true` | `onToolCallFailed` |
 
 A program that didn't parse, threw an exception it didn't catch, or went over a limit is a failed tool call. Koog's
-`onToolCallFailed` gets a `ProgramFailureException`, whose `result` is the `ProgramResult.Failure`; the LLM reads the
-same text it would for a success, with `isError = true`. A tool failure the program catches is not a failure.
+`onToolCallFailed` gets a `ProgramFailureException`, whose `result` is the `ProgramResult.Failure`; the LLM reads its
+text inside Koog's message for a failed tool, with `isError = true`. A tool failure the program catches is not a failure.
 
 A failed program's tool calls have taken effect, so the LLM reads them with the error, one per line, so that its next
 program can reuse their results instead of making them again:
@@ -125,7 +135,9 @@ val accept by node<ReceivedToolResults, Findings> { results ->
 edge(executeTools forwardTo accept onCondition { it.programResults().singleOrNull()?.decodeValueOrNull<Findings>() != null })
 ```
 
-`ReceivedToolResult.programResult()` gives one call's result, failed or not, and `ProgramResult.of(event.toolResult)`
+`ReceivedToolResult.programResult()` gives one call's result, failed or not, for any code-mode tool. A failed program's
+result is read from the call's `ProgramFailureException`, which a checkpoint doesn't keep: after `Persistence` restores
+a node's output, `programResult()` finds only successes. And `ProgramResult.of(event.toolResult)`
 decodes the result an `onToolCallCompleted` event carries. The custom-subgraph example ends its research subgraph with
 the program's value this way.
 
@@ -153,6 +165,9 @@ quickly, but not a loop that keeps calling tools; `maxToolCalls` bounds that. `C
 for `CodeModeTool(tools, CodeModeLimits(timeout = timeout))`.
 
 Telling the LLM in the system prompt to do all of its work in one program for `run_code` helps.
+
+In tests, `mockLLMProgram(program, toolCallId, toolName)` in the library's test fixtures
+(`testImplementation(testFixtures(...))`) makes Koog's mock executor answer with a code-mode call of `program`.
 
 Each program call appears as its own tool event and `execute_tool <name>` span, in the same node as the `run_code`
 call, not nested under it.
@@ -226,15 +241,19 @@ nothing and runs again on recovery, so record a failure the program should see t
 
 ### Wiring
 
-Install `DurableCodeMode` next to Koog's `Persistence`, with stores that outlive the agent instance, and run the agent
-with a stable session id. The run id of each program run is `DurableRuns.runId(sessionId, toolCallId)`: the session id,
-with `\` and `:` escaped as `\\` and `\:`, then `:` and the `run_code` call's id, such as `order-42:call-1`.
+Install durable code mode with `installDurableCodeMode`, on stores that outlive the agent instance, and run the agent
+with a stable session id. It installs Koog's `Persistence` on `DurableStorage.checkpoints`, checkpointing after every
+node, then `DurableCodeMode` on the journal and snapshots. Install it **after** event handlers and OpenTelemetry: a
+code-mode call that must stop the agent run (see above) is reported to `onToolCallFailed` only for features installed
+before `DurableCodeMode`. Every code-mode tool in the agent is durable. The run id of each program run is
+`DurableRuns.runId(sessionId, toolCallId)`: the session id, with `\` and `:` escaped as `\\` and `\:`, then `:` and the
+code-mode call's id, such as `order-42:call-1`.
 
 Durable code mode checks the wiring mistakes that would recover nothing, or the wrong thing:
 
 - `journal` has no default: installing `DurableCodeMode` without one fails. A store created per agent instance would
   leave a supervisor's next attempt, usually a new instance, with an empty journal.
-- A `run_code` call fails the agent run with `DurableCodeModeSetupException`, which the supervisors don't retry, when
+- A code-mode call fails the agent run with `DurableCodeModeSetupException`, which the supervisors don't retry, when
   `Persistence` isn't installed (a retry would ask the LLM again and get new tool-call ids), when the call has no
   tool-call id, or when another tool call in the session's prompt has the same id (a provider or mock that reuses ids
   would get the other run's recorded result). The last check sees only the calls the prompt still holds.
@@ -242,21 +261,20 @@ Durable code mode checks the wiring mistakes that would recover nothing, or the 
 In one process, with `LocalSupervisor` retrying a session whose agent run throws:
 
 ```kotlin
-val journals = InMemoryJournalStore()
-val snapshotStore = InMemorySnapshotStore()
-val checkpoints = InMemoryPersistenceStorageProvider()
+val storage = DurableStorage(
+    journal = InMemoryJournalStore(),
+    checkpoints = InMemoryPersistenceStorageProvider(),
+    snapshots = InMemorySnapshotStore(), // optional
+)
 
 fun buildAgent() = AIAgent(
     promptExecutor = executor,
     agentConfig = agentConfig,
-    strategy = agentStrategy, // the code-mode strategy above
-    toolRegistry = toolRegistry,
+    strategy = codeModeStrategy(codeMode),
+    toolRegistry = codeMode.toolRegistry,
     installFeatures = {
-        install(Persistence) { storage = checkpoints }
-        install(DurableCodeMode) {
-            journal = journals
-            snapshots = snapshotStore // optional
-        }
+        handleEvents { /* ... */ }
+        installDurableCodeMode(storage) { onProgramRun { report -> println(report) } }
     },
 )
 
@@ -266,16 +284,17 @@ val planner = SupervisedAgent("planner", String.serializer(), String.serializer(
 val answer = LocalSupervisor().run(planner, sessionId = "order-42", input = "…")
 ```
 
+`install(Persistence)` and `install(DurableCodeMode) { journal = …; snapshots = … }` by hand do the same, for a
+`Persistence` configured otherwise.
+
 Across nodes, with `TemporalSupervisor` (module `koog-codemode-temporal`) moving a session to another worker when its
 node stops heartbeating, and the JDBC stores (module `koog-codemode-jdbc`) on PostgreSQL:
 
 ```kotlin
 JdbcSchema.create(dataSource)
-install(Persistence) { storage = checkpointsEveryNodeCanRead }
-install(DurableCodeMode) {
-    journal = JdbcJournalStore(dataSource)
-    snapshots = JdbcSnapshotStore(dataSource)
-}
+installDurableCodeMode(
+    DurableStorage(JdbcJournalStore(dataSource), checkpointsEveryNodeCanRead, JdbcSnapshotStore(dataSource)),
+)
 
 // On every worker node:
 registerSupervisedAgents(factory.newWorker("agents"), listOf(planner))
@@ -419,7 +438,8 @@ dependencies {
 }
 ```
 
-The build compiles the native library with cargo for the machine it runs on, so the consuming build needs Rust too (see
+It brings Koog's agents and its `Persistence` feature (`agents-features-snapshot`), which durable code mode's API
+takes. The build compiles the native library with cargo for the machine it runs on, so the consuming build needs Rust too (see
 [Build](#build)). Pass `--enable-native-access=ALL-UNNAMED` to the JVM to silence the JDK's warning about JNI.
 
 The JAR contains the native library only for the platform it was built on. To use a JAR on another platform, point the
@@ -428,7 +448,7 @@ system property `koog.codemode.library` at a `koog_codemode` library built for t
 ## Layout
 
 - `src/`: the Koog API, durable code mode, and `LocalSupervisor`. `src/testFixtures` holds the store and supervisor
-  contract suites.
+  contract suites, and `mockLLMProgram` for tests with Koog's mock executor.
 - `jdbc/`: `koog-codemode-jdbc`, the PostgreSQL journal and snapshot stores.
 - `temporal/`: `koog-codemode-temporal`, the Temporal supervisor.
 - `examples/calculator`: the calculator example.

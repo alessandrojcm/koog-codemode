@@ -5,11 +5,8 @@ import ai.koog.agents.core.agent.GraphAIAgent
 import ai.koog.agents.core.agent.config.AIAgentConfig
 import ai.koog.agents.core.agent.entity.AIAgentGraphStrategy
 import ai.koog.agents.core.dsl.builder.strategy
-import ai.koog.agents.core.tools.ToolRegistry
 import ai.koog.agents.core.tools.annotations.LLMDescription
-import ai.koog.agents.snapshot.feature.Persistence
 import ai.koog.agents.snapshot.providers.InMemoryPersistenceStorageProvider
-import ai.koog.agents.snapshot.providers.PersistenceStorageProvider
 import ai.koog.prompt.dsl.prompt
 import ai.koog.prompt.executor.model.PromptExecutor
 import ai.koog.prompt.llm.LLModel
@@ -17,13 +14,12 @@ import ai.koog.prompt.params.LLMParams
 import ai.koog.utils.io.use
 import dev.alessandrojcm.codemode.CodeModeTool
 import dev.alessandrojcm.codemode.durable.CallKeyLedger
-import dev.alessandrojcm.codemode.durable.DurableCodeMode
+import dev.alessandrojcm.codemode.durable.DurableStorage
 import dev.alessandrojcm.codemode.durable.InMemoryCallKeyLedger
 import dev.alessandrojcm.codemode.durable.InMemoryJournalStore
 import dev.alessandrojcm.codemode.durable.InMemorySnapshotStore
-import dev.alessandrojcm.codemode.durable.JournalStore
 import dev.alessandrojcm.codemode.durable.ProgramRunListener
-import dev.alessandrojcm.codemode.durable.SnapshotStore
+import dev.alessandrojcm.codemode.durable.installDurableCodeMode
 import dev.alessandrojcm.codemode.supervision.SupervisedAgent
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.serializer
@@ -36,10 +32,10 @@ private const val FINISH = "finalize_task_result"
 
 private val SYSTEM_PROMPT =
     """
-    You work on a software project in an initially empty project root, through the ${CodeModeTool.NAME} tool: a
-    JavaScript program whose tools create, read, list and delete files and directories and run bash commands. Paths
-    are relative to the project root. Do each task in as few programs as you can, ideally one, and end it by calling
-    $FINISH. Only call tools; don't chat.
+    You work on a software project in an initially empty project root, through a code-mode tool: it runs a JavaScript
+    program whose tools work on the project's files and directories and run bash commands. Paths are relative to the
+    project root. Do each task in as few programs as you can, ideally one, and end it by calling $FINISH. Only call
+    tools; don't chat.
     """.trimIndent().replace("\n", " ")
 
 /** What the verification subgraph finds. */
@@ -78,15 +74,14 @@ internal fun fixTask(feedback: String): String =
     """.trimIndent()
 
 /**
- * Where a durable project generator keeps what outlives an attempt: program-run journals and snapshots for
- * [DurableCodeMode], the graph's checkpoints for Koog's `Persistence`, and the tools' [effects]. Every attempt of a
+ * Where a durable project generator keeps what outlives an attempt: program-run journals and snapshots and the graph's
+ * checkpoints in [durable], and the tools' [effects]. Every attempt of a
  * session needs the same storage. This example keeps it in memory, for a `LocalSupervisor` in one process;
  * `examples/durable` shows the shared stores a failover between nodes needs.
  */
 class ProjectStorage(
-    val journal: JournalStore = InMemoryJournalStore(),
-    val snapshots: SnapshotStore? = InMemorySnapshotStore(),
-    val checkpoints: PersistenceStorageProvider<*> = InMemoryPersistenceStorageProvider(),
+    val durable: DurableStorage =
+        DurableStorage(InMemoryJournalStore(), InMemoryPersistenceStorageProvider(), InMemorySnapshotStore()),
     val effects: CallKeyLedger = InMemoryCallKeyLedger(),
 )
 
@@ -99,14 +94,14 @@ class Llm(
 
 /**
  * Koog's SubgraphWithTask project generator in code mode: three subgraphs with tasks, generate, verify and fix, as in
- * Koog's `customWizardStrategy`, each doing its file and command work in `run_code` programs confined to [root], and
- * ending with Koog's finish tool.
+ * Koog's `customWizardStrategy`, each doing its file and command work in programs for its code-mode tool, confined to
+ * [root], and ending with Koog's finish tool. They are [resumableSubgraphWithTask] rather than Koog's own
+ * `subgraphWithTask`, which runs code mode too, but can't be resumed from a checkpoint taken inside it.
  *
- * Koog's example gives each subgraph its own tools (verify may only read and run commands). Here every subgraph's
- * programs see all the tools, and only the task prompts keep verification read-only: an agent's tool registry holds one
- * `run_code`, and its leaf tools are fixed when [CodeModeTool] is made.
+ * As in Koog's example, each subgraph has its own tools: generate and fix programs call them all through [codeMode],
+ * while verify programs call only the tools that read files and run commands, through [verifyCodeMode].
  *
- * Durable: [DurableCodeMode] journals every program's calls and `Persistence` checkpoints the graph, both in
+ * Durable: `DurableCodeMode` journals every program's calls and `Persistence` checkpoints the graph, both in
  * [storage], and the tools are idempotent on the call key through its [effect ledger][ProjectStorage.effects]. A
  * session run by a supervisor that dies mid-program resumes the program without asking the LLM for it again, and
  * without applying an effect twice.
@@ -131,6 +126,9 @@ class ProjectGeneratorAgent(
     /** `run_code`, whose programs call every tool. */
     val codeMode: CodeModeTool = CodeModeTool(tools.all)
 
+    /** [VERIFY_CODE], whose programs read files, list directories and run commands, but change no file. */
+    val verifyCodeMode: CodeModeTool = CodeModeTool(tools.inspection, name = VERIFY_CODE)
+
     /** What a supervisor runs: a fresh agent instance per attempt, run with the session id as Koog's. */
     val supervised: SupervisedAgent<String, String> =
         SupervisedAgent(NAME, String.serializer(), String.serializer()) { request, sessionId ->
@@ -145,30 +143,18 @@ class ProjectGeneratorAgent(
                 AIAgentConfig(prompt(NAME, llm.params) { system(SYSTEM_PROMPT) }, llm.model, MAX_AGENT_ITERATIONS),
             strategy = strategy(),
             // The finish tool isn't registered: the subgraphs decode its calls themselves, as Koog's do.
-            toolRegistry =
-                ToolRegistry {
-                    tools(tools.all)
-                    tool(codeMode)
-                },
+            toolRegistry = codeMode.toolRegistry + verifyCodeMode.toolRegistry,
             installFeatures = {
-                install(Persistence) {
-                    storage = this@ProjectGeneratorAgent.storage.checkpoints
-                    enableAutomaticPersistence = true
-                }
-                install(DurableCodeMode) {
-                    journal = this@ProjectGeneratorAgent.storage.journal
-                    snapshots = this@ProjectGeneratorAgent.storage.snapshots
-                    onProgramRun(programRuns)
-                }
                 installFeatures()
+                installDurableCodeMode(storage.durable) { onProgramRun(programRuns) }
             },
         )
 
     private fun strategy(): AIAgentGraphStrategy<String, String> =
         strategy(NAME) {
-            val generate by codeModeSubgraphWithTask<String, String>("generate", codeMode) { generateTask(it) }
-            val verify by codeModeSubgraphWithTask<String, Verification>("verify", codeMode) { verifyTask(it) }
-            val fix by codeModeSubgraphWithTask<Verification, String>("fix", codeMode) { fixTask(it.feedback) }
+            val generate by resumableSubgraphWithTask<String, String>("generate", codeMode) { generateTask(it) }
+            val verify by resumableSubgraphWithTask<String, Verification>("verify", verifyCodeMode) { verifyTask(it) }
+            val fix by resumableSubgraphWithTask<Verification, String>("fix", codeMode) { fixTask(it.feedback) }
 
             edge(nodeStart forwardTo generate)
             edge(generate forwardTo verify transformed { JUST_GENERATED })
@@ -180,5 +166,8 @@ class ProjectGeneratorAgent(
     companion object {
         /** The name [supervised] is registered under. */
         const val NAME: String = "project-generator"
+
+        /** [verifyCodeMode]'s name. */
+        const val VERIFY_CODE: String = "run_verification_code"
     }
 }

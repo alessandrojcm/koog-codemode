@@ -20,10 +20,9 @@ import kotlinx.coroutines.future.await
  *
  * ```kotlin
  * val connection = RedisClient.create("redis://localhost:6379").connect(ByteArrayCodec.INSTANCE)
- * install(DurableCodeMode) {
- *     journal = RedisJournalStore(connection)
- *     snapshots = RedisSnapshotStore(connection)
- * }
+ * installDurableCodeMode(
+ *     DurableStorage(RedisJournalStore(connection), checkpointsEveryNodeCanRead, RedisSnapshotStore(connection)),
+ * )
  * ```
  *
  * ## Keys

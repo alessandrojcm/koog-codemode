@@ -5,26 +5,25 @@ import ai.koog.agents.core.agent.context.AIAgentContext
 import ai.koog.agents.core.agent.context.feature
 import ai.koog.agents.core.agent.entity.AIAgentStorageKey
 import ai.koog.agents.core.agent.entity.createStorageKey
-import ai.koog.agents.core.environment.ReceivedToolResult
 import ai.koog.agents.core.feature.AIAgentGraphFeature
 import ai.koog.agents.core.feature.config.FeatureConfig
 import ai.koog.agents.core.feature.pipeline.AIAgentGraphPipeline
+import ai.koog.agents.core.tools.ToolCallMetadata
 import ai.koog.agents.snapshot.feature.Persistence
 import ai.koog.prompt.message.Message
 import ai.koog.prompt.message.MessagePart
 import dev.alessandrojcm.codemode.CodeModeTool
+import dev.alessandrojcm.codemode.ProgramFailureException
+import dev.alessandrojcm.codemode.ProgramResult
+import dev.alessandrojcm.codemode.outcomeOf
 import dev.alessandrojcm.codemode.supervision.Attempt
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
+import java.util.Collections
+import java.util.WeakHashMap
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
-import kotlin.coroutines.EmptyCoroutineContext
+import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * The Koog feature that makes code mode durable. Installed next to Koog's `Persistence`, it lets an agent run that died
@@ -38,15 +37,18 @@ import kotlin.coroutines.EmptyCoroutineContext
  * }
  * ```
  *
- * With it installed, [nodeExecuteToolsInCodeMode][dev.alessandrojcm.codemode.nodeExecuteToolsInCodeMode] runs every
- * [CodeModeTool.NAME] call as a durable program run ([DurableProgramRun]) in [journal]:
- * - Its **run id** is [DurableRuns.runId]`(agent run id, run_code tool-call id)`. The agent run id is Koog's session
- *   id (`agent.run(input, sessionId)`), and `Persistence` restores the LLM response holding the tool call, so a later
- *   agent run of the same session finds the same run id and replays the program's journal. Each `run_code` call gets a
- *   run id, and a journal, of its own.
+ * Install it after the features that should see a failed code-mode call, such as event handlers and OpenTelemetry:
+ * see the failures below. [installDurableCodeMode] installs it with `Persistence`.
+ *
+ * With it installed, every call of a [CodeModeTool], whatever its name and whichever node runs it, is a durable program
+ * run ([DurableProgramRun]) in [journal]:
+ * - Its **run id** is [DurableRuns.runId]`(agent run id, tool-call id)`. The agent run id is Koog's session id
+ *   (`agent.run(input, sessionId)`), and `Persistence` restores the LLM response holding the tool call, so a later
+ *   agent run of the same session finds the same run id and replays the program's journal. Each code-mode call gets a
+ *   run id, and a journal, of its own, since tool-call ids are unique within a session.
  * - Its wiring is checked first. The agent run fails with [DurableCodeModeSetupException], which the supervisors
  *   don't retry, if Koog's `Persistence` is not installed (a later attempt would ask the LLM again, get new tool-call
- *   ids, and recover nothing), if a `run_code` call has no tool-call id (its run id would not be stable), or if its
+ *   ids, and recover nothing), if a code-mode call has no tool-call id (its run id would not be stable), or if its
  *   tool-call id is used by another call of the session's prompt (a provider that reuses ids would get the other
  *   call's recorded result, or a [ProgramMismatchException]). The last check sees only the calls the prompt still
  *   holds: after history compression has dropped a call, its id may come back unnoticed.
@@ -55,14 +57,16 @@ import kotlin.coroutines.EmptyCoroutineContext
  *   execution takes the run's next epoch.
  * - With [snapshots], it saves a snapshot every [snapshotEvery] delivered results and a recovery resumes from the
  *   latest one, replaying only the journal records after it (see [DurableProgramRun]).
- * - Other tool calls in the same node run as before, in parallel with the program runs.
+ * - Other tool calls run as before.
  *
  * Failures that make a durable program run unsafe to continue ([FencedOutException], [ProgramMismatchException],
- * [ReplayDivergedException], the journal store's own errors, and exceptions from the agent's environment) fail the
- * agent run with that exception: the node cancels its other calls and throws, and the LLM never reads it. A tool's own
- * failure is still a result the program receives. Koog's tool events still see the `run_code` call fail.
+ * [ReplayDivergedException], [DurableCodeModeSetupException], the journal store's own errors, and exceptions from the
+ * agent's environment) fail the agent run with that exception, and the LLM never reads it. Koog's environment reports
+ * the code-mode call as failed to the features installed before this one, then this feature throws the failure, which
+ * fails the node before `Persistence` can checkpoint it; a node running calls in parallel cancels the others. A tool's
+ * own failure is still a result the program receives.
  *
- * Without this feature the node behaves exactly as before, and programs are not durable.
+ * Without this feature code-mode tools behave exactly as before, and programs are not durable.
  *
  * [Config.journal] has no default, so that each agent instance can't quietly get a store of its own: a supervisor's
  * next attempt is usually a new agent instance, which recovers nothing from a journal it can't see. Give every
@@ -106,64 +110,51 @@ public class DurableCodeMode private constructor(
         }
     }
 
+    /** The failures of program runs that must stop the agent run, until [Feature]'s interceptor rethrows them. */
+    private val stopping: MutableSet<Throwable> = Collections.synchronizedSet(Collections.newSetFromMap(WeakHashMap()))
+
     /**
-     * Runs [calls] as [nodeExecuteToolsInCodeMode][dev.alessandrojcm.codemode.nodeExecuteToolsInCodeMode] does, in
-     * parallel and through [context]'s environment, with each [CodeModeTool.NAME] call durable under
-     * [DurableRuns.runId] of [context]'s run id and its tool-call id. Returns the results in the order of [calls], or
-     * throws the first failure that must stop the agent run, once the calls still running are cancelled. Throws
-     * [DurableCodeModeSetupException] before running anything if the wiring can't recover the program runs.
+     * Runs [run], the program of the call of code-mode tool [toolName] that [metadata] belongs to, as a durable program
+     * run under [DurableRuns.runId] of [context]'s run id and its tool-call id, once the wiring is checked. A failure
+     * other than the program's own ([ProgramFailureException]) is noted, so that [Feature]'s interceptor fails the
+     * agent run with it once Koog's environment has reported the call as failed.
      */
-    internal suspend fun executeTools(
+    internal suspend fun runDurably(
         context: AIAgentContext,
-        calls: List<MessagePart.Tool.Call>,
-    ): List<ReceivedToolResult> {
-        val environment = context.environment
-        val runIds = runIds(context, calls)
-        val epoch = currentCoroutineContext()[Attempt]?.epoch
-        val node = DurableNode(listeners)
-        return coroutineScope {
-            // A failure that must stop the agent run ends the node at once, cancelling the calls still running.
-            val stopOnFailure = launch { throw node.failure.await() }
-            val results =
-                withContext(node) {
-                    supervisorScope {
-                        calls
-                            .zip(runIds) { call, runId ->
-                                val durable =
-                                    runId?.let { DurableProgramRun(journal, it, epoch, snapshots, snapshotEvery) }
-                                async(durable ?: EmptyCoroutineContext) { environment.executeTool(call) }
-                            }.awaitAll()
-                    }
-                }
-            stopOnFailure.cancel()
-            // The failure may have come with the last result, before stopOnFailure ran.
-            if (node.failure.isCompleted) throw node.failure.await()
-            results
+        metadata: ToolCallMetadata,
+        toolName: String,
+        run: suspend () -> ProgramResult,
+    ): ProgramResult {
+        val outcome =
+            outcomeOf {
+                val runId = runId(context, metadata[TOOL_CALL_ID] as? String, toolName)
+                val epoch = currentCoroutineContext()[Attempt]?.epoch
+                val durable = DurableProgramRun(journal, runId, epoch, snapshots, snapshotEvery)
+                withContext(durable + ProgramRunReporter(listeners)) { run() }
+            }
+        val failure = outcome.exceptionOrNull()
+        if (failure is Exception && failure !is ProgramFailureException && failure !is CancellationException) {
+            stopping += failure
         }
+        return outcome.getOrThrow()
     }
 
     /**
-     * The run id of each of [calls] that is a [CodeModeTool.NAME] call, `null` for the others, once the wiring is
-     * checked: see [DurableCodeMode].
+     * The run id of code-mode tool [toolName]'s call [toolCallId], once the wiring is checked: see [DurableCodeMode].
      */
-    private suspend fun runIds(
+    private suspend fun runId(
         context: AIAgentContext,
-        calls: List<MessagePart.Tool.Call>,
-    ): List<String?> {
-        val programs = calls.filter { it.tool == CodeModeTool.NAME }
-        if (programs.isEmpty()) return calls.map { null }
+        toolCallId: String?,
+        toolName: String,
+    ): String {
         requirePersistence(context)
-        val ids =
-            programs.map { call ->
-                call.id ?: throw DurableCodeModeSetupException(
-                    "Durable code mode needs tool-call ids: the LLM gave a ${CodeModeTool.NAME} call none, so its " +
-                        "program run would have no stable run id",
-                )
-            }
-        requireUniqueIds(context, ids)
-        return calls.map { call ->
-            call.id?.takeIf { call.tool == CodeModeTool.NAME }?.let { DurableRuns.runId(context.runId, it) }
-        }
+        val id =
+            toolCallId ?: throw DurableCodeModeSetupException(
+                "Durable code mode needs tool-call ids: the LLM gave a $toolName call none, so its program run would " +
+                    "have no stable run id",
+            )
+        requireUniqueId(context, id, toolName)
+        return DurableRuns.runId(context.runId, id)
     }
 
     private fun requirePersistence(context: AIAgentContext) {
@@ -176,25 +167,24 @@ public class DurableCodeMode private constructor(
         }
     }
 
-    /** Fails if one of [ids] is given twice, or to another tool call of the session's prompt. */
-    private suspend fun requireUniqueIds(
+    /** Fails if [id] is the id of another tool call of the session's prompt too. */
+    private suspend fun requireUniqueId(
         context: AIAgentContext,
-        ids: List<String>,
+        id: String,
+        toolName: String,
     ) {
         val calledInPrompt =
             context.llm.readSession {
                 prompt.messages
                     .filterIsInstance<Message.Assistant>()
                     .flatMap { message -> message.parts.filterIsInstance<MessagePart.Tool.Call>() }
-                    .mapNotNull { it.id }
+                    .count { it.id == id }
             }
-        val counts = calledInPrompt.groupingBy { it }.eachCount()
-        val reused = ids.firstOrNull { id -> ids.count { it == id } > 1 || counts.getOrElse(id) { 0 } > 1 }
-        if (reused != null) {
+        if (calledInPrompt > 1) {
             throw DurableCodeModeSetupException(
-                "Durable code mode needs tool-call ids unique within a session: the ${CodeModeTool.NAME} call " +
-                    "'$reused' has an id another tool call of the session has, so its program run would be taken " +
-                    "for that call's. Use a provider, or a mock LLM, that gives each tool call an id of its own",
+                "Durable code mode needs tool-call ids unique within a session: the $toolName call '$id' has an id " +
+                    "another tool call of the session has, so its program run would be taken for that call's. Use a " +
+                    "provider, or a mock LLM, that gives each tool call an id of its own",
             )
         }
     }
@@ -216,28 +206,44 @@ public class DurableCodeMode private constructor(
                         "sessions: a supervisor's next attempt is usually a new agent instance, and recovers nothing " +
                         "from a store it can't see. Set journal, for example to one InMemoryJournalStore for the process"
                 }
-            return DurableCodeMode(journal, config.snapshots, config.snapshotEvery, config.listeners.toList())
+            val durable = DurableCodeMode(journal, config.snapshots, config.snapshotEvery, config.listeners.toList())
+            // A code-mode tool finds its call's id here, for its run id.
+            pipeline.provideToolCallMetadata(this) { event ->
+                val tool =
+                    event.context.llm.toolRegistry
+                        .getToolOrNull(event.toolName)
+                if (tool is CodeModeTool &&
+                    event.toolCallId != null
+                ) {
+                    mapOf(TOOL_CALL_ID to event.toolCallId)
+                } else {
+                    emptyMap()
+                }
+            }
+            // Koog's environment turns a tool's exception into a result for the LLM; this stops the agent run instead.
+            pipeline.interceptToolCallFailed(this) { event ->
+                val error = event.error
+                if (error != null && durable.stopping.remove(error)) throw error
+            }
+            return durable
         }
+
+        /** The [ToolCallMetadata] key of a code-mode tool call's id. */
+        private const val TOOL_CALL_ID: String = "koog.codemode.toolCallId"
     }
 }
 
 /**
- * A [DurableCodeMode] node running its calls: where the [CodeModeTool] it runs reports a program run's [failure] that
- * must stop the agent run, and its [ProgramRunReport]s. The node, not the tool, throws the failure, because Koog's
- * environment turns a tool's exception into a result for the LLM.
+ * Where a [CodeModeTool] reports how each execution of its durable program run ended: [DurableCodeMode]'s listeners.
  */
-internal class DurableNode(
+internal class ProgramRunReporter(
     private val listeners: List<ProgramRunListener>,
-) : AbstractCoroutineContextElement(DurableNode) {
-    val failure = CompletableDeferred<Throwable>()
-
-    /** Reports how a program run's execution ended; [report]'s failure, if any, then stops the node. */
+) : AbstractCoroutineContextElement(ProgramRunReporter) {
     fun ended(report: ProgramRunReport) {
         listeners.forEach { it.onProgramRun(report) }
-        report.failure?.let { val _ = failure.complete(it) }
     }
 
-    companion object Key : CoroutineContext.Key<DurableNode>
+    companion object Key : CoroutineContext.Key<ProgramRunReporter>
 }
 
 /** What a durable program run's execution has done so far, for its [ProgramRunReport]. */
