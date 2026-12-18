@@ -162,8 +162,13 @@ private class Session(
             mockLLMAnswer("done").asDefaultResponse
         }
 
+    /**
+     * A fresh agent instance: [installFeatures] installs its features before `Persistence` and [DurableCodeMode], and
+     * [installAfter] after them, which [DurableCodeMode] doesn't allow.
+     */
     fun agent(
         listener: ProgramRunListener? = null,
+        installAfter: GraphAIAgent.FeatureContext.() -> Unit = {},
         installFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
     ): GraphAIAgent<String, String> =
         AIAgent(
@@ -176,6 +181,8 @@ private class Session(
                     tool(codeMode)
                 },
             installFeatures = {
+                handleEvents { onLLMCallStarting { val _ = llmCalls.incrementAndGet() } }
+                installFeatures()
                 if (persistence) install(Persistence) { storage = checkpoints }
                 install(DurableCodeMode) {
                     journal = this@Session.journal
@@ -184,15 +191,14 @@ private class Session(
                     onProgramRun { reports += it }
                     listener?.let(::onProgramRun)
                 }
-                handleEvents { onLLMCallStarting { val _ = llmCalls.incrementAndGet() } }
-                installFeatures()
+                installAfter()
             },
         )
 
     suspend fun run(
         listener: ProgramRunListener? = null,
         installFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
-    ): String = agent(listener, installFeatures).use { it.run(QUESTION, SESSION) }
+    ): String = agent(listener, installFeatures = installFeatures).use { it.run(QUESTION, SESSION) }
 
     /** Runs the session under a [LocalSupervisor] in [scope], each attempt with a fresh agent. */
     suspend fun supervise(scope: CoroutineScope): String =
@@ -402,6 +408,60 @@ class DurableCodeModeAgentTest {
             assertEquals(true, cause.message?.contains("Persistence"), cause.message)
             assertEquals(emptyList(), session.letters.calls)
             assertEquals(emptyList(), session.journal.listRunIds(""))
+        }
+
+    @Test
+    fun `durable code mode fails to install unless Persistence is installed before it`() =
+        runTest(timeout = 30.seconds) {
+            val session = Session()
+            val withoutPersistence: GraphAIAgent.FeatureContext.() -> Unit = {
+                install(DurableCodeMode) { journal = session.journal }
+            }
+            val persistenceAfter: GraphAIAgent.FeatureContext.() -> Unit = {
+                install(DurableCodeMode) { journal = session.journal }
+                install(Persistence) { storage = session.checkpoints }
+            }
+
+            listOf(withoutPersistence, persistenceAfter).forEach { installFeatures ->
+                val failure =
+                    assertFailsWith<DurableCodeModeSetupException> {
+                        AIAgent(
+                            promptExecutor = getMockExecutor { mockLLMAnswer("done").asDefaultResponse },
+                            agentConfig = AIAgentConfig(prompt("test") {}, model, maxAgentIterations = 20),
+                            strategy = strategy<String, String>("empty") { edge(nodeStart forwardTo nodeFinish) },
+                            toolRegistry = ToolRegistry { tool(session.codeMode) },
+                            installFeatures = installFeatures,
+                        )
+                    }
+
+                val message = failure.message.orEmpty()
+                assertEquals(true, "needs Koog's Persistence installed before it" in message, message)
+                assertEquals(true, "installDurableCodeMode(storage)" in message, message)
+            }
+        }
+
+    @Test
+    fun `a feature installed after DurableCodeMode fails the agent run before it starts, naming both and the order`() =
+        runTest(timeout = 30.seconds) {
+            val session = Session()
+
+            val failure =
+                assertFailsWith<SupervisedSessionFailedException> {
+                    LocalSupervisor(scope = backgroundScope).run(
+                        SupervisedAgent("speller", String.serializer(), String.serializer()) { input, sessionId ->
+                            session.agent(installAfter = { install(CodeModeTracing) }).use { it.run(input, sessionId) }
+                        },
+                        SESSION,
+                        QUESTION,
+                    )
+                }
+
+            assertEquals(1, failure.attempts, "a setup failure is not worth retrying")
+            val message = assertIs<DurableCodeModeSetupException>(failure.cause).message.orEmpty()
+            assertEquals(true, "DurableCodeMode must be installed after every other feature" in message, message)
+            assertEquals(true, "installed before '${CodeModeTracing.key.name}'" in message, message)
+            assertEquals(0, session.llmCalls.get(), "the run failed before its first node")
+            assertEquals(emptyList(), session.letters.calls)
         }
 
     @Test

@@ -2,7 +2,6 @@ package dev.alessandrojcm.codemode.durable
 
 import ai.koog.agents.core.agent.config.AIAgentConfig
 import ai.koog.agents.core.agent.context.AIAgentContext
-import ai.koog.agents.core.agent.context.feature
 import ai.koog.agents.core.agent.entity.AIAgentStorageKey
 import ai.koog.agents.core.agent.entity.createStorageKey
 import ai.koog.agents.core.feature.AIAgentGraphFeature
@@ -12,9 +11,11 @@ import ai.koog.agents.snapshot.feature.Persistence
 import ai.koog.prompt.message.Message
 import ai.koog.prompt.message.MessagePart
 import dev.alessandrojcm.codemode.CodeModeTool
+import dev.alessandrojcm.codemode.FeatureOrder
 import dev.alessandrojcm.codemode.ProgramFailureException
 import dev.alessandrojcm.codemode.ProgramResult
 import dev.alessandrojcm.codemode.identifyCodeModeCalls
+import dev.alessandrojcm.codemode.names
 import dev.alessandrojcm.codemode.outcomeOf
 import dev.alessandrojcm.codemode.supervision.Attempt
 import kotlinx.coroutines.currentCoroutineContext
@@ -37,8 +38,14 @@ import kotlin.coroutines.cancellation.CancellationException
  * }
  * ```
  *
- * Install it after the features that should see a failed code-mode call, such as event handlers and OpenTelemetry:
- * see the failures below. [installDurableCodeMode] installs it with `Persistence`.
+ * Install it after `Persistence`, and after every other feature, such as event handlers and OpenTelemetry, so that
+ * they see a failed code-mode call: see the failures below. [installDurableCodeMode] installs both in that order, and
+ * must then be the last install call. Both rules are checked:
+ * - Installing it without `Persistence` installed before it throws [DurableCodeModeSetupException].
+ * - When the agent run starts, before its first node, the run fails with [DurableCodeModeSetupException], which names
+ *   the features installed after this one. Koog's debugger, which Koog installs itself, is allowed after it. Koog
+ *   doesn't publish the install order, so this check reads it from Koog's pipeline by reflection; on a Koog release
+ *   that stores it differently, the check logs a warning and is skipped.
  *
  * With it installed, every call of a [CodeModeTool], whatever its name and whichever node runs it, is a durable program
  * run in [journal]:
@@ -47,11 +54,11 @@ import kotlin.coroutines.cancellation.CancellationException
  *   agent run of the same session finds the same run id and replays the program's journal. Each code-mode call gets a
  *   run id, and a journal, of its own, since tool-call ids are unique within a session.
  * - Its wiring is checked first. The agent run fails with [DurableCodeModeSetupException], which the supervisors
- *   don't retry, if Koog's `Persistence` is not installed (a later attempt would ask the LLM again, get new tool-call
- *   ids, and recover nothing), if a code-mode call has no tool-call id (its run id would not be stable), or if its
- *   tool-call id is used by another call of the session's prompt (a provider that reuses ids would get the other
- *   call's recorded result, or a [ProgramMismatchException]). The last check sees only the calls the prompt still
- *   holds: after history compression has dropped a call, its id may come back unnoticed.
+ *   don't retry, if a code-mode call has no tool-call id (its run id would not be stable), or if its tool-call id is
+ *   used by another call of the session's prompt (a provider that reuses ids would get the other call's recorded
+ *   result, or a [ProgramMismatchException]). The last check sees only the calls the prompt still holds: after
+ *   history compression has dropped a call, its id may come back unnoticed. `Persistence`, without which a later
+ *   attempt would ask the LLM again, get new tool-call ids, and recover nothing, is checked at install.
  * - Its **epoch** is the [Attempt.epoch] in the agent run's coroutine context, which a
  *   [Supervisor][dev.alessandrojcm.codemode.supervision.Supervisor] puts there; without one, or when it is `null`, each
  *   execution takes the run's next epoch.
@@ -66,7 +73,8 @@ import kotlin.coroutines.cancellation.CancellationException
  * Failures that make a durable program run unsafe to continue ([FencedOutException], [ProgramMismatchException],
  * [ReplayDivergedException], [DurableCodeModeSetupException], the journal store's own errors, and exceptions from the
  * agent's environment) fail the agent run with that exception, and the LLM never reads it. Koog's environment reports
- * the code-mode call as failed to the features installed before this one, then this feature throws the failure, which
+ * the code-mode call as failed to the features installed before this one (all of them, as this one is installed
+ * last), then this feature throws the failure, which
  * fails the node before `Persistence` can checkpoint it; a node running calls in parallel cancels the others. A tool's
  * own failure is still a result the program receives.
  *
@@ -190,7 +198,6 @@ public class DurableCodeMode private constructor(
         toolCallId: String?,
         toolName: String,
     ): String {
-        requirePersistence(context)
         val id =
             toolCallId ?: throw DurableCodeModeSetupException(
                 "Durable code mode needs tool-call ids: the LLM gave a $toolName call none, so its program run would " +
@@ -198,16 +205,6 @@ public class DurableCodeMode private constructor(
             )
         requireUniqueId(context, id, toolName)
         return DurableRuns.runId(context.runId, id)
-    }
-
-    private fun requirePersistence(context: AIAgentContext) {
-        if (context.feature(Persistence) == null) {
-            throw DurableCodeModeSetupException(
-                "Durable code mode needs Koog's Persistence installed, with storage every agent instance of the " +
-                    "session shares: without it, a later attempt asks the LLM again, gets new tool-call ids, and " +
-                    "replays none of the program runs' journals",
-            )
-        }
     }
 
     /** Fails if [id] is the id of another tool call of the session's prompt too. */
@@ -256,16 +253,42 @@ public class DurableCodeMode private constructor(
                         "sessions: a supervisor's next attempt is usually a new agent instance, and recovers nothing " +
                         "from a store it can't see. Set journal, for example to one InMemoryJournalStore for the process"
                 }
+            // Koog installs a feature in the pipeline once its install returns: this sees only the features before it.
+            if (pipeline.feature(Persistence::class, Persistence) == null) {
+                throw DurableCodeModeSetupException(
+                    "DurableCodeMode needs Koog's Persistence installed before it, with storage every agent instance " +
+                        "of the session shares: without it, a later attempt asks the LLM again, gets new tool-call " +
+                        "ids, and replays none of the program runs' journals. Install both, in that order, with " +
+                        "installDurableCodeMode(storage)",
+                )
+            }
             val durable = DurableCodeMode(journal, config.snapshots, config.snapshotEvery, config.listeners.toList())
             // A code-mode tool finds its call's id here, for its run id, and links its program's calls to the call, as
             // CodeModeTracing does.
             identifyCodeModeCalls(this, pipeline)
+            pipeline.interceptAgentStarting(this) { requireInstalledLast(pipeline) }
             // Koog's environment turns a tool's exception into a result for the LLM; this stops the agent run instead.
             pipeline.interceptToolCallFailed(this) { event ->
                 val error = event.error
                 if (error != null && durable.stopping.remove(error)) throw error
             }
             return durable
+        }
+
+        /**
+         * Fails if a feature was installed after [DurableCodeMode]: it would not see `onToolCallFailed` for a
+         * code-mode call that stops the agent run, since this feature's interceptor throws before it.
+         */
+        private fun requireInstalledLast(pipeline: AIAgentGraphPipeline) {
+            val after = FeatureOrder.of(pipeline)?.installedAfter(this).orEmpty()
+            if (after.isNotEmpty()) {
+                throw DurableCodeModeSetupException(
+                    "DurableCodeMode must be installed after every other feature, but it was installed before " +
+                        "${names(after)}: a code-mode call that stops the agent run is reported as failed only to " +
+                        "the features installed before DurableCodeMode. Install DurableCodeMode, or " +
+                        "installDurableCodeMode(storage), last",
+                )
+            }
         }
     }
 }

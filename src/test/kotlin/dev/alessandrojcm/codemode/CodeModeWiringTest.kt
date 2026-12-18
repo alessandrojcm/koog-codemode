@@ -18,7 +18,6 @@ import ai.koog.prompt.llm.LLMCapability
 import ai.koog.prompt.llm.LLMProvider
 import ai.koog.prompt.llm.LLModel
 import ai.koog.utils.io.use
-import dev.alessandrojcm.codemode.durable.DurableCodeMode
 import dev.alessandrojcm.codemode.durable.DurableCodeModeSetupException
 import dev.alessandrojcm.codemode.durable.DurableStorage
 import dev.alessandrojcm.codemode.durable.InMemoryJournalStore
@@ -138,17 +137,18 @@ class CodeModeWiringTest {
     fun `a durable run_code that can't run safely in subgraphWithTask fails the agent run, not the LLM's tool call`() =
         runTest(timeout = 30.seconds) {
             val codeMode = CodeModeTool(Arithmetic().asTools())
+            val storage = DurableStorage(InMemoryJournalStore(), InMemoryPersistenceStorageProvider())
             val seen = Seen()
 
             val failure =
                 assertFailsWith<DurableCodeModeSetupException> {
-                    // DurableCodeMode without Persistence: no attempt could recover the program run.
-                    agent(subgraphWithTaskStrategy(codeMode), codeMode.toolRegistry, seen, finishAfterProgram) {
-                        install(DurableCodeMode) { journal = InMemoryJournalStore() }
-                    }.use { it.run(TASK, SESSION) }
+                    // A run_code call without a tool-call id: its program run would have no stable run id.
+                    agent(subgraphWithTaskStrategy(codeMode), codeMode.toolRegistry, seen, {
+                        mockLLMProgram(PROGRAM) onRequestEquals TASK
+                    }) { installDurableCodeMode(storage) }.use { it.run(TASK, SESSION) }
                 }
 
-            assertTrue(failure.message.orEmpty().contains("Persistence"), failure.message)
+            assertTrue(failure.message.orEmpty().contains("tool-call ids"), failure.message)
             assertEquals(1, seen.llmCalls.get(), "the LLM never read the failure")
             assertEquals(listOf(CodeModeTool.DEFAULT_NAME), seen.toolsStarted.toList())
         }

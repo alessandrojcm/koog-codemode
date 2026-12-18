@@ -25,9 +25,9 @@ public class DurableStorage(
  * its journal and snapshots, configured further by [configure]: to take snapshots more or less often with
  * [DurableCodeMode.Config.snapshotEvery], or to listen to program runs with [DurableCodeMode.Config.onProgramRun].
  *
- * Install it after the features that should see a failed code-mode call, such as event handlers and OpenTelemetry: a
- * code-mode call that must stop the agent run is reported as failed only to the features installed before
- * [DurableCodeMode].
+ * Call it last, after every other feature, such as event handlers and OpenTelemetry: a code-mode call that must stop
+ * the agent run is reported as failed only to the features installed before [DurableCodeMode]. An agent run whose
+ * features were installed after it fails as it starts, with [DurableCodeModeSetupException] naming them.
  */
 public fun GraphAIAgent.FeatureContext.installDurableCodeMode(
     storage: DurableStorage,

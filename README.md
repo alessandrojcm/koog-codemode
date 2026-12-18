@@ -274,7 +274,9 @@ With it:
 Without it, Koog gives a code-mode tool no way to learn its own call's id or event: the spans sit next to the
 `run_code` span, in its node, the run id is random, and `ProgramCall.codeModeCallId` is `null`. `CodeModeTracing` runs
 programs' calls through the agent's environment as the features installed before it left it, so install it after any
-feature that replaces the environment, such as Koog's testing feature.
+feature that replaces the environment, such as Koog's testing feature. If a feature installed after it intercepts the
+environment's creation, the agent run fails as it starts, before its first node, with an `IllegalStateException`
+naming that feature.
 
 ## Durable code mode
 
@@ -400,6 +402,17 @@ val answer = LocalSupervisor().run(planner, sessionId = "order-42", input = "…
 `install(Persistence)` and `install(DurableCodeMode) { journal = …; snapshots = … }` by hand do the same, for a
 `Persistence` configured otherwise.
 
+Install `DurableCodeMode`, or call `installDurableCodeMode`, last. A code-mode call that must stop the agent run is
+reported as failed only to the features installed before it, so an event handler or OpenTelemetry installed after it
+would miss that failure. Both rules are checked. Installing `DurableCodeMode` without `Persistence` installed before it
+throws `DurableCodeModeSetupException`. An agent with features installed after `DurableCodeMode` fails as each run
+starts, before its first node, with a `DurableCodeModeSetupException` naming them. Koog's debugger is the exception,
+since Koog installs it itself.
+
+Koog doesn't publish the order in which features were installed, so both order checks, this one and `CodeModeTracing`'s,
+read it from Koog's pipeline by reflection. On a Koog release that stores it differently, they log a warning and are
+skipped.
+
 Across nodes, with `TemporalSupervisor` (module `koog-codemode-temporal`) moving a session to another worker when its
 node stops heartbeating, and the JDBC stores (module `koog-codemode-jdbc`) on PostgreSQL:
 
@@ -464,7 +477,7 @@ What to do depends on why the last attempt failed:
 | `ReplayDivergedException` | The program or its tools changed, or the program isn't deterministic | Abandon the run, so that the LLM reads it as failed and moves on; or abandon and delete it, to run the program again from the start |
 | `ProgramMismatchException` | Another program, or other tool schemas, under a journaled run id | Abandon and delete the run, so that the new program gets a journal of its own; abandoning alone doesn't help, since the program is checked first |
 | `FencedOutException` | Another owner took the run over, or, with `TemporalSupervisor`, attempt numbers started again at 1 | With `LocalSupervisor`, let the other owner finish, or run the session again. With `TemporalSupervisor`, rerun under a new session id, or abandon the session's unfinished runs and run it again |
-| `DurableCodeModeSetupException` | `Persistence` is missing, or the LLM gave a `run_code` call no id, or one another call has | Fix the agent's setup or the provider; the session's journals are untouched |
+| `DurableCodeModeSetupException` | `Persistence` is not installed before `DurableCodeMode`, features are installed after it, or the LLM gave a `run_code` call no id, or one another call has | Fix the agent's setup or the provider; the session's journals are untouched |
 
 Abandon and delete runs only once their supervisor has stopped running the session. Abandoning takes the run's next
 epoch, which may be above `TemporalSupervisor`'s attempt numbers; that does no harm, since an execution fenced out of a
