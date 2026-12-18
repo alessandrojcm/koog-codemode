@@ -15,8 +15,8 @@ import dev.alessandrojcm.codemode.FeatureOrder
 import dev.alessandrojcm.codemode.ProgramFailureException
 import dev.alessandrojcm.codemode.ProgramResult
 import dev.alessandrojcm.codemode.identifyCodeModeCalls
-import dev.alessandrojcm.codemode.names
 import dev.alessandrojcm.codemode.outcomeOf
+import dev.alessandrojcm.codemode.quotedNames
 import dev.alessandrojcm.codemode.supervision.Attempt
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.withContext
@@ -43,9 +43,7 @@ import kotlin.coroutines.cancellation.CancellationException
  * must then be the last install call. Both rules are checked:
  * - Installing it without `Persistence` installed before it throws [DurableCodeModeSetupException].
  * - When the agent run starts, before its first node, the run fails with [DurableCodeModeSetupException], which names
- *   the features installed after this one. Koog's debugger, which Koog installs itself, is allowed after it. Koog
- *   doesn't publish the install order, so this check reads it from Koog's pipeline by reflection; on a Koog release
- *   that stores it differently, the check logs a warning and is skipped.
+ *   the features installed after this one. Koog's debugger, which Koog installs itself, is allowed after it.
  *
  * With it installed, every call of a [CodeModeTool], whatever its name and whichever node runs it, is a durable program
  * run in [journal]:
@@ -65,7 +63,8 @@ import kotlin.coroutines.cancellation.CancellationException
  * - With [snapshots], it saves a snapshot about every [snapshotEvery] delivered results and a recovery resumes from the
  *   latest one, replaying only the journal records after it (see Snapshots below).
  * - Its program's calls are tied to the code-mode call in Koog's events, spans and metadata, as
- *   [CodeModeTracing][dev.alessandrojcm.codemode.CodeModeTracing] ties them; installing both does no harm.
+ *   [CodeModeTracing][dev.alessandrojcm.codemode.CodeModeTracing] ties them; installing both, `CodeModeTracing`
+ *   first, does no harm.
  * - Its program hash covers the code-mode tool's [inputs][dev.alessandrojcm.codemode.ProgramInput], and its journal's
  *   header names the code-mode tool.
  * - Other tool calls run as before.
@@ -74,9 +73,8 @@ import kotlin.coroutines.cancellation.CancellationException
  * [ReplayDivergedException], [DurableCodeModeSetupException], the journal store's own errors, and exceptions from the
  * agent's environment) fail the agent run with that exception, and the LLM never reads it. Koog's environment reports
  * the code-mode call as failed to the features installed before this one (all of them, as this one is installed
- * last), then this feature throws the failure, which
- * fails the node before `Persistence` can checkpoint it; a node running calls in parallel cancels the others. A tool's
- * own failure is still a result the program receives.
+ * last), then this feature throws the failure, which fails the node before `Persistence` can checkpoint it; a node
+ * running calls in parallel cancels the others. A tool's own failure is still a result the program receives.
  *
  * Without this feature code-mode tools behave exactly as before, and programs are not durable.
  *
@@ -284,8 +282,8 @@ public class DurableCodeMode private constructor(
             if (after.isNotEmpty()) {
                 throw DurableCodeModeSetupException(
                     "DurableCodeMode must be installed after every other feature, but it was installed before " +
-                        "${names(after)}: a code-mode call that stops the agent run is reported as failed only to " +
-                        "the features installed before DurableCodeMode. Install DurableCodeMode, or " +
+                        "${quotedNames(after)}: a code-mode call that stops the agent run is reported as failed only " +
+                        "to the features installed before DurableCodeMode. Install DurableCodeMode, or " +
                         "installDurableCodeMode(storage), last",
                 )
             }

@@ -42,10 +42,9 @@ import java.util.concurrent.atomic.AtomicReference
  * Install it after the features that transform the agent's environment, such as Koog's testing feature: programs'
  * calls go through the environment as the features installed before it left it. This is checked when the agent run
  * starts, before its first node: if a feature installed after it intercepts the environment's creation, the run fails
- * with an [IllegalStateException] naming it. ([DurableCodeMode][dev.alessandrojcm.codemode.durable.DurableCodeMode]
- * only looks at the environment, and is installed last.) Koog doesn't publish the install order, so the check reads
- * it from Koog's pipeline by reflection; on a Koog release that stores it differently, it logs a warning and is
- * skipped.
+ * with a [CodeModeSetupException] naming it, which the supervisors don't retry.
+ * ([DurableCodeMode][dev.alessandrojcm.codemode.durable.DurableCodeMode] only looks at the environment, and is
+ * installed last.)
  */
 public class CodeModeTracing private constructor() {
     /** [CodeModeTracing]'s configuration, which has nothing to set. */
@@ -71,15 +70,14 @@ public class CodeModeTracing private constructor() {
          * programs' calls would skip whatever it makes of the environment. [DurableCodeMode] only looks at it.
          */
         private fun requireInstalledAfterEnvironmentTransformers(pipeline: AIAgentGraphPipeline) {
-            val order = FeatureOrder.of(pipeline) ?: return
             val transformers =
-                order.installedAfter(this).filter {
-                    it in order.environmentTransformers && it != DurableCodeMode.key
-                }
-            check(transformers.isEmpty()) {
-                "CodeModeTracing must be installed after the features that transform the agent's environment, but " +
-                    "it was installed before ${names(transformers)}: programs' calls would go through the " +
-                    "environment as it was before them. Install CodeModeTracing after them"
+                FeatureOrder.of(pipeline)?.environmentTransformersAfter(this, setOf(DurableCodeMode.key)).orEmpty()
+            if (transformers.isNotEmpty()) {
+                throw CodeModeSetupException(
+                    "CodeModeTracing must be installed after the features that transform the agent's environment, " +
+                        "but it was installed before ${quotedNames(transformers)}: programs' calls would go through " +
+                        "the environment as it was before them. Install CodeModeTracing after them",
+                )
             }
         }
     }

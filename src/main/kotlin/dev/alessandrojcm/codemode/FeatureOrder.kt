@@ -1,14 +1,16 @@
 package dev.alessandrojcm.codemode
 
 import ai.koog.agents.core.agent.entity.AIAgentStorageKey
+import ai.koog.agents.core.annotation.ExperimentalAgentsApi
 import ai.koog.agents.core.feature.AIAgentFeature
+import ai.koog.agents.core.feature.debugger.Debugger
 import ai.koog.agents.core.feature.handler.AgentLifecycleEventType
 import ai.koog.agents.core.feature.pipeline.AIAgentGraphPipeline
 import io.github.oshai.kotlinlogging.KotlinLogging
 
 /**
  * The features installed in an agent's pipeline, in install order, and which of them intercept the creation of the
- * agent's environment.
+ * agent's environment. A feature installed twice keeps the place of its first install, as its handlers do.
  *
  * Koog 1.4.0 keeps both private: a feature can look another one up, but not list the features installed after it. So
  * [of] reads them from the pipeline's fields by reflection. A Koog release that renames those fields makes [of] return
@@ -26,16 +28,23 @@ internal class FeatureOrder private constructor(
      * The features installed after [feature], except Koog's debugger: Koog installs it itself, after every other
      * feature, when the `KOOG_FEATURES` setting asks for it.
      */
+    @OptIn(ExperimentalAgentsApi::class)
     fun installedAfter(feature: AIAgentFeature<*, *>): List<AIAgentStorageKey<*>> =
         installed
             .dropWhile { it != feature.key }
             .drop(1)
-            .filterNot { it.name == DEBUGGER_KEY }
+            .filterNot { it == Debugger.key }
+
+    /**
+     * The features installed after [feature] that intercept the environment's creation, except [observers], which
+     * only look at the environment.
+     */
+    fun environmentTransformersAfter(
+        feature: AIAgentFeature<*, *>,
+        observers: Set<AIAgentStorageKey<*>>,
+    ): List<AIAgentStorageKey<*>> = installedAfter(feature).filter { it in environmentTransformers && it !in observers }
 
     companion object {
-        /** The name of the key of Koog's `Debugger`, which is experimental API. */
-        private const val DEBUGGER_KEY = "agents-features-debugger"
-
         /** [pipeline]'s features, or `null` if Koog's pipeline no longer keeps them where this looks. */
         fun of(pipeline: AIAgentGraphPipeline): FeatureOrder? =
             runCatching {
@@ -75,5 +84,5 @@ internal class FeatureOrder private constructor(
     }
 }
 
-/** The key names of [keys], for an error message. */
-internal fun names(keys: Collection<AIAgentStorageKey<*>>): String = keys.joinToString { "'${it.name}'" }
+/** The names of the features [keys], quoted and comma-separated, for an error message. */
+internal fun quotedNames(keys: Collection<AIAgentStorageKey<*>>): String = keys.joinToString { "'${it.name}'" }

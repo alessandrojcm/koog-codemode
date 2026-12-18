@@ -275,8 +275,8 @@ Without it, Koog gives a code-mode tool no way to learn its own call's id or eve
 `run_code` span, in its node, the run id is random, and `ProgramCall.codeModeCallId` is `null`. `CodeModeTracing` runs
 programs' calls through the agent's environment as the features installed before it left it, so install it after any
 feature that replaces the environment, such as Koog's testing feature. If a feature installed after it intercepts the
-environment's creation, the agent run fails as it starts, before its first node, with an `IllegalStateException`
-naming that feature.
+environment's creation, the agent run fails as it starts, before its first node, with a `CodeModeSetupException`
+naming that feature, which the supervisors don't retry.
 
 ## Durable code mode
 
@@ -478,6 +478,7 @@ What to do depends on why the last attempt failed:
 | `ProgramMismatchException` | Another program, or other tool schemas, under a journaled run id | Abandon and delete the run, so that the new program gets a journal of its own; abandoning alone doesn't help, since the program is checked first |
 | `FencedOutException` | Another owner took the run over, or, with `TemporalSupervisor`, attempt numbers started again at 1 | With `LocalSupervisor`, let the other owner finish, or run the session again. With `TemporalSupervisor`, rerun under a new session id, or abandon the session's unfinished runs and run it again |
 | `DurableCodeModeSetupException` | `Persistence` is not installed before `DurableCodeMode`, features are installed after it, or the LLM gave a `run_code` call no id, or one another call has | Fix the agent's setup or the provider; the session's journals are untouched |
+| `CodeModeSetupException` | `CodeModeTracing` is installed before a feature that transforms the agent's environment | Install `CodeModeTracing` after it |
 
 Abandon and delete runs only once their supervisor has stopped running the session. Abandoning takes the run's next
 epoch, which may be above `TemporalSupervisor`'s attempt numbers; that does no harm, since an execution fenced out of a

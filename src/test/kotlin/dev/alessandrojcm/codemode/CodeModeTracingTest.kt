@@ -32,6 +32,7 @@ import ai.koog.prompt.message.MessagePart
 import ai.koog.serialization.typeToken
 import ai.koog.utils.io.use
 import dev.alessandrojcm.codemode.durable.DurableRuns
+import dev.alessandrojcm.codemode.supervision.LocalSupervisor
 import dev.alessandrojcm.codemode.testing.mockLLMProgram
 import dev.alessandrojcm.codemode.testing.mockLLMPrograms
 import io.opentelemetry.kotlin.ExperimentalApi
@@ -42,6 +43,7 @@ import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -246,7 +248,7 @@ class CodeModeTracingTest {
             val codeMode = CodeModeTool(listOf(tagger))
 
             val failure =
-                assertFailsWith<IllegalStateException> {
+                assertFailsWith<CodeModeSetupException> {
                     parallelAgent(codeMode, listOf(taggingProgram("only"))) {
                         install(CodeModeTracing)
                         install(Testing)
@@ -257,6 +259,7 @@ class CodeModeTracingTest {
             assertTrue("CodeModeTracing must be installed after" in message, message)
             assertTrue("installed before '${Testing.key.name}'" in message, message)
             assertEquals(emptyList(), tagger.origins.toList())
+            assertFalse(LocalSupervisor.isRetryable(failure), "a setup failure is not worth retrying")
         }
 
     @Test

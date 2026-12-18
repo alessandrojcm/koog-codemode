@@ -1,5 +1,6 @@
 package dev.alessandrojcm.codemode.durable
 
+import dev.alessandrojcm.codemode.CodeModeSetupException
 import kotlin.random.Random
 import kotlin.time.Instant
 
@@ -135,4 +136,4 @@ public class ReplayDivergedException(
  */
 public class DurableCodeModeSetupException(
     message: String,
-) : IllegalStateException(message)
+) : CodeModeSetupException(message)
