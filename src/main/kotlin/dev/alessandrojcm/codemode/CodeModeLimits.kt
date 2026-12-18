@@ -28,10 +28,10 @@ import kotlin.time.Duration.Companion.seconds
  * - [maxConcurrentToolCalls] is the most tool calls that run at once; a program's further calls wait for one to
  *   finish. Waiting counts against [timeout] like any other wait on a tool.
  *
- * In a durable program run ([dev.alessandrojcm.codemode.durable.DurableProgramRun]) limits are not part of the
- * program hash: they change when a program is stopped, not what it does. [maxToolCalls] counts every call the run
- * makes, including those it replays from its journal, so a resumed run can't go past it. [maxSteps] is kept across a
- * snapshot. A replay under limits lower than those the run was journaled with may stop earlier than the original, or
+ * In a durable program run ([DurableCodeMode][dev.alessandrojcm.codemode.durable.DurableCodeMode]) limits are not part
+ * of the program hash: they change when a program is stopped, not what it does. [maxToolCalls] counts every call the
+ * run makes, including those it replays from its journal, so a resumed run can't go past it. [maxSteps] is kept across
+ * a snapshot. A replay under limits lower than those the run was journaled with may stop earlier than the original, or
  * diverge from its journal.
  */
 public data class CodeModeLimits(

@@ -38,43 +38,9 @@ import kotlin.time.Clock
 
 /**
  * Makes the program run a [CodeModeTool][dev.alessandrojcm.codemode.CodeModeTool] executes in this coroutine context
- * durable: each tool result is appended to [runId]'s journal in [store] before the program receives it, and running
- * the same program under the same [runId] again replays the journal.
- *
- * On replay, a call whose call key is journaled gets its recorded result without the tool running, in the recorded
- * delivery order; the first call with no record, and every call after it, runs live and is appended. A run that
- * finished returns its recorded output without running at all, even when [epoch] is too low to acquire it: a finished
- * journal takes no more writes, so there is no owner to fence. Call keys are `<runId>:<generation>:<callId>`, with the
- * [generation][JournalHeader.generation] of the run's journal. `Math.random`, `crypto` and `Date.now` come from the
- * journal's header, so they give the same values on replay; `Date.now` never advances during a run.
- *
- * Each execution acquires the run with a new epoch, fencing out any earlier owner: [epoch] `null` takes the next one,
- * while a supervisor that numbers its attempts passes the attempt number (see [JournalStore.acquire]).
- *
- * The run fails, instead of handing the program an error, when the journal cannot be written ([FencedOutException]
- * or the store's own failure), when [runId]'s journal belongs to another program ([ProgramMismatchException]), or when
- * the replay diverges from the journal ([ReplayDivergedException]): a replayed call differs from its record, or the
- * replay stalls, waiting for a result whose call the program never makes. A call that was running when a run died runs
- * again on replay: tools see the call key in their metadata (see
- * [CodeModeTool.callKeyOf][dev.alessandrojcm.codemode.CodeModeTool.callKeyOf]) and must dedupe on it to apply an effect
- * only once.
- *
- * ## Snapshots
- *
- * With [snapshots], the run also saves a [snapshot][ProgramSnapshot] of its VM each time [snapshotEvery] more results
- * have been delivered, and a recovery resumes from the latest one instead of replaying the whole journal (ADR 0003).
- * Snapshots only save time; the journal stays the source of truth:
- * - The count is not exact. Once [snapshotEvery] more results have been delivered, the run is stopped at its next
- *   step boundary, and results delivered meanwhile are in the snapshot too. A stop psychoscript refuses skips that
- *   snapshot, and the run asks again [snapshotEvery] results later.
- * - A snapshot is saved only after every result it covers is journaled, and in the background: the run doesn't wait
- *   for [SnapshotStore.put]. Taking one stops the run at its next step boundary and resumes it in place, which costs
- *   about a fifth of a millisecond for a small program and grows with its state: about half a millisecond for 75 KB.
- * - A recovery uses the latest snapshot only if it was written by this library's psychoscript build, the journal holds
- *   every result it covers, and its bytes are intact and belong to this run and program. It then replays only the
- *   records after it. Otherwise it replays the whole journal, with the same result.
- * - The run's snapshots are deleted once it finishes.
- * - A failed [SnapshotStore.put], [SnapshotStore.latest] or [SnapshotStore.delete] is logged and the run carries on.
+ * durable, as [DurableCodeMode] describes: each tool result is appended to [runId]'s journal in [store] before the
+ * program receives it, and running the same program under the same [runId] again replays the journal. [DurableCodeMode]
+ * puts one in the context of each code-mode call; tests put one there directly.
  *
  * @property store the journal.
  * @property runId the program run's identity, unique per `run_code` call.
@@ -82,19 +48,19 @@ import kotlin.time.Clock
  * @property snapshots where the run's snapshots go; `null` takes none, and recovery always replays the whole journal.
  * @property snapshotEvery how many results are delivered before the run asks for the next snapshot; must be positive.
  */
-public class DurableProgramRun(
-    public val store: JournalStore,
-    public val runId: String,
-    public val epoch: Long? = null,
-    public val snapshots: SnapshotStore? = null,
-    public val snapshotEvery: Int = DurableCodeMode.DEFAULT_SNAPSHOT_EVERY,
+internal class DurableProgramRun(
+    val store: JournalStore,
+    val runId: String,
+    val epoch: Long? = null,
+    val snapshots: SnapshotStore? = null,
+    val snapshotEvery: Int = DurableCodeMode.DEFAULT_SNAPSHOT_EVERY,
 ) : AbstractCoroutineContextElement(DurableProgramRun) {
     init {
         require(snapshotEvery > 0) { "snapshotEvery must be positive, was $snapshotEvery" }
     }
 
     /** The key of [DurableProgramRun] in a coroutine context. */
-    public companion object Key : CoroutineContext.Key<DurableProgramRun>
+    companion object Key : CoroutineContext.Key<DurableProgramRun>
 }
 
 /** A durable program run this process owns, from its acquisition until it finishes. */
