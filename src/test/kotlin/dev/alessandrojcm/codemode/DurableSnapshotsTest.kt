@@ -171,7 +171,7 @@ private suspend fun runDurably(
 ): String {
     val codeMode = CodeModeTool(listOf(steps.descriptor), limits)
     return withContext(CodeModeEnvironment(GatedEnvironment(steps)) + durable) {
-        codeMode.execute(CodeModeTool.Args(program.trimIndent()))
+        codeMode.run(CodeModeTool.Args(program.trimIndent())).render()
     }
 }
 

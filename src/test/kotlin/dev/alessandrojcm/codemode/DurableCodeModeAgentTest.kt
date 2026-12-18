@@ -245,7 +245,7 @@ class DurableCodeModeAgentTest {
             assertEquals(listOf("a", "b", "c", "c", "d"), session.letters.calls)
             val journal = checkNotNull(session.journal.read(RUN_ID))
             assertEquals(2, journal.epoch, "attempt 2 owns the run")
-            assertEquals("\"abcd\"", journal.output)
+            assertEquals("""{"type":"success","value":"abcd"}""", journal.output)
             assertEquals(listOf("a", "b", "c", "d").map { """{"name":"$it"}""" }, journal.records.map { it.argsJson })
             val (crashed, resumed) = session.reports.toList()
             assertIs<NodeCrash>(crashed.failure)
@@ -274,7 +274,7 @@ class DurableCodeModeAgentTest {
             assertEquals(listOf("a", "b", "c", "c", "d"), session.letters.calls)
             val journal = checkNotNull(session.journal.read(RUN_ID))
             assertEquals(2, journal.epoch, "attempt 1 of the new process took the journal's next epoch")
-            assertEquals("\"abcd\"", journal.output)
+            assertEquals("""{"type":"success","value":"abcd"}""", journal.output)
             assertEquals(ProgramRunReport(RUN_ID, 2, null, 2, 2, false, null), session.reports.last())
         }
 
@@ -329,9 +329,9 @@ class DurableCodeModeAgentTest {
 
             val x = checkNotNull(session.journal.read("$SESSION:call-0"))
             val y = checkNotNull(session.journal.read("$SESSION:call-1"))
-            assertEquals("\"x\"", x.output)
+            assertEquals("""{"type":"success","value":"x"}""", x.output)
             assertEquals(listOf("""{"name":"x"}"""), x.records.map { it.argsJson })
-            assertEquals("\"y\"", y.output)
+            assertEquals("""{"type":"success","value":"y"}""", y.output)
             assertEquals(listOf("""{"name":"y"}"""), y.records.map { it.argsJson })
             assertEquals(setOf("$SESSION:call-0", "$SESSION:call-1"), session.reports.map { it.runId }.toSet())
         }

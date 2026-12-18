@@ -3,6 +3,7 @@ package dev.alessandrojcm.codemode.durable
 import ai.koog.agents.core.tools.ToolDescriptor
 import ai.koog.agents.core.tools.ToolParameterDescriptor
 import ai.koog.agents.core.tools.ToolParameterType
+import dev.alessandrojcm.codemode.ProgramResult
 import dev.alessandrojcm.codemode.abortingOnCancel
 import dev.alessandrojcm.codemode.ffi.CodeModeRuntime
 import dev.alessandrojcm.codemode.ffi.Determinism
@@ -13,6 +14,8 @@ import dev.alessandrojcm.codemode.ffi.RunStart
 import dev.alessandrojcm.codemode.ffi.SnapshotSink
 import dev.alessandrojcm.codemode.ffi.ToolOutcome
 import dev.alessandrojcm.codemode.ffi.ToolReply
+import dev.alessandrojcm.codemode.programResultJson
+import dev.alessandrojcm.codemode.toJson
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -266,9 +269,9 @@ internal class JournaledRun private constructor(
         return ReplayDivergedException(runId, record.callId, detail)
     }
 
-    /** Records the run's [output] and deletes its snapshots. */
-    suspend fun finish(output: String) {
-        store.finish(runId, epoch, output)
+    /** Records the run's [result] as its output, in JSON, and deletes its snapshots. */
+    suspend fun finish(result: ProgramResult) {
+        store.finish(runId, epoch, result.toJson().toString())
         snapshotting?.deleteAll()
     }
 
@@ -280,9 +283,9 @@ internal class JournaledRun private constructor(
 
     /** What acquiring a run found. */
     sealed interface Acquired {
-        /** The run had finished with [output]; acquiring it raised its epoch to [epoch]. */
+        /** The run had finished with [result]; acquiring it raised its epoch to [epoch]. */
         data class Finished(
-            val output: String,
+            val result: ProgramResult,
             val epoch: Long,
         ) : Acquired
 
@@ -308,11 +311,26 @@ internal class JournaledRun private constructor(
             journal.checkProgram(hash)
             val output = journal.output
             return if (output != null) {
-                Acquired.Finished(output, journal.epoch)
+                Acquired.Finished(decodeOutput(durable.runId, output), journal.epoch)
             } else {
                 Acquired.Running(JournaledRun(durable.store, journal, Snapshotting.of(durable, journal)))
             }
         }
+
+        /** The [ProgramResult] a run recorded as its [output]. */
+        private fun decodeOutput(
+            runId: String,
+            output: String,
+        ): ProgramResult =
+            try {
+                programResultJson.decodeFromString(ProgramResult.serializer(), output)
+            } catch (e: IllegalArgumentException) {
+                throw IllegalStateException(
+                    "Program run $runId's recorded output is not a program result as JSON; it may have been " +
+                        "recorded by an earlier version of this library, which recorded the text the LLM read",
+                    e,
+                )
+            }
 
         private fun Journal.checkProgram(hash: String) {
             if (header.programHash != hash) {

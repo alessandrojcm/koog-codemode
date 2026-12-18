@@ -182,7 +182,7 @@ class FailoverTest {
             val journals = JdbcJournalStore(pool())
             val journal = checkNotNull(journals.read(RUN_ID))
             assertEquals(2, journal.epoch)
-            assertEquals("36", journal.output)
+            assertEquals("""{"type":"success","value":36}""", journal.output)
             assertEquals((1..8).toList(), journal.records.map { addend(it.argsJson) })
             assertNull(JdbcSnapshotStore(pool()).latest(RUN_ID, a.savedBuild.value), "a finished run's snapshots go")
 

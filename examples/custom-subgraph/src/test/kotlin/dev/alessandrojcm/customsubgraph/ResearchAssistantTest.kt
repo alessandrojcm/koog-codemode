@@ -10,6 +10,7 @@ import ai.koog.prompt.llm.LLMCapability
 import ai.koog.prompt.llm.LLMProvider
 import ai.koog.prompt.llm.LLModel
 import ai.koog.prompt.message.Message
+import ai.koog.prompt.message.MessagePart
 import ai.koog.utils.io.use
 import dev.alessandrojcm.codemode.CodeModeTool
 import dev.alessandrojcm.codemode.durable.DurableCodeMode
@@ -24,6 +25,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
+import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.seconds
 
 private const val TOPIC = "the history of artificial intelligence"
@@ -148,6 +150,34 @@ class ResearchAssistantTest {
 
             assertEquals(SUMMARY, summary)
             assertEquals(listOf(CodeModeTool.NAME, CodeModeTool.NAME), llmCalls.take(2).map { it.tools.single() })
+            assertEquals("research" to expectedResearch(), subgraphOutputs.first())
+        }
+
+    @Test
+    fun `a program that fails goes back to the LLM as an error to fix`() =
+        runTest(timeout = 30.seconds) {
+            val sentToLLM = ConcurrentLinkedQueue<MessagePart.Tool.Result>()
+            val executor =
+                executor(program = "throw new Error('no network')") { codeMode ->
+                    mockLLMToolCall(codeMode, CodeModeTool.Args(PROGRAM)) onRequestContains "no network"
+                }
+
+            val summary =
+                researchAssistant(executor, model, webSearch = recordingSearch()) {
+                    handleEvents {
+                        onLLMCallStarting {
+                            sentToLLM +=
+                                it.prompt.messages
+                                    .flatMap { m -> m.parts }
+                                    .filterIsInstance<MessagePart.Tool.Result>()
+                        }
+                        onSubgraphExecutionCompleted { subgraphOutputs += it.subgraph.name to it.output }
+                    }
+                }.use { it.run(TOPIC) }
+
+            assertEquals(SUMMARY, summary)
+            val failed = sentToLLM.first { it.tool == CodeModeTool.NAME }
+            assertTrue(failed.isError)
             assertEquals("research" to expectedResearch(), subgraphOutputs.first())
         }
 

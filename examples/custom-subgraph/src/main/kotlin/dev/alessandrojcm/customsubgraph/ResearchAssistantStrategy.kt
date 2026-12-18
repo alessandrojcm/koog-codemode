@@ -9,12 +9,13 @@ import ai.koog.agents.core.dsl.extension.nodeLLMRequest
 import ai.koog.agents.core.dsl.extension.nodeLLMSendToolResults
 import ai.koog.agents.core.dsl.extension.onTextMessage
 import ai.koog.agents.core.dsl.extension.onToolCalls
-import ai.koog.agents.core.environment.ToolResultKind
 import ai.koog.agents.core.tools.annotations.LLMDescription
 import ai.koog.agents.ext.agent.subgraphWithTask
 import dev.alessandrojcm.codemode.CodeModeTool
 import dev.alessandrojcm.codemode.codeModeToolSelection
+import dev.alessandrojcm.codemode.decodeValueOrNull
 import dev.alessandrojcm.codemode.nodeExecuteToolsInCodeMode
+import dev.alessandrojcm.codemode.programResults
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
@@ -61,26 +62,12 @@ fun writeTask(outline: Outline): String =
 
 private val programValueJson = Json { ignoreUnknownKeys = true }
 
-/** Where [CodeModeTool] puts a program's `console.log` output, after its value. */
-private const val CONSOLE_OUTPUT_HEADER = "\n\nconsole output:"
-
 /**
  * The value of the program [CodeModeTool.NAME] ran, decoded as search results, or `null` if no program ran, or it
  * failed, or its value isn't an array of search results.
- *
- * [CodeModeTool] gives a program's outcome as one string: the value's JSON, or `<kind>: <message>` if it threw, then
- * any console output. So the value is the text before the console output, if it decodes.
  */
 internal fun ReceivedToolResults.programFindings(): List<SearchResult>? =
-    toolResults
-        .singleOrNull { it.tool == CodeModeTool.NAME && it.resultKind is ToolResultKind.Success }
-        ?.let { result ->
-            runCatching {
-                programValueJson.decodeFromString<List<SearchResult>>(
-                    result.output.substringBefore(CONSOLE_OUTPUT_HEADER),
-                )
-            }.getOrNull()
-        }
+    programResults().singleOrNull()?.decodeValueOrNull<List<SearchResult>>(programValueJson)
 
 /**
  * Koog's CustomSubgraph example: research a topic, plan an outline from the research, and write a summary from the

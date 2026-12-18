@@ -154,8 +154,12 @@ private suspend fun runDurably(
     durable: DurableProgramRun,
 ): String =
     withContext(CodeModeEnvironment(environment) + durable) {
-        codeMode.execute(CodeModeTool.Args(program.trimIndent()))
+        codeMode.run(CodeModeTool.Args(program.trimIndent())).render()
     }
+
+/** What the LLM reads for a run's recorded [output]: the [ProgramResult] it holds as JSON, rendered. */
+private fun rendered(output: String): String =
+    programResultJson.decodeFromString(ProgramResult.serializer(), output).render()
 
 class DurableCodeModeTest {
     /** Three calls in parallel, then one depending on all of them. */
@@ -191,7 +195,7 @@ class DurableCodeModeTest {
             assertEquals(listOf("c", "abc"), second.calls, "only c, in flight at the crash, and d run again")
             val journal = checkNotNull(store.read(RUN_ID))
             assertEquals(2, journal.epoch)
-            assertEquals(resumed, journal.output)
+            assertEquals(resumed, rendered(checkNotNull(journal.output)))
             assertEquals(listOf(0L, 1L, 2L, 3L), journal.records.map { it.seq })
             assertEquals(listOf(0L, 1L, 2L, 3L), journal.records.map { it.callId }.sorted())
         }
@@ -275,7 +279,7 @@ class DurableCodeModeTest {
                 }
             store.crashOnFinish = true
             val _ = assertFailsWith<SimulatedCrash> { runDurably(raceProgram, first, store) }
-            assertEquals("\"fast\"", store.unrecordedOutput)
+            assertEquals("""{"type":"success","value":"fast"}""", store.unrecordedOutput)
             assertEquals(listOf("fast", "slow"), store.records().map { it.result.json() })
 
             // Both calls are journaled: the replay answers slow (call 0) before fast (call 1).
@@ -322,7 +326,7 @@ class DurableCodeModeTest {
 
             val replayed = runDurably(program, Steps(), store)
 
-            assertEquals(store.unrecordedOutput, replayed)
+            assertEquals(rendered(checkNotNull(store.unrecordedOutput)), replayed)
             val values = Json.parseToJsonElement(replayed).jsonArray
             val startEpochMs = checkNotNull(store.read(RUN_ID)).header.startEpochMs
             assertEquals(startEpochMs, values[1].jsonPrimitive.long)

@@ -58,7 +58,8 @@ public sealed interface CallResult {
  * @property header the run's header, as first written.
  * @property epoch the run's current epoch: the owner that acquired it last.
  * @property records the delivered results, in delivery order (`seq` `0` to `records.size - 1`).
- * @property output the run's final output, which the LLM reads back, once the run has finished; `null` until then.
+ * @property output the run's final output once it has finished, `null` until then: its
+ *   [ProgramResult][dev.alessandrojcm.codemode.ProgramResult] as JSON, which the store keeps as opaque text.
  */
 public data class Journal(
     val header: JournalHeader,

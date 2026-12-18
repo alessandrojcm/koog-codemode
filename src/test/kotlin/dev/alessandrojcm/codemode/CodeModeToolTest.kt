@@ -61,7 +61,7 @@ class CodeModeToolTest {
     ): String {
         val codeMode = CodeModeTool(toolSet.asTools().map { it.descriptor })
         return withContext(CodeModeEnvironment(environment)) {
-            codeMode.execute(CodeModeTool.Args(program.trimIndent()))
+            codeMode.run(CodeModeTool.Args(program.trimIndent())).render()
         }
     }
 

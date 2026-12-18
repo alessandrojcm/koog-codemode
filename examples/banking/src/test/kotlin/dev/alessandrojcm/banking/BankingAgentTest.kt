@@ -10,6 +10,7 @@ import ai.koog.prompt.llm.LLModel
 import ai.koog.prompt.params.LLMParams
 import ai.koog.utils.io.use
 import dev.alessandrojcm.codemode.CodeModeTool
+import dev.alessandrojcm.codemode.ProgramFailureException
 import dev.alessandrojcm.codemode.durable.InMemoryJournalStore
 import dev.alessandrojcm.codemode.durable.JournalRecord
 import dev.alessandrojcm.codemode.durable.JournalStore
@@ -148,21 +149,28 @@ class BankingAgentTest {
     @Test
     fun `a tool's validation failure reaches the program as an Error, and an uncaught one reaches the LLM`() =
         runTest {
-            val toolResults = ConcurrentLinkedQueue<Pair<String, String>>()
+            val completed = ConcurrentLinkedQueue<String>()
+            val failed = ConcurrentLinkedQueue<Pair<String, Throwable?>>()
             val program = """return await tools.getTransactions({ category: "Restaurants" })"""
             val llm = mockLLM(ANALYSIS, analysisTask(ANALYSIS), program, "Invalid category", "Sorry.")
 
             val result =
                 bankingAgent(llm, model) {
                     handleEvents {
-                        onToolCallCompleted { toolResults += it.toolName to it.toolResult?.toString().orEmpty() }
+                        onToolCallCompleted { completed += it.toolName }
+                        onToolCallFailed { failed += it.toolName to it.error }
                     }
                 }.use { it.run(ANALYSIS_REQUEST) }
 
             assertEquals("Sorry.", result)
+            // Uncaught, the tool's failure fails the program, and so the run_code call.
+            assertTrue(CodeModeTool.NAME !in completed, "$completed")
+            val error = failed.toMap().getValue(CodeModeTool.NAME)
+            val failure = assertIs<ProgramFailureException>(error).result
+            assertEquals("ExecutionFailure", failure.kind)
             // The LLM reads the error's kind, the tool's message and where in the program it was thrown.
-            val output = toolResults.toMap().getValue(CodeModeTool.NAME)
-            assertTrue(output.startsWith("\"ExecutionFailure: Error: Invalid category: Restaurants."), output)
+            val output = failure.render()
+            assertTrue(output.startsWith("ExecutionFailure: Error: Invalid category: Restaurants."), output)
             assertTrue("at <program>:1:14" in output, output)
         }
 

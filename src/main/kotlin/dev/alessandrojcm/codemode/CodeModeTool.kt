@@ -2,13 +2,16 @@ package dev.alessandrojcm.codemode
 
 import ai.koog.agents.core.environment.AIAgentEnvironment
 import ai.koog.agents.core.environment.ToolResultKind
-import ai.koog.agents.core.tools.SimpleTool
+import ai.koog.agents.core.tools.Tool
 import ai.koog.agents.core.tools.ToolCallMetadata
 import ai.koog.agents.core.tools.ToolDescriptor
 import ai.koog.agents.core.tools.ToolParameterDescriptor
 import ai.koog.agents.core.tools.ToolParameterType
 import ai.koog.agents.core.tools.annotations.LLMDescription
 import ai.koog.prompt.message.MessagePart
+import ai.koog.serialization.JSONElement
+import ai.koog.serialization.JSONSerializer
+import ai.koog.serialization.kotlinx.toKoogJSONElement
 import ai.koog.serialization.kotlinx.toKotlinxJsonElement
 import ai.koog.serialization.typeToken
 import dev.alessandrojcm.codemode.durable.CallResult
@@ -34,6 +37,7 @@ import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Duration
 
@@ -53,6 +57,12 @@ import kotlin.time.Duration
  * For slow tools, such as a person answering, bound the program's own computing instead with
  * [CodeModeClock.ThreadCpu] (waits then count up to ten times the timeout) or [CodeModeLimits.slice].
  *
+ * Its result is a [ProgramResult]: the program's value as JSON, or the error that ended it, with what it logged. The
+ * LLM reads it as [ProgramResult.render]'s text. A program that failed (it didn't parse, threw, or went over a limit)
+ * is a failed tool call: [execute] throws [ProgramFailureException], Koog's features see `onToolCallFailed`, and the
+ * LLM's tool result has `isError = true`. A strategy reads the result, failed or not, with [programResult] on the
+ * node's results, and the value with [decodeValue], without asking the LLM.
+ *
  * Calls run as children of the coroutine running [NAME], so they keep the agent's context and are cancelled with it;
  * cancelling it also ends the program. Calls the program never awaited are cancelled when it ends. Each call's
  * [MessagePart.Tool.Call] id is its call key, `<runId>:<callId>`, which the tool also finds in its metadata under
@@ -66,7 +76,7 @@ import kotlin.time.Duration
 public class CodeModeTool(
     tools: List<ToolDescriptor>,
     private val limits: CodeModeLimits = CodeModeLimits(),
-) : SimpleTool<CodeModeTool.Args>(typeToken<Args>(), NAME, describe(tools)) {
+) : Tool<CodeModeTool.Args, ProgramResult>(typeToken<Args>(), typeToken<ProgramResult>(), NAME, describe(tools)) {
     /** Bounds programs only by [timeout], as `CodeModeLimits(timeout = timeout)` does; `null` is no limit at all. */
     public constructor(
         tools: List<ToolDescriptor>,
@@ -83,28 +93,54 @@ public class CodeModeTool(
     private val tools = tools.toList()
     private val toolNames = tools.map { it.name }
 
-    override suspend fun execute(args: Args): String {
+    /**
+     * Runs [args]' program and returns its [ProgramResult.Success]. If the program failed, throws
+     * [ProgramFailureException] with its [ProgramResult.Failure] instead, so that Koog reports the call as failed.
+     */
+    override suspend fun execute(args: Args): ProgramResult {
         val environment =
             checkNotNull(currentCoroutineContext()[CodeModeEnvironment]) {
                 "$NAME runs only through nodeExecuteToolsInCodeMode, which gives it the agent's environment"
             }.environment
         val durable = currentCoroutineContext()[DurableProgramRun]
-        return if (durable == null) {
-            runProgram(args.code, environment, journal = null).render(limits)
-        } else {
-            runDurably(args.code, environment, durable)
-        }
+        val result =
+            if (durable == null) {
+                runProgram(args.code, environment, journal = null).toResult(limits)
+            } else {
+                runDurably(args.code, environment, durable)
+            }
+        if (result is ProgramResult.Failure) throw ProgramFailureException(result)
+        return result
     }
 
+    /** The result as the LLM reads it: see [ProgramResult.render]. */
+    override fun encodeResultToString(
+        result: ProgramResult,
+        serializer: JSONSerializer,
+    ): String = result.render()
+
+    // The result is encoded with this library's JSON rather than the agent's serializer, so that ProgramResult's JSON
+    // is the same for every agent, and programResult() reads it back.
+    override fun encodeResult(
+        result: ProgramResult,
+        serializer: JSONSerializer,
+    ): JSONElement = result.toJson().toKoogJSONElement()
+
+    override fun decodeResult(
+        rawResult: JSONElement,
+        serializer: JSONSerializer,
+    ): ProgramResult = ProgramResult.of(rawResult)
+
     /**
-     * Runs [code] durably as [durable], or returns its recorded output if it has finished. Reports how it ended to the
-     * [DurableNode] running it, if any, which also learns of a failure that must stop the agent run.
+     * Runs [code] durably as [durable], or returns its recorded result if it has finished. Reports how it ended to the
+     * [DurableNode] running it, if any, which also learns of a failure that must stop the agent run. A program that
+     * failed is a result here, not such a failure.
      */
     private suspend fun runDurably(
         code: String,
         environment: AIAgentEnvironment,
         durable: DurableProgramRun,
-    ): String {
+    ): ProgramResult {
         val tally = ProgramRunTally(durable.runId)
         val outcome = outcomeOf { runDurably(code, environment, durable, tally) }
         val failure = outcome.exceptionOrNull()
@@ -121,16 +157,16 @@ public class CodeModeTool(
         environment: AIAgentEnvironment,
         durable: DurableProgramRun,
         tally: ProgramRunTally,
-    ): String =
+    ): ProgramResult =
         when (val acquired = JournaledRun.acquire(durable, code, tools)) {
             is JournaledRun.Acquired.Finished -> {
                 tally.finishedEpoch = acquired.epoch
-                acquired.output
+                acquired.result
             }
 
             is JournaledRun.Acquired.Running -> {
                 tally.run = acquired.run
-                runProgram(code, environment, acquired.run).render(limits).also {
+                runProgram(code, environment, acquired.run).toResult(limits).also {
                     acquired.run.finish(it)
                 }
             }
@@ -273,22 +309,15 @@ private class ScopedToolHost(
     }
 }
 
-/**
- * What the LLM reads back: the value as JSON or the error, then anything the program logged. An error from one of
- * [limits] names the limit and its value.
- */
-private fun ProgramOutcome.render(limits: CodeModeLimits): String =
-    buildString {
-        val failure = error
-        append(if (failure == null) valueJson.orEmpty() else "${failure.kind}: ${failure.message}")
-        failure?.let { limits.describe(it.kind) }?.let { append("\nLimit: ").append(it).append('.') }
-        if (logs.isNotEmpty()) {
-            appendLine()
-            appendLine()
-            appendLine("console output:")
-            logs.joinTo(this, separator = "\n")
-        }
+/** The program's [ProgramResult]. An error from one of [limits] names the limit and its value. */
+private fun ProgramOutcome.toResult(limits: CodeModeLimits): ProgramResult {
+    val failure = error
+    return if (failure == null) {
+        ProgramResult.Success(Json.parseToJsonElement(valueJson ?: "null"), logs)
+    } else {
+        ProgramResult.Failure(failure.kind, failure.message, limits.describe(failure.kind), logs)
     }
+}
 
 private fun describe(tools: List<ToolDescriptor>): String =
     buildString {

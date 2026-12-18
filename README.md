@@ -51,6 +51,34 @@ val agentStrategy = strategy<String, String>("code-mode") {
 `Error` carrying the message Koog would give the LLM. The program's completion value goes back to the LLM as JSON,
 followed by anything it wrote with `console.log`.
 
+### Program results
+
+`run_code`'s result is a `ProgramResult`: `ProgramResult.Success` with the program's value as a `JsonElement`, or
+`ProgramResult.Failure` with the error's `kind` (such as `ParseError`, `ExecutionFailure` or `TimeoutExceeded`), its
+`message` and, for a limit, the `limit` it went over; both carry the `logs`. The LLM reads it as text:
+
+| Program | What the LLM reads | `isError` | Koog event |
+|---|---|---|---|
+| Returns a value | `{"n":3}`, then `console output:` and the logged lines, if any | `false` | `onToolCallCompleted` |
+| Fails | `ExecutionFailure: Error: boom` (kind and message), a `Limit: …` line for a limit, then any console output | `true` | `onToolCallFailed` |
+
+A program that didn't parse, threw an exception it didn't catch, or went over a limit is a failed tool call. Koog's
+`onToolCallFailed` gets a `ProgramFailureException`, whose `result` is the `ProgramResult.Failure`; the LLM reads the
+same text it would for a success, with `isError = true`. A tool failure the program catches is not a failure.
+
+A strategy reads the result from the node's output without asking the LLM again or parsing its text:
+
+```kotlin
+val accept by node<ReceivedToolResults, Findings> { results ->
+    results.programResults().single().decodeValue<Findings>() // ProgramFailureException if the program failed
+}
+edge(executeTools forwardTo accept onCondition { it.programResults().singleOrNull()?.decodeValueOrNull<Findings>() != null })
+```
+
+`ReceivedToolResult.programResult()` gives one call's result, failed or not, and `ProgramResult.of(event.toolResult)`
+decodes the result an `onToolCallCompleted` event carries. The custom-subgraph example ends its research subgraph with
+the program's value this way.
+
 ### Program limits
 
 `CodeModeTool(tools, limits)` bounds each program with a `CodeModeLimits`; every limit is optional, and `null` means no
@@ -90,7 +118,8 @@ Durable code mode makes a program run recoverable instead.
 - **Journal.** Every tool result is appended to the program run's journal before the program receives it.
 - **Replay.** Running the same program under the same run id replays the journal: calls it recorded get their recorded
   results, in the recorded order, without running; the rest run live. `Math.random` and `crypto` are seeded from the
-  journal, so the program makes the same calls again. A run that finished returns its recorded output. A different
+  journal, so the program makes the same calls again. A run that finished returns its recorded output, its
+  `ProgramResult` as JSON: a program that failed fails again with the same result, without running. A different
   program, or different tool schemas, under the same run id fails with `ProgramMismatchException`; a replay that
   departs from the journal fails with `ReplayDivergedException`.
 - **At least once for the call in flight.** A call that was running when the node died runs again on recovery. Each
