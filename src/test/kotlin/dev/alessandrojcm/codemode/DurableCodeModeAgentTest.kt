@@ -17,6 +17,7 @@ import ai.koog.agents.core.tools.ToolRegistry
 import ai.koog.agents.features.eventHandler.feature.handleEvents
 import ai.koog.agents.snapshot.feature.Persistence
 import ai.koog.agents.snapshot.providers.InMemoryPersistenceStorageProvider
+import ai.koog.agents.testing.feature.Testing
 import ai.koog.agents.testing.tools.MockExecutorDSLBuilder
 import ai.koog.agents.testing.tools.getMockExecutor
 import ai.koog.prompt.dsl.prompt
@@ -52,6 +53,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.serializer
+import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicInteger
@@ -108,7 +110,9 @@ private class Letters(
     val gates = ConcurrentHashMap(gated.associateWith { CompletableDeferred<Unit>() })
     val started = MutableStateFlow(emptyList<String>())
     val calls: List<String> get() = started.value
-    val origins = ConcurrentLinkedQueue<ProgramCall?>()
+
+    /** Where each call came from; `null` under an environment that drops tool calls' metadata. */
+    val origins: MutableList<ProgramCall?> = Collections.synchronizedList(mutableListOf())
 
     override suspend fun execute(
         args: Args,
@@ -342,6 +346,19 @@ class DurableCodeModeAgentTest {
                     ?.header
                     ?.codeModeToolName,
             )
+        }
+
+    @Test
+    fun `under Koog's testing feature, installed before it, durable code mode journals the program run`() =
+        runTest(timeout = 30.seconds) {
+            val session = Session()
+
+            val answer = session.run { install(Testing) }
+
+            assertEquals(ANSWER, answer)
+            assertEquals(listOf("a", "b", "c", "d"), session.letters.calls)
+            val journal = checkNotNull(session.journal.read(RUN_ID))
+            assertEquals("""{"type":"success","value":"abcd"}""", journal.programResultJson)
         }
 
     @Test

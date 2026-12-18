@@ -8,13 +8,18 @@ import ai.koog.agents.core.agent.execution.AgentExecutionInfo
 import ai.koog.agents.core.annotation.InternalAgentsApi
 import ai.koog.agents.core.environment.AIAgentEnvironment
 import ai.koog.agents.core.environment.ContextualAgentEnvironment
+import ai.koog.agents.core.environment.ReceivedToolResult
 import ai.koog.agents.core.feature.AIAgentFeature
 import ai.koog.agents.core.feature.AIAgentGraphFeature
 import ai.koog.agents.core.feature.config.FeatureConfig
 import ai.koog.agents.core.feature.pipeline.AIAgentGraphPipeline
 import ai.koog.agents.core.tools.ToolCallMetadata
+import ai.koog.prompt.message.MessagePart
 import dev.alessandrojcm.codemode.durable.DurableCodeMode
+import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 
 /**
  * The Koog feature that ties each tool call a code-mode program makes to the code-mode call that ran the program, in
@@ -45,6 +50,10 @@ import java.util.concurrent.atomic.AtomicReference
  * with a [CodeModeSetupException] naming it, which the supervisors don't retry.
  * ([DurableCodeMode][dev.alessandrojcm.codemode.durable.DurableCodeMode] only looks at the environment, and is
  * installed last.)
+ *
+ * It also hands each tool call's metadata to the tool in the coroutine context, so that a [CodeModeTool] finds the
+ * agent's context under an environment that drops the metadata. Koog's testing feature's does, so a code-mode agent
+ * tested with it needs this feature, or `DurableCodeMode`, installed after it.
  */
 public class CodeModeTracing private constructor() {
     /** [CodeModeTracing]'s configuration, which has nothing to set. */
@@ -132,6 +141,32 @@ private class ProgramCallContext(
 }
 
 /**
+ * [environment], also handing each tool call's metadata to the tool in the coroutine context, as [ForwardedMetadata]:
+ * an environment made by a feature installed before this one may drop it, as Koog's testing feature does, and a
+ * [CodeModeTool] needs the agent's context it holds.
+ */
+private class MetadataForwardingEnvironment(
+    private val environment: AIAgentEnvironment,
+) : AIAgentEnvironment {
+    override suspend fun executeTool(toolCall: MessagePart.Tool.Call): ReceivedToolResult =
+        environment.executeTool(toolCall)
+
+    override suspend fun executeTool(
+        toolCall: MessagePart.Tool.Call,
+        metadata: ToolCallMetadata,
+    ): ReceivedToolResult = withContext(ForwardedMetadata(metadata)) { environment.executeTool(toolCall, metadata) }
+
+    override suspend fun reportProblem(exception: Throwable) = environment.reportProblem(exception)
+}
+
+/** The metadata of the tool call running in this coroutine, as [MetadataForwardingEnvironment] received it. */
+internal class ForwardedMetadata(
+    val metadata: ToolCallMetadata,
+) : AbstractCoroutineContextElement(ForwardedMetadata) {
+    companion object Key : CoroutineContext.Key<ForwardedMetadata>
+}
+
+/**
  * Gives every call of a [CodeModeTool] its [CodeModeCall] in its metadata, on behalf of [feature]: [CodeModeTracing]
  * and [DurableCodeMode][dev.alessandrojcm.codemode.durable.DurableCodeMode] both do, and the same metadata from both
  * does no harm.
@@ -143,8 +178,7 @@ internal fun identifyCodeModeCalls(
     // Koog makes the environment once per agent run, the same way each time.
     val environment = AtomicReference<AIAgentEnvironment?>()
     pipeline.interceptEnvironmentCreated(feature) { _, made ->
-        environment.set(made)
-        made
+        MetadataForwardingEnvironment(made).also(environment::set)
     }
     pipeline.provideToolCallMetadata(feature) { event ->
         val tool =

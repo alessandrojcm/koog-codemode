@@ -180,17 +180,25 @@ public class CodeModeTool(
      *
      * Takes the agent's context from [metadata], where Koog's environment puts it: the program's calls go through its
      * environment, and with [DurableCodeMode][dev.alessandrojcm.codemode.durable.DurableCodeMode] installed the run is
-     * durable. The [inputs]' values are computed first, in that context.
+     * durable. The [inputs]' values are computed first, in that context. An environment that drops the metadata, such
+     * as Koog's testing feature's, leaves it empty; [CodeModeTracing] or `DurableCodeMode`, installed after that
+     * feature, hands it over another way.
      */
     override suspend fun execute(
         args: Args,
         metadata: ToolCallMetadata,
     ): ProgramResult {
+        val callMetadata =
+            metadata.takeIf { it.agentContext != null }
+                ?: currentCoroutineContext()[ForwardedMetadata]?.metadata
+                ?: metadata
         val context =
-            checkNotNull(metadata.agentContext) {
-                "Code-mode tool $name runs only in an agent run, whose environment gives it the agent's context"
+            checkNotNull(callMetadata.agentContext) {
+                "Code-mode tool $name runs only in an agent run, whose environment gives it the agent's context. An " +
+                    "environment that drops tool calls' metadata, such as Koog's testing feature's, doesn't: install " +
+                    "CodeModeTracing after that feature"
             }
-        val call = CodeModeCall.of(metadata)
+        val call = CodeModeCall.of(callMetadata)
         val environment = call?.programEnvironment(context) ?: context.environment
         val callId = call?.toolCallId
         val durable = context.feature(DurableCodeMode)

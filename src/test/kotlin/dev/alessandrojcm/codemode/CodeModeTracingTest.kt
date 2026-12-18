@@ -18,6 +18,7 @@ import ai.koog.agents.core.environment.ReceivedToolResult
 import ai.koog.agents.core.feature.AIAgentGraphFeature
 import ai.koog.agents.core.feature.config.FeatureConfig
 import ai.koog.agents.core.feature.pipeline.AIAgentGraphPipeline
+import ai.koog.agents.core.tools.Tool
 import ai.koog.agents.core.tools.ToolBase
 import ai.koog.agents.core.tools.ToolCallMetadata
 import ai.koog.agents.features.eventHandler.feature.handleEvents
@@ -38,8 +39,10 @@ import dev.alessandrojcm.codemode.testing.mockLLMPrograms
 import io.opentelemetry.kotlin.ExperimentalApi
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -73,6 +76,17 @@ private class Tagger :
         metadata: ToolCallMetadata,
     ): String {
         origins += args.program to CodeModeTool.programCallOf(metadata)
+        return args.program
+    }
+}
+
+/** A `tag` that Koog's testing feature can mock, which takes a [Tool], and that counts its real calls. */
+private class MockableTagger :
+    Tool<Tagger.Args, String>(typeToken<Tagger.Args>(), typeToken<String>(), "tag", "Returns its tag.") {
+    val calls = AtomicInteger()
+
+    override suspend fun execute(args: Tagger.Args): String {
+        val _ = calls.incrementAndGet()
         return args.program
     }
 }
@@ -239,6 +253,45 @@ class CodeModeTracingTest {
 
             assertEquals(listOf(CodeModeTool.DEFAULT_NAME, "tag", "tag", "tag"), toolsRun.toList())
             assertEquals(setOf("call-0"), tagger.origins.map { checkNotNull(it.second).codeModeCallId }.toSet())
+        }
+
+    @Test
+    fun `under Koog's testing feature, with CodeModeTracing after it, a program's calls get the feature's mocks`() =
+        runTest {
+            val tagger = MockableTagger()
+            val codeMode = CodeModeTool(listOf(tagger))
+            val results = ConcurrentLinkedQueue<ProgramResult>()
+
+            val answer =
+                AIAgent(
+                    promptExecutor =
+                        getMockExecutor {
+                            mockLLMProgram(taggingProgram("real"), "call-1") onRequestEquals TASK
+                            mockTool(tagger) alwaysReturns "mocked"
+                            mockLLMAnswer("done").asDefaultResponse
+                        },
+                    agentConfig = AIAgentConfig(prompt("test") {}, model, maxAgentIterations = 20),
+                    strategy = codeModeStrategy(codeMode),
+                    toolRegistry = codeMode.toolRegistry,
+                    installFeatures = {
+                        handleEvents {
+                            onToolCallCompleted { event ->
+                                if (event.toolName == CodeModeTool.DEFAULT_NAME) {
+                                    results += ProgramResult.of(checkNotNull(event.toolResult))
+                                }
+                            }
+                        }
+                        install(Testing)
+                        install(CodeModeTracing)
+                    },
+                ).use { it.run(TASK, SESSION) }
+
+            assertEquals("done", answer)
+            assertEquals(0, tagger.calls.get(), "the mock answered every call")
+            assertEquals(
+                listOf(ProgramResult.Success(Json.parseToJsonElement("""["mocked","mocked","mocked"]"""))),
+                results.toList(),
+            )
         }
 
     @Test

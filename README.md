@@ -278,6 +278,12 @@ feature that replaces the environment, such as Koog's testing feature. If a feat
 environment's creation, the agent run fails as it starts, before its first node, with a `CodeModeSetupException`
 naming that feature, which the supervisors don't retry.
 
+To test a code-mode agent with Koog's testing feature, install `CodeModeTracing` (or `DurableCodeMode`) after it.
+Koog's `MockEnvironment` drops tool calls' metadata, which is where a code-mode tool finds the agent's context, so
+without one of them `run_code` fails. With one installed after it, a program runs, and its calls go through the testing
+feature's mocks. The program's own tools still get no metadata from `MockEnvironment`, so in such a test
+`CodeModeTool.programCallOf` and `CodeModeTool.callKeyOf` return `null` for them.
+
 ## Durable code mode
 
 A program runs inside one Koog node, so `Persistence` can't checkpoint in the middle of it. Without more, a node that
