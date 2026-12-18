@@ -67,7 +67,7 @@ private val PROGRAM =
     return total
     """.trimIndent()
 
-/** The call worker A dies in: its sixth, adding 6, once A has saved the snapshot after four results. */
+/** The call worker A dies in: its sixth, adding 6, after A has saved the snapshot after four results. */
 private const val FATAL_ADDEND = 6
 
 private val model =
@@ -137,15 +137,23 @@ class FailoverTest {
         runTest(timeout = 60.seconds) {
             JdbcSchema.create(pool())
 
-            // Worker A dies in the call adding 6, once its snapshot after four results is stored.
+            // A run asks for a snapshot once two more results are delivered, and takes it when the program next stops,
+            // which may be after another result on a slow machine. So the call A makes after two results, and the one
+            // after four, return only once a snapshot of exactly those results is stored: A's snapshots cover 2 and 4
+            // results, whatever the timing. Worker A then dies in the call adding 6, before a third is due.
             val dead = CompletableDeferred<Unit>()
             val zombieReturns = CompletableDeferred<Unit>()
             val a =
                 Node("A", dies = dead) { call ->
-                    if (call.args.b == FATAL_ADDEND) {
-                        savedSnapshots.first { it >= 4 }
-                        dead.complete(Unit)
-                        zombieReturns.await()
+                    when (val addend = call.args.b) {
+                        3, 5 -> {
+                            savedSnapshots.first { it >= addend - 1 }
+                        }
+
+                        FATAL_ADDEND -> {
+                            dead.complete(Unit)
+                            zombieReturns.await()
+                        }
                     }
                 }
             a.start()
