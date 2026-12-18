@@ -1,0 +1,18 @@
+[package]
+name = "koog-codemode-tear"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "tear property tests of koog-codemode's native library: delivery order, stall detection and snapshots"
+
+# A crate of its own, not a member of ffi/rust's build: a git dependency is fetched whenever cargo resolves the crate
+# that names it, even as an unused optional or dev-dependency, so tear-pbt here keeps the library's builds offline.
+# Cargo.lock started as a copy of ffi/rust's, so both test the same psychoscript; keep them in step when it changes.
+[workspace]
+
+[dependencies]
+async-trait = "0.1"
+# `testing` exposes the hooks this crate's tests need to poll runs by hand (see ffi/rust/src/testing.rs).
+koog-codemode = { path = "../../ffi/rust", features = ["testing"] }
+serde_json = "1"
+tear-pbt = { git = "https://github.com/anomalyco/tear", tag = "v0.4.0" }

@@ -21,6 +21,8 @@ required-features = ["cli"]
 [features]
 # The bindings generator, for the Gradle build only.
 cli = ["dep:uniffi-bindgen-kotlin-jni"]
+# `koog_codemode::testing`: hooks for the tear tests in tear/rust, which drive runs by hand from outside this crate.
+testing = []
 
 # The bindings use UniFFI's experimental JNI backend instead of its JNA one. Over JNA, concurrent async callbacks
 # intermittently hand Rust a corrupted RustBuffer (mozilla/uniffi-rs#2624), which a program's `Promise.all` of tool

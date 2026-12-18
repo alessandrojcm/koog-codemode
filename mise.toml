@@ -37,6 +37,82 @@ description = "The gate: format check, compile, lint and test. Run before declar
 depends = ["fmt:check"]
 run = "gradle --quiet check"
 
+[tasks."tear:rust"]
+description = "tear property tests of the native library (tear/rust), in both psychoscript modes"
+usage = '''
+arg "[runs]" help="Generated cases per property (default 1000; PBT_REPLAY=<token> replays one failure instead)"
+'''
+dir = "tear/rust"
+run = '''
+export PBT_MAX_RUNS="${usage_runs:-1000}"
+PSYCHOSCRIPT_ROUNDTRIP=0 cargo test --release --locked --quiet
+PSYCHOSCRIPT_ROUNDTRIP=1 cargo test --release --locked --quiet
+'''
+
+[tasks."tear:fetch"]
+description = "Unpack tear's Kotlin host helper (tear 0.4.0's source, checked by hash) into tear/build for tear/journal-host"
+run = '''
+set -eu
+dir=tear/build/tear-0.4.0
+if [ -d "$dir/hosts/kotlin" ]; then exit 0; fi
+mkdir -p tear/build
+archive=tear/build/tear-0.4.0.tar.gz
+curl -fsSL -o "$archive" https://github.com/anomalyco/tear/archive/refs/tags/v0.4.0.tar.gz
+sum=$( (sha256sum "$archive" 2>/dev/null || shasum -a 256 "$archive") | cut -d' ' -f1)
+if [ "$sum" != "72aa43bdb9f40b0cd5470c9356ceb56b3edf2977276dd062fcfeb8c998a3e4ce" ]; then
+  echo "tear's source archive has SHA-256 $sum, not the one pinned in mise.toml" >&2
+  exit 1
+fi
+tar -xzf "$archive" -C tear/build tear-0.4.0/hosts/kotlin
+rm "$archive"
+'''
+
+[tasks."tear:journal"]
+description = "tear model test of the JournalStore contract (tear/journal-host) against one store"
+depends = ["tear:fetch"]
+tools = { "github:anomalyco/tear" = "0.4.0" }
+usage = '''
+arg "[store]" default="in-memory" help="The store's JournalStoreFactory name: in-memory, jdbc, or one you add"
+arg "[runs]" default="200" help="Trials to run"
+flag "--mode <mode>" default="gated" help="How a round's calls run: one after another, on free threads (not replayable), or step by step in tear's order" {
+  choices "serial" "parallel" "gated"
+}
+flag "--schedule <schedule>" default="random" help="tear's scheduling strategy for gated rounds" {
+  choices "random" "pct"
+}
+'''
+run = '''
+set -u
+gradle --quiet -p tear/journal-host installDist || exit $?
+schedule=""
+if [ "${usage_mode}" = gated ]; then schedule="--schedule ${usage_schedule}"; fi
+# On macOS, tear's sandbox stops PostgreSQL from deleting its System V shared memory segment when it shuts down, and
+# macOS allows only 32 segments (kern.sysv.shmmni), after which no embedded PostgreSQL starts. So segments this run
+# leaves behind unattached are removed once tear exits.
+darwin=false
+if [ "$(uname)" = Darwin ]; then darwin=true; fi
+if $darwin; then before=$(ipcs -m | awk '$1 == "m" {print $2}'); fi
+tear test --host "tear/journal-host/build/install/journal-host/bin/journal-host ${usage_store} ${usage_mode}" \
+  --runs "${usage_runs}" $schedule
+status=$?
+if $darwin; then
+  # "id attachments" of each segment that appeared during the run.
+  created() {
+    ipcs -mo | awk '$1 == "m" {print $2, $7}' | while read -r id attached; do
+      if ! printf '%s\n' "$before" | grep -qx "$id"; then echo "$id $attached"; fi
+    done
+  }
+  # tear may return before the host's PostgreSQL has shut down: give it up to 10 seconds to let go.
+  tries=0
+  while [ $tries -lt 20 ] && created | awk '$2 > 0 {busy = 1} END {exit !busy}'; do
+    sleep 0.5
+    tries=$((tries + 1))
+  done
+  for id in $(created | awk '$2 == 0 {print $1}'); do ipcrm -m "$id"; done
+fi
+exit $status
+'''
+
 [tasks.calculator]
 description = "Run the calculator example against OpenCode Go (key from fnox)"
 usage = '''

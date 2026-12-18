@@ -179,7 +179,7 @@ pub struct CodeModeRuntime {
     abort: Abort,
     sequencers: Arc<Sequencers>,
     /// Whether a durable run waits for a suspend to be answered, which tests polling by hand wait for.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     suspend_pending: std::sync::atomic::AtomicBool,
 }
 
@@ -339,7 +339,7 @@ impl CodeModeRuntime {
             random,
             abort: Abort::default(),
             sequencers,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "testing"))]
             suspend_pending: std::sync::atomic::AtomicBool::new(false),
         })
     }
@@ -512,7 +512,7 @@ impl DurableRun<'_> {
                             self.suspending = Some(SuspendRequest::send(suspender.clone(), cx.waker().clone()));
                         }
                     }
-                    #[cfg(test)]
+                    #[cfg(any(test, feature = "testing"))]
                     self.owner
                         .suspend_pending
                         .store(self.suspending.is_some(), std::sync::atomic::Ordering::SeqCst);
@@ -855,6 +855,9 @@ impl Abort {
         }
     }
 }
+
+#[cfg(feature = "testing")]
+pub mod testing;
 
 #[cfg(test)]
 mod delivery_order_tests;
