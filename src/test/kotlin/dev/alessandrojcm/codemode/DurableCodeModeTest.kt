@@ -30,9 +30,11 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
+import kotlinx.serialization.json.put
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.test.Test
@@ -408,6 +410,56 @@ class DurableCodeModeTest {
                 }
 
             assertEquals(1, store.read(RUN_ID)?.epoch)
+        }
+
+    @Test
+    fun `a replay with the program's inputs goes on, and other inputs are rejected`() =
+        runTest {
+            val program =
+                """return [await tools.step({ name: inputs.first }), await tools.step({ name: inputs.second })]"""
+            val inputs =
+                buildJsonObject {
+                    put("first", "a")
+                    put("second", "b")
+                }
+            val store = InMemoryJournalStore()
+            val tools = listOf(Steps().descriptor)
+            // An earlier execution journaled the first call, then died.
+            val header = JournalHeader(RUN_ID, programHash(program, tools, inputs), 1, 0, codeModeTool = "run_code")
+            val epoch = store.acquire(header, epoch = null).epoch
+            store.append(RUN_ID, epoch, JournalRecord(0, 0, "step", """{"name":"a"}""", CallResult.Success("\"a\"")))
+            val steps = Steps()
+            val codeMode = CodeModeTool(listOf(steps))
+
+            val _ =
+                assertFailsWith<ProgramMismatchException> {
+                    withContext(DurableProgramRun(store, RUN_ID)) {
+                        codeMode.run(program, StepsEnvironment(steps), buildJsonObject { put("first", "a") })
+                    }
+                }
+            val replayed =
+                withContext(DurableProgramRun(store, RUN_ID)) { codeMode.run(program, StepsEnvironment(steps), inputs) }
+
+            assertEquals("""["a","b"]""", replayed.render())
+            assertEquals(listOf("b"), steps.calls, "a was replayed from the journal")
+            assertEquals("run_code", store.read(RUN_ID)?.header?.codeModeTool)
+        }
+
+    @Test
+    fun `a durable run's journal header names the code-mode tool that ran it`() =
+        runTest {
+            val store = InMemoryJournalStore()
+            val steps = Steps()
+
+            val _ =
+                runDurably(
+                    """return tools.step({ name: "a" })""",
+                    CodeModeTool(listOf(steps), name = "run_steps"),
+                    StepsEnvironment(steps),
+                    DurableProgramRun(store, RUN_ID),
+                )
+
+            assertEquals("run_steps", store.read(RUN_ID)?.header?.codeModeTool)
         }
 
     @Test

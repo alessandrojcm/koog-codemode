@@ -265,7 +265,7 @@ fn run(case: &Case, batches: &[Vec<u64>], gated: bool, offload: bool) -> Ran {
     let wakes = Arc::new(Wakes::default());
     let waker = Waker::from(Arc::clone(&wakes));
     let mut cx = Context::from_waker(&waker);
-    let mut execution = pin!(runtime.execute(case.program.to_owned(), Some(RUN_ID.to_owned())));
+    let mut execution = pin!(runtime.execute(case.program.to_owned(), Some(RUN_ID.to_owned()), None));
     let mut unprompted_wakes = 0;
     let mut outcome = settle(&mut execution, &wakes, &mut cx, offload, &mut unprompted_wakes);
     let mut batches_used = 0;

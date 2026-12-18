@@ -1,12 +1,13 @@
 #!lua
 -- RedisJournalStore.acquire: create a program run at its first epoch, or raise its epoch, and return its journal.
 --
--- KEYS[1]  the run's hash: programHash, seed, startEpochMs, epoch, and output once finished
+-- KEYS[1]  the run's hash: programHash, seed, startEpochMs, codeModeTool, epoch, and output once finished
 -- KEYS[2]  the run's records, a list in append order
 -- ARGV[1..3]  the header for a new run: programHash, seed, startEpochMs
 -- ARGV[4]  the explicit epoch, or '' for the current epoch plus 1
+-- ARGV[5]  the header's code-mode tool for a new run, or '' for none
 --
--- Returns {'ok', programHash, seed, startEpochMs, epoch, finished ('1' or '0'), output, record...}, or
+-- Returns {'ok', programHash, seed, startEpochMs, epoch, finished ('1' or '0'), output, codeModeTool, record...}, or
 -- {'fenced', currentEpoch} when the explicit epoch is not greater than the current one.
 --
 -- Epochs stay decimal strings: Lua numbers are doubles, exact only up to 2^53, and an epoch is a 64-bit integer.
@@ -44,6 +45,9 @@ end
 
 if not exists then
   redis.call('HSET', run, 'programHash', ARGV[1], 'seed', ARGV[2], 'startEpochMs', ARGV[3])
+  if ARGV[5] ~= '' then
+    redis.call('HSET', run, 'codeModeTool', ARGV[5])
+  end
 end
 if explicit == '' then
   -- HINCRBY adds in exact 64-bit arithmetic; its reply would reach Lua as a double, so the result is read back below.
@@ -52,8 +56,8 @@ else
   redis.call('HSET', run, 'epoch', explicit)
 end
 
-local fields = redis.call('HMGET', run, 'programHash', 'seed', 'startEpochMs', 'epoch', 'output')
-local reply = {'ok', fields[1], fields[2], fields[3], fields[4], fields[5] and '1' or '0', fields[5] or ''}
+local fields = redis.call('HMGET', run, 'programHash', 'seed', 'startEpochMs', 'epoch', 'output', 'codeModeTool')
+local reply = {'ok', fields[1], fields[2], fields[3], fields[4], fields[5] and '1' or '0', fields[5] or '', fields[6] or ''}
 for _, record in ipairs(redis.call('LRANGE', records, 0, -1)) do
   reply[#reply + 1] = record
 end

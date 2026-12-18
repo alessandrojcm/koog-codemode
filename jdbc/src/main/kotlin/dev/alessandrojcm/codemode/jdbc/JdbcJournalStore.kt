@@ -219,13 +219,14 @@ public class JdbcJournalStore(
     ): Boolean =
         prepareStatement(
             """
-            INSERT INTO $runs AS r (run_id, program_hash, seed, start_epoch_ms, epoch)
-            VALUES (?, ?, ?, ?, ?)
+            INSERT INTO $runs AS r (run_id, program_hash, seed, start_epoch_ms, code_mode_tool, epoch)
+            VALUES (?, ?, ?, ?, ?, ?)
             ON CONFLICT (run_id) DO UPDATE $onConflict
             """.trimIndent(),
         ).use { statement ->
-            statement.bind(header.runId, header.programHash, header.seed, header.startEpochMs, epoch).executeUpdate() ==
-                1
+            statement
+                .bind(header.runId, header.programHash, header.seed, header.startEpochMs, header.codeModeTool, epoch)
+                .executeUpdate() == 1
         }
 
     /** Why a conditional write to [runId] at [epoch] matched no row; always throws. */
@@ -254,7 +255,7 @@ public class JdbcJournalStore(
     private fun Connection.journal(runId: String): Journal? =
         prepareStatement(
             """
-            SELECT r.program_hash, r.seed, r.start_epoch_ms, r.epoch, r.output,
+            SELECT r.program_hash, r.seed, r.start_epoch_ms, r.code_mode_tool, r.epoch, r.output,
                    c.seq, c.call_id, c.tool, c.args_json, c.outcome, c.result
             FROM $runs r LEFT JOIN $records c ON c.run_id = r.run_id
             WHERE r.run_id = ?
@@ -268,7 +269,14 @@ public class JdbcJournalStore(
         if (!next()) {
             return null
         }
-        val header = JournalHeader(runId, getString("program_hash"), getLong("seed"), getLong("start_epoch_ms"))
+        val header =
+            JournalHeader(
+                runId,
+                getString("program_hash"),
+                getLong("seed"),
+                getLong("start_epoch_ms"),
+                getString("code_mode_tool"),
+            )
         val epoch = getLong("epoch")
         val output: String? = getString("output")?.let(::decodeText)
         val journalRecords = mutableListOf<JournalRecord>()

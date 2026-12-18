@@ -178,6 +178,7 @@ public class RedisJournalStore(
                 header.seed.toString().bytes(),
                 header.startEpochMs.toString().bytes(),
                 epoch?.toString().orEmpty().bytes(),
+                header.codeModeTool.orEmpty().bytes(),
             )
         return when (val status = reply.text(0)) {
             OK -> {
@@ -267,7 +268,9 @@ public class RedisJournalStore(
 
     /** The journal in an `ok` reply of the acquire or read script. */
     private fun List<Any?>.toJournal(runId: String): Journal {
-        val header = JournalHeader(runId, text(PROGRAM_HASH), text(SEED).toLong(), text(START_EPOCH_MS).toLong())
+        val codeModeTool = text(CODE_MODE_TOOL).ifEmpty { null }
+        val header =
+            JournalHeader(runId, text(PROGRAM_HASH), text(SEED).toLong(), text(START_EPOCH_MS).toLong(), codeModeTool)
         val records =
             drop(FIRST_RECORD).map { element ->
                 RecordCodec
@@ -296,7 +299,8 @@ public class RedisJournalStore(
         private const val EPOCH = 4
         private const val FINISHED_FLAG = 5
         private const val OUTPUT = 6
-        private const val FIRST_RECORD = 7
+        private const val CODE_MODE_TOOL = 7
+        private const val FIRST_RECORD = 8
     }
 }
 

@@ -18,10 +18,12 @@ import ai.koog.serialization.typeToken
 import dev.alessandrojcm.codemode.durable.CallResult
 import dev.alessandrojcm.codemode.durable.DurableCodeMode
 import dev.alessandrojcm.codemode.durable.DurableProgramRun
+import dev.alessandrojcm.codemode.durable.DurableRuns
 import dev.alessandrojcm.codemode.durable.JournaledRun
 import dev.alessandrojcm.codemode.durable.ProgramRunReport
 import dev.alessandrojcm.codemode.durable.ProgramRunReporter
 import dev.alessandrojcm.codemode.durable.ProgramRunTally
+import dev.alessandrojcm.codemode.durable.randomGeneration
 import dev.alessandrojcm.codemode.durable.toOutcome
 import dev.alessandrojcm.codemode.ffi.CodeModeRuntime
 import dev.alessandrojcm.codemode.ffi.ProgramOutcome
@@ -40,8 +42,10 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.coroutines.cancellation.CancellationException
+import kotlin.random.Random
 import kotlin.time.Duration
 
 /**
@@ -85,24 +89,38 @@ import kotlin.time.Duration
  *
  * Calls run as children of the coroutine running this tool, so they keep the agent's context and are cancelled with
  * it; cancelling it also ends the program. Calls the program never awaited are cancelled when it ends. Each call's
- * [MessagePart.Tool.Call] id is its call key, `<runId>:<callId>` (`<runId>:<generation>:<callId>` in a durable run),
- * which the tool also finds in its metadata under [CALL_KEY].
+ * [MessagePart.Tool.Call] id is its call key, `<runId>:<generation>:<callId>`, which the tool also finds in its
+ * metadata under [CALL_KEY], with where the call came from as a [ProgramCall] (read it with [programCallOf]). With
+ * [CodeModeTracing] or [DurableCodeMode][dev.alessandrojcm.codemode.durable.DurableCodeMode] installed, the run id
+ * comes from this call's tool-call id, and the calls' events and OpenTelemetry spans sit below this call's: see
+ * [CodeModeTracing].
+ *
+ * [inputs] are values a program reads as `inputs.<name>` instead of the LLM writing them into it, such as a document
+ * the agent was given; see [ProgramInput]. The description lists them with their types.
  *
  * With [DurableCodeMode][dev.alessandrojcm.codemode.durable.DurableCodeMode] installed, every call of every code-mode
  * tool is a durable program run: its tool results are journaled before the program receives them, and running it again
- * replays them. Its program hash covers the program text and the schemas of [tools]. A durable run that cannot
+ * replays them. Its program hash covers the program text, the schemas of [tools] and the values of [inputs], and its
+ * journal's header names this tool. A durable run that cannot
  * continue safely fails the agent run instead of returning an output; see
  * [DurableCodeMode][dev.alessandrojcm.codemode.durable.DurableCodeMode].
  *
  * @param tools the tools a program may call. They must have distinct names, and none may be a code-mode tool.
  * @param limits what bounds each program.
  * @param name the tool's name, as the LLM sees it; [DEFAULT_NAME] unless the agent has several code-mode tools.
+ * @param inputs the values programs read as `inputs.<name>`; they must have distinct names. None by default.
  */
 public class CodeModeTool(
     tools: List<ToolBase<*, *>>,
     private val limits: CodeModeLimits = CodeModeLimits(),
     name: String = DEFAULT_NAME,
-) : ToolBase<CodeModeTool.Args, ProgramResult>(typeToken<Args>(), typeToken<ProgramResult>(), name, describe(tools)) {
+    inputs: List<ProgramInput> = emptyList(),
+) : ToolBase<CodeModeTool.Args, ProgramResult>(
+        typeToken<Args>(),
+        typeToken<ProgramResult>(),
+        name,
+        describe(tools, inputs),
+    ) {
     /**
      * A code-mode tool whose programs call every tool in [registry] but code-mode tools, so that one registry lists the
      * tools for both the agent and its programs.
@@ -111,7 +129,8 @@ public class CodeModeTool(
         registry: ToolRegistry,
         limits: CodeModeLimits = CodeModeLimits(),
         name: String = DEFAULT_NAME,
-    ) : this(registry.tools.filterNot { it is CodeModeTool }, limits, name)
+        inputs: List<ProgramInput> = emptyList(),
+    ) : this(registry.tools.filterNot { it is CodeModeTool }, limits, name, inputs)
 
     /** Bounds programs only by [timeout], as `CodeModeLimits(timeout = timeout)` does; `null` is no limit at all. */
     public constructor(
@@ -131,6 +150,7 @@ public class CodeModeTool(
     private val tools = leafTools.map { it.descriptor }
     private val toolsByName = this.tools.associateBy { it.name }
     private val toolNames = this.tools.map { it.name }
+    private val inputs = inputs.toList()
 
     init {
         require(leafTools.none { it is CodeModeTool }) {
@@ -144,6 +164,15 @@ public class CodeModeTool(
                 .keys
         require(duplicates.isEmpty()) { "A code-mode tool's tools must have distinct names; repeated: $duplicates" }
         require(name !in toolNames) { "Code-mode tool $name has a tool of the same name" }
+        val repeatedInputs =
+            this.inputs
+                .groupingBy { it.name }
+                .eachCount()
+                .filterValues { it > 1 }
+                .keys
+        require(repeatedInputs.isEmpty()) {
+            "A code-mode tool's inputs must have distinct names; repeated: $repeatedInputs"
+        }
     }
 
     /**
@@ -158,7 +187,7 @@ public class CodeModeTool(
      *
      * Takes the agent's context from [metadata], where Koog's environment puts it: the program's calls go through its
      * environment, and with [DurableCodeMode][dev.alessandrojcm.codemode.durable.DurableCodeMode] installed the run is
-     * durable.
+     * durable. The [inputs]' values are computed first, in that context.
      */
     override suspend fun execute(
         args: Args,
@@ -168,28 +197,40 @@ public class CodeModeTool(
             checkNotNull(metadata.agentContext) {
                 "Code-mode tool $name runs only in an agent run, whose environment gives it the agent's context"
             }
+        val call = CodeModeCall.of(metadata)
+        val environment = call?.programEnvironment(context) ?: context.environment
+        val callId = call?.toolCallId
         val durable = context.feature(DurableCodeMode)
         return if (durable == null) {
-            run(args.code, context.environment)
+            val inputValues = inputs.valuesIn(context)
+            run(args.code, environment, inputValues, callId?.let { DurableRuns.runId(context.runId, it) }, callId)
         } else {
-            durable.runDurably(context, metadata, name) { run(args.code, context.environment) }
+            durable.runDurably(context, callId, name) {
+                run(args.code, environment, inputs.valuesIn(context), codeModeCallId = callId)
+            }
         }
     }
 
     /**
-     * Runs [code] with its calls going through [environment], durably if a [DurableProgramRun] is in the coroutine
-     * context. Returns the program's [ProgramResult.Success], or throws [ProgramFailureException].
+     * Runs [code] with its calls going through [environment] and the [inputs]' values [inputValues], durably if a
+     * [DurableProgramRun] is in the coroutine context, and as run [runId] otherwise (a random one if `null`). Returns
+     * the program's [ProgramResult.Success], or throws [ProgramFailureException]. [codeModeCallId], the tool-call id
+     * of the code-mode call running it, goes into its calls' [ProgramCall].
      */
     internal suspend fun run(
         code: String,
         environment: AIAgentEnvironment,
+        inputValues: JsonObject? = null,
+        runId: String? = null,
+        codeModeCallId: String? = null,
     ): ProgramResult {
         val durable = currentCoroutineContext()[DurableProgramRun]
+        val program = Program(code, inputValues, codeModeCallId)
         val result =
             if (durable == null) {
-                runProgram(code, environment, journal = null)
+                runProgram(program, environment, journal = null, keys = RunKeys(runId ?: randomRunId()))
             } else {
-                runDurably(code, environment, durable)
+                runDurably(program, environment, durable)
             }
         if (result is ProgramResult.Failure) throw ProgramFailureException(result)
         return result
@@ -218,12 +259,12 @@ public class CodeModeTool(
      * [ProgramRunReporter] in the coroutine context, if any. A program that failed is a result here, not a failure.
      */
     private suspend fun runDurably(
-        code: String,
+        program: Program,
         environment: AIAgentEnvironment,
         durable: DurableProgramRun,
     ): ProgramResult {
         val tally = ProgramRunTally(durable.runId)
-        val outcome = outcomeOf { runDurably(code, environment, durable, tally) }
+        val outcome = outcomeOf { runDurably(program, environment, durable, tally) }
         val failure = outcome.exceptionOrNull()
         if (failure !is CancellationException) {
             val report = tally.report(failure)
@@ -234,12 +275,12 @@ public class CodeModeTool(
     }
 
     private suspend fun runDurably(
-        code: String,
+        program: Program,
         environment: AIAgentEnvironment,
         durable: DurableProgramRun,
         tally: ProgramRunTally,
     ): ProgramResult =
-        when (val acquired = JournaledRun.acquire(durable, code, tools)) {
+        when (val acquired = JournaledRun.acquire(durable, program.code, tools, program.inputs, name)) {
             is JournaledRun.Acquired.Finished -> {
                 tally.finishedEpoch = acquired.epoch
                 acquired.result
@@ -247,23 +288,23 @@ public class CodeModeTool(
 
             is JournaledRun.Acquired.Running -> {
                 tally.run = acquired.run
-                runProgram(code, environment, acquired.run).also {
-                    acquired.run.finish(it)
-                }
+                runProgram(program, environment, acquired.run, RunKeys(acquired.run.runId, acquired.run.generation))
+                    .also { acquired.run.finish(it) }
             }
         }
 
     /**
-     * Runs [code], its calls going through [environment], and through [journal] if the run is durable. A failure to
-     * journal ends the run at once and is thrown here, rather than reaching the program.
+     * Runs [program], its calls going through [environment] under [keys], and through [journal] if the run is durable.
+     * A failure to journal ends the run at once and is thrown here, rather than reaching the program.
      *
      * A failure lists the calls that completed: the journal's records for a durable run, so that a replay, which may
      * resume from a snapshot without making the calls behind it again, lists the same calls as the first execution.
      */
     private suspend fun runProgram(
-        code: String,
+        program: Program,
         environment: AIAgentEnvironment,
         journal: JournaledRun?,
+        keys: RunKeys,
     ): ProgramResult =
         // A runtime per run: it is cheap to make, and its host is bound to this run's scope.
         supervisorScope {
@@ -274,12 +315,13 @@ public class CodeModeTool(
                 ScopedToolHost(this, fatal.takeIf { journal != null }) { callKey, name, argsJson ->
                     // Only calls that run take a permit: a durable run's replayed calls don't run their tool.
                     val tool = toolsByName.getValue(name)
+                    val origin = keys.programCall(this@CodeModeTool.name, program.codeModeCallId, callKey)
                     val live =
                         suspend {
                             if (running == null) {
-                                environment.callTool(callKey, tool, argsJson)
+                                environment.callTool(origin, tool, argsJson)
                             } else {
-                                running.withPermit { environment.callTool(callKey, tool, argsJson) }
+                                running.withPermit { environment.callTool(origin, tool, argsJson) }
                             }
                         }
                     if (journal == null) {
@@ -298,7 +340,10 @@ public class CodeModeTool(
                         val _ = fatal.await()
                         runtime.abort()
                     }
-                val outcome = journal?.execute(runtime, code) ?: runtime.abortingOnCancel { execute(code, null) }
+                val bindings = program.bindingsJson()
+                val outcome =
+                    journal?.execute(runtime, program.code, bindings)
+                        ?: runtime.abortingOnCancel { execute(program.code, keys.prefix, bindings) }
                 abortOnFailure.cancel()
                 coroutineContext.cancelChildren()
                 if (fatal.isCompleted) throw fatal.await()
@@ -315,9 +360,10 @@ public class CodeModeTool(
          * The key under which a tool a program calls finds its call key in its [ToolCallMetadata] (read it with
          * [callKeyOf]). Koog's [MessagePart.Tool.Call] for the call has it as its id too.
          *
-         * In a durable program run the call key is `<runId>:<generation>:<callId>`: the run id, the
-         * [generation][dev.alessandrojcm.codemode.durable.JournalHeader.generation] of its journal, and the call's
-         * place in program order. Recovery runs the call that was in flight when the run died again, with the same call
+         * The call key is `<runId>:<generation>:<callId>`: the run id, a generation, and the call's place in program
+         * order. In a durable program run the generation is its journal's
+         * ([JournalHeader.generation][dev.alessandrojcm.codemode.durable.JournalHeader.generation]); otherwise each
+         * execution draws one. Recovery runs the call that was in flight when the run died again, with the same call
          * key, so a tool with side effects dedupes on it, with a
          * [CallKeyLedger][dev.alessandrojcm.codemode.durable.CallKeyLedger] for example. Four rules apply:
          * - **Return the original result.** A call key seen before must get the result the first call returned, not
@@ -329,7 +375,7 @@ public class CodeModeTool(
          *   storage writes both in one transaction.
          * - **The key is stable only in durable code mode.** It takes `DurableCodeMode` installed with a shared
          *   journal store, Koog's `Persistence` restoring the LLM response that made the `run_code` call, and the same
-         *   session id. Without `DurableCodeMode` each execution gets a random run id, so no key ever repeats. A run
+         *   session id. Without `DurableCodeMode` each execution draws a new generation, so no key ever repeats. A run
          *   deleted with [DurableRuns.delete][dev.alessandrojcm.codemode.durable.DurableRuns.delete] and run again
          *   gets a new generation, so its calls run again rather than matching the deleted run's.
          */
@@ -340,6 +386,18 @@ public class CodeModeTool(
          * code-mode program.
          */
         public fun callKeyOf(metadata: ToolCallMetadata): String? = metadata[CALL_KEY] as? String
+
+        /**
+         * The key under which a tool a program calls finds where the call came from, a [ProgramCall], in its
+         * [ToolCallMetadata] (read it with [programCallOf]).
+         */
+        public const val PROGRAM_CALL: String = "koog.codemode.programCall"
+
+        /**
+         * Where the call [metadata] belongs to came from: the code-mode tool and call that ran its program, the run id,
+         * its call key and call id. `null` if the call didn't come from a code-mode program.
+         */
+        public fun programCallOf(metadata: ToolCallMetadata): ProgramCall? = metadata[PROGRAM_CALL] as? ProgramCall
 
         /** [CodeModeLimits]' default timeout: wall-clock time from the program's start, tool waits included. */
         public val DEFAULT_TIMEOUT: Duration = CodeModeLimits.DEFAULT_TIMEOUT
@@ -362,7 +420,8 @@ private fun ProgramRunReport.describe(): String {
 
 /**
  * Runs a program's call as the agent runs the LLM's: decoded, executed, encoded and reported to Koog's features by the
- * environment. The call's id is its [callKey], which the tool also finds in its metadata under [CodeModeTool.CALL_KEY].
+ * environment. The call's id is its [origin]'s call key, which the tool also finds in its metadata under
+ * [CodeModeTool.CALL_KEY], with [origin] under [CodeModeTool.PROGRAM_CALL].
  * The program receives the tool's result JSON, or a failure with what the LLM would read. When the tool could not take
  * the arguments (see [isArgumentFailure]), the failure says how they don't match [tool]'s signature instead, since
  * Koog's message would describe the Kotlin code that decodes them.
@@ -371,12 +430,13 @@ private fun ProgramRunReport.describe(): String {
  * that tolerates them, such as one that ignores an unknown argument, still runs.
  */
 private suspend fun AIAgentEnvironment.callTool(
-    callKey: String,
+    origin: ProgramCall,
     tool: ToolDescriptor,
     argsJson: String,
 ): CallResult {
-    val call = MessagePart.Tool.Call(id = callKey, tool = tool.name, args = argsJson)
-    val result = executeTool(call, ToolCallMetadata.of(CodeModeTool.CALL_KEY to callKey))
+    val call = MessagePart.Tool.Call(id = origin.callKey, tool = tool.name, args = argsJson)
+    val metadata = ToolCallMetadata.of(CodeModeTool.CALL_KEY to origin.callKey, CodeModeTool.PROGRAM_CALL to origin)
+    val result = executeTool(call, metadata)
     val kind = result.resultKind
     if (kind !is ToolResultKind.Success) {
         val failure = (kind as? ToolResultKind.Failure)?.error
@@ -446,6 +506,53 @@ private fun ProgramOutcome.toResult(
         ProgramResult.Failure(failure.kind, message, limits.describe(failure.kind), logs, calls)
     }
 }
+
+/**
+ * A program to run: its [code], the [inputs]' values it reads as `inputs`, if any, and the tool-call id of the
+ * code-mode call that runs it, if known.
+ */
+private class Program(
+    val code: String,
+    val inputs: JsonObject?,
+    val codeModeCallId: String?,
+) {
+    /** The program's globals besides `tools`, as psychoscript binds them: `inputs`, if it has any. */
+    fun bindingsJson(): String? = inputs?.let { JsonObject(mapOf(INPUTS_GLOBAL to it)).toString() }
+}
+
+/** The global a program reads its inputs from. */
+private const val INPUTS_GLOBAL = "inputs"
+
+/**
+ * The run id [runId] of a program run and the [generation] of its call keys, which start with [prefix],
+ * `<runId>:<generation>`. Outside durable mode a generation is drawn for each execution, so that no call key repeats
+ * even if a run id does.
+ */
+private class RunKeys(
+    val runId: String,
+    val generation: String = randomGeneration(),
+) {
+    val prefix: String = "$runId:$generation"
+
+    /** Where the call [callKey], made by a program of code-mode tool [codeModeTool], comes from. */
+    fun programCall(
+        codeModeTool: String,
+        codeModeCallId: String?,
+        callKey: String,
+    ): ProgramCall {
+        val callId =
+            checkNotNull(callKey.removePrefix("$prefix:").takeIf { it != callKey }?.toLongOrNull()) {
+                "Call key $callKey does not belong to program run $runId"
+            }
+        return ProgramCall(codeModeTool, codeModeCallId, runId, callKey, callId)
+    }
+}
+
+/** How many random bytes a random run id has: 32 hex digits, as many as the native library's own. */
+private const val RANDOM_RUN_ID_BYTES = 16
+
+/** A run id for a program run whose code-mode call's id is unknown: 32 random hex digits. */
+private fun randomRunId(): String = Random.nextBytes(RANDOM_RUN_ID_BYTES).toHexString()
 
 /** psychoscript's message for `tools.<name>(…)` when `tools` has no such function. */
 private val NOT_A_FUNCTION = Regex("""tools\.([A-Za-z_$][\w$]*) is not a function\.""")

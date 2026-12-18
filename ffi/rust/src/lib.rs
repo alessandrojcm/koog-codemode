@@ -263,11 +263,15 @@ impl CodeModeRuntime {
     }
 
     /// Compiles and runs `code`. Top-level `await` and `return` are allowed; a syntax error is a failed outcome, not
-    /// an exception. `run_id` names the run's call keys; a random one by default.
-    pub async fn execute(&self, code: String, run_id: Option<String>) -> ProgramOutcome {
+    /// an exception. `run_id` names the run's call keys; a random one by default. `bindings_json`, a JSON object, binds
+    /// each of its entries as a read-only global of the program; `tools` wins over an entry of that name.
+    pub async fn execute(&self, code: String, run_id: Option<String>, bindings_json: Option<String>) -> ProgramOutcome {
         let run_id = run_id.unwrap_or_else(new_run_id);
         let _sequencer = self.sequencers.hold(&run_id);
-        let options = ProgramOptions::new().run_id(run_id.clone());
+        let options = match program_options(&run_id, bindings_json.as_deref()) {
+            Ok(options) => options,
+            Err(message) => return failed("ExecutionFailure", message),
+        };
         let mut program = std::pin::pin!(self.runtime.execute_async(code.as_str(), &options));
         // Dropping the program drops its pending host calls with it.
         let finished = jvm::DaemonWakes::new(poll_fn(|cx| {
@@ -285,7 +289,8 @@ impl CodeModeRuntime {
     }
 
     /// Runs `code` as durable program run `run_id`, whose host journals every result and answers each reply with its
-    /// `seq`, or continues it from `options.resume`.
+    /// `seq`, or continues it from `options.resume`. `bindings_json` binds globals as in [`execute`](Self::execute); a
+    /// run resumed from a snapshot has the bindings it was saved with, which the snapshot carries.
     ///
     /// - **Resuming.** A snapshot is used only if it was written by this build, for `run_id` and `code`, and is intact;
     ///   the run then starts with `delivered` results received, its turn gate at `delivered`, and the calls that were
@@ -303,9 +308,22 @@ impl CodeModeRuntime {
         &self,
         code: String,
         run_id: String,
+        bindings_json: Option<String>,
         options: DurableOptions,
         snapshots: Arc<dyn SnapshotSink>,
     ) -> DurableOutcome {
+        let program_options = match program_options(&run_id, bindings_json.as_deref()) {
+            Ok(options) => options,
+            Err(message) => {
+                return DurableOutcome {
+                    outcome: failed("ExecutionFailure", message),
+                    start: RunStart::FromStart,
+                    divergence: None,
+                    snapshots_taken: 0,
+                    snapshot_failures: Vec::new(),
+                }
+            }
+        };
         let (_held, sequencer) = self.sequencers.hold_durable(&run_id);
         let every = options.snapshot_every.filter(|every| *every > 0);
         let mut run = DurableRun {
@@ -333,9 +351,7 @@ impl CodeModeRuntime {
         };
         if run.program.is_none() {
             let in_place = options.journaled > 0;
-            let program = self
-                .runtime_for(in_place)
-                .program(code.as_str(), &ProgramOptions::new().run_id(run_id.clone()));
+            let program = self.runtime_for(in_place).program(code.as_str(), &program_options);
             run.start(program, in_place);
         }
         let (outcome, divergence) = jvm::DaemonWakes::new(poll_fn(|cx| run.poll(cx))).await;
@@ -457,6 +473,21 @@ fn program_outcome(outcome: psychoscript::Outcome) -> ProgramOutcome {
             }),
             logs,
         },
+    }
+}
+
+/// The options of run `run_id`, with the read-only globals `bindings_json` binds: each entry of a JSON object, as a
+/// JSON value. Programs see them as psychoscript's bindings, which a program's own top-level declarations may shadow.
+/// A snapshot holds them like the rest of the run's state, so a resumed run sees the same values.
+fn program_options(run_id: &str, bindings_json: Option<&str>) -> Result<ProgramOptions, String> {
+    let options = ProgramOptions::new().run_id(run_id.to_owned());
+    let Some(json) = bindings_json else {
+        return Ok(options);
+    };
+    match serde_json::from_str::<Json>(json) {
+        Ok(Json::Object(bindings)) => Ok(options.bindings(bindings)),
+        Ok(_) => Err("the host's bindings are not a JSON object".to_owned()),
+        Err(error) => Err(format!("the host's bindings are not JSON: {error}")),
     }
 }
 
@@ -979,6 +1010,54 @@ mod delivery_order_tests;
 
 #[cfg(test)]
 mod durable_tests;
+
+#[cfg(test)]
+mod bindings_tests {
+    use std::future::Future;
+    use std::pin::pin;
+    use std::sync::Arc;
+    use std::task::{Context, Poll, Waker};
+
+    use super::{CodeModeRuntime, ProgramOutcome, RuntimeLimits, ToolCallError, ToolHost, ToolReply};
+
+    struct NoTools;
+
+    #[async_trait::async_trait]
+    impl ToolHost for NoTools {
+        async fn call(&self, _: String, name: String, _: String) -> Result<ToolReply, ToolCallError> {
+            Err(ToolCallError::Failed { reason: format!("no tool {name}") })
+        }
+    }
+
+    /// Runs `code`, which calls no tool, to its end on this thread.
+    fn run(code: &str, bindings: Option<&str>) -> ProgramOutcome {
+        let runtime = CodeModeRuntime::make(Vec::new(), Arc::new(NoTools), RuntimeLimits::timeout(None), None, false);
+        let mut execution = pin!(runtime.execute(code.to_owned(), None, bindings.map(str::to_owned)));
+        let mut cx = Context::from_waker(Waker::noop());
+        match execution.as_mut().poll(&mut cx) {
+            Poll::Ready(outcome) => outcome,
+            Poll::Pending => panic!("a program that calls no tool ends in one poll"),
+        }
+    }
+
+    #[test]
+    fn each_entry_of_the_bindings_is_a_read_only_global() {
+        let outcome = run(
+            "try { inputs = 1 } catch (e) { console.log(e.name) } return inputs.items.length + inputs.offset",
+            Some(r#"{"inputs":{"items":[1,2,3],"offset":10}}"#),
+        );
+
+        assert_eq!(outcome.value_json.as_deref(), Some("13"), "{:?}", outcome.error);
+        assert_eq!(outcome.logs, ["TypeError"]);
+    }
+
+    #[test]
+    fn without_bindings_the_program_has_no_such_global() {
+        let outcome = run("return typeof inputs", None);
+
+        assert_eq!(outcome.value_json.as_deref(), Some(r#""undefined""#), "{:?}", outcome.error);
+    }
+}
 
 #[cfg(test)]
 mod call_id_tests {

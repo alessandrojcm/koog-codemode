@@ -29,7 +29,8 @@ public object JdbcSchema {
 
     /**
      * The statements that create the tables for [tablePrefix], in order. Each is idempotent (`CREATE TABLE IF NOT
-     * EXISTS`); none alters a table that exists already. Throws [IllegalArgumentException] for an invalid prefix.
+     * EXISTS`); the only one that alters a table that exists already adds the `code_mode_tool` column to a runs table
+     * created before it, if it lacks it. Throws [IllegalArgumentException] for an invalid prefix.
      */
     public fun ddl(tablePrefix: String = DEFAULT_TABLE_PREFIX): List<String> = Tables(tablePrefix).ddl()
 
@@ -82,9 +83,12 @@ internal class Tables(
                 seed BIGINT NOT NULL,
                 start_epoch_ms BIGINT NOT NULL,
                 epoch BIGINT NOT NULL,
-                output TEXT
+                output TEXT,
+                code_mode_tool TEXT
             )
             """.trimIndent(),
+            // Runs tables created before headers named the code-mode tool.
+            "ALTER TABLE $runs ADD COLUMN IF NOT EXISTS code_mode_tool TEXT",
             """
             CREATE TABLE IF NOT EXISTS $records (
                 run_id TEXT NOT NULL REFERENCES $runs (run_id) ON DELETE CASCADE,

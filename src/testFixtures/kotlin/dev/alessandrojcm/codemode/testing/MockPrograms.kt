@@ -14,7 +14,7 @@ fun MockExecutorDSLBuilder.mockLLMProgram(
     toolCallId: String? = null,
     toolName: String = CodeModeTool.DEFAULT_NAME,
 ): MockExecutorDSLBuilder.ToolCallReceiver<CodeModeTool.Args> =
-    mockLLMToolCall(ProgramCall(toolName), CodeModeTool.Args(program), toolCallId)
+    mockLLMToolCall(CodeModeStandIn(toolName), CodeModeTool.Args(program), toolCallId)
 
 /**
  * Has Koog's mock LLM answer with one response holding a call of code-mode tool [toolName] for each of [programs].
@@ -24,13 +24,13 @@ fun MockExecutorDSLBuilder.mockLLMPrograms(
     programs: List<String>,
     toolName: String = CodeModeTool.DEFAULT_NAME,
 ): MockExecutorDSLBuilder.MultiToolCallReceiver<CodeModeTool.Args> =
-    mockLLMToolCall(programs.map { ProgramCall(toolName) to CodeModeTool.Args(it) })
+    mockLLMToolCall(programs.map { CodeModeStandIn(toolName) to CodeModeTool.Args(it) })
 
 /**
  * What Koog's mock needs of a code-mode tool to encode a call of it: a [Tool] with its name and arguments. The agent's
  * own [CodeModeTool] runs the call.
  */
-private class ProgramCall(
+private class CodeModeStandIn(
     name: String,
 ) : Tool<CodeModeTool.Args, String>(typeToken<CodeModeTool.Args>(), typeToken<String>(), name, "A code-mode tool.") {
     override suspend fun execute(args: CodeModeTool.Args): String =

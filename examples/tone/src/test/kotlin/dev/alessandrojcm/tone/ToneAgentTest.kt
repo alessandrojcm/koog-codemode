@@ -96,8 +96,8 @@ class ToneAgentTest {
             assertEquals(CodeModeTool.DEFAULT_NAME, toolsStarted.first())
             assertEquals(TONE_TOOLS.associateWith { 6 }, toolsStarted.drop(1).groupingBy { it }.eachCount())
 
-            // Each inner call's id is its call key, `<runId>:<callId>` outside durable mode: one program run, calls
-            // numbered from 0.
+            // Each inner call's id is its call key, `<runId>:<generation>:<callId>`: one program run, calls numbered
+            // from 0.
             assertEquals(1, innerCallIds.map { it.substringBeforeLast(':') }.toSet().size)
             assertEquals((0..17).toSet(), innerCallIds.map { it.substringAfterLast(':').toInt() }.toSet())
 
@@ -194,6 +194,11 @@ class ToneAgentTest {
             description,
         )
         assertFalse("Returns {" in description, description)
+        // The document's sentences reach the program as an input, which the LLM reads instead of copying.
+        assertTrue(
+            "- inputs.sentences: Array<string> // The document's sentences, in order." in description,
+            description,
+        )
     }
 
     @Test

@@ -169,8 +169,62 @@ Telling the LLM in the system prompt to do all of its work in one program for `r
 In tests, `mockLLMProgram(program, toolCallId, toolName)` in the library's test fixtures
 (`testImplementation(testFixtures(...))`) makes Koog's mock executor answer with a code-mode call of `program`.
 
-Each program call appears as its own tool event and `execute_tool <name>` span, in the same node as the `run_code`
-call, not nested under it.
+### Program inputs
+
+Data the agent already holds, such as a document, a list of ids or an earlier result, can reach a program without the
+LLM copying it into the program's source, where it would cost output tokens and could be dropped, changed or escaped
+wrongly. Give the code-mode tool `ProgramInput`s; a program reads each as `inputs.<name>`, a read-only global:
+
+```kotlin
+val sentences = ProgramInput<List<String>>("sentences", "The document's sentences, in order.") { context ->
+    sentencesOf(context.agentInput<String>())
+}
+val codeMode = CodeModeTool(ToneTools().asTools(), inputs = listOf(sentences))
+```
+
+```js
+const analyses = await Promise.all(inputs.sentences.map((text) => tools.positive_tone_analyzer({ text })))
+```
+
+An input's value is computed from the agent's context each time the code-mode tool is called, so it can come from the
+agent's input, from the agent's storage (where a node can put an earlier result), or be a constant. It is encoded as
+JSON with its type's serializer, as Koog's default JSON encodes a tool's result. `run_code`'s description lists the
+inputs after the tools, with their types, and tells the LLM to read them instead of writing their values into the
+program:
+
+```text
+- inputs.sentences: Array<string> // The document's sentences, in order.
+```
+
+A code-mode tool has no inputs by default, and its programs then have no `inputs` global. `examples/tone` passes the
+document's sentences this way.
+
+### Tracing a program's calls
+
+Each call a program makes is its own Koog tool event and `execute_tool <name>` span. Install `CodeModeTracing` to tie
+them to the code-mode call that ran the program; `DurableCodeMode` does the same, so a durable agent needs neither:
+
+```kotlin
+installFeatures = {
+    install(OpenTelemetry) { … }
+    install(CodeModeTracing)
+}
+```
+
+With it:
+
+- **Spans.** A program's `execute_tool` spans are children of its `execute_tool run_code` span, so two programs run in
+  parallel from one LLM response show as two trees.
+- **Events.** A program call's `executionInfo` is the code-mode call's, one step down: its `partName` is the code-mode
+  call's `eventId`. And its tool-call id, the call key `<runId>:<generation>:<callId>`, starts with the run id, which
+  comes from the code-mode call's tool-call id (`DurableRuns.runId(sessionId, toolCallId)`, as in durable mode).
+- **Metadata.** A tool reads where its call came from with `CodeModeTool.programCallOf(metadata)`: a `ProgramCall` with
+  the code-mode tool's name, its call's tool-call id, the run id, the call key and the call id.
+
+Without it, Koog gives a code-mode tool no way to learn its own call's id or event: the spans sit next to the
+`run_code` span, in its node, the run id is random, and `ProgramCall.codeModeCallId` is `null`. `CodeModeTracing` runs
+programs' calls through the agent's environment as the features installed before it left it, so install it after any
+feature that replaces the environment, such as Koog's testing feature.
 
 ## Durable code mode
 
@@ -185,8 +239,11 @@ Durable code mode makes a program run recoverable instead.
   results, in the recorded order, without running; the rest run live. `Math.random` and `crypto` are seeded from the
   journal, so the program makes the same calls again. A run that finished returns its recorded output, its
   `ProgramResult` as JSON: a program that failed fails again with the same result, without running. A different
-  program, or different tool schemas, under the same run id fails with `ProgramMismatchException`; a replay that
-  departs from the journal fails with `ReplayDivergedException`.
+  program, different tool schemas, or different [program inputs](#program-inputs), under the same run id fails with
+  `ProgramMismatchException`; a replay that departs from the journal fails with `ReplayDivergedException`. The inputs
+  are part of the program hash rather than journaled, so a recovery must compute the same values, as an input taken
+  from the agent's input or a checkpointed node's output does. The journal's header also names the code-mode tool that
+  ran the program (`JournalHeader.codeModeTool`).
 - **At least once for the call in flight.** A call that was running when the node died runs again on recovery. Each
   call has a stable call key, `<runId>:<generation>:<callId>`, the same in every attempt, which a tool reads from its
   `ToolCallMetadata` with `CodeModeTool.callKeyOf` to apply its effect once (see
@@ -219,8 +276,8 @@ A tool that changes the world must make the call in flight at a crash safe to ru
 - **A crash between the effect and its record repeats the effect,** unless the tool's storage writes both in one
   transaction, such as a payment and its idempotency row.
 - **The key is stable only in durable code mode,** with a shared journal store, `Persistence` restoring the LLM response
-  that made the `run_code` call, and the same session id. Without `DurableCodeMode` each execution gets a random run id,
-  so no key repeats.
+  that made the `run_code` call, and the same session id. Without `DurableCodeMode` each execution draws a new
+  generation, so no key repeats.
 
 `CallKeyLedger` stores a result by call key, and `once` applies an effect once per key, returning the recorded result
 on a repeat:
@@ -393,9 +450,14 @@ its workers before any session starts.
   call of the run, replayed ones and those behind a snapshot included, so a resumed run can't exceed it; a refused call
   is never journaled. Only calls that run a tool count toward `maxConcurrentToolCalls`. A replay under lower limits
   than the run was journaled with may stop earlier than the original, or diverge from its journal.
+- Program inputs are part of the program hash, not journaled: an input whose value differs between attempts, such as
+  one read from a clock, fails the recovery with `ProgramMismatchException`. Snapshots hold the inputs with the rest
+  of the run's state, so large inputs make them larger.
 
-[ADR 0001](docs/adr/0001-durable-code-mode-journal-and-replay.md), [0002](docs/adr/0002-supervision-is-a-pluggable-adapter.md)
-and [0003](docs/adr/0003-snapshots-are-a-replay-accelerator.md) record the design and its trade-offs.
+[ADR 0001](docs/adr/0001-durable-code-mode-journal-and-replay.md), [0002](docs/adr/0002-supervision-is-a-pluggable-adapter.md),
+[0003](docs/adr/0003-snapshots-are-a-replay-accelerator.md) and
+[0004](docs/adr/0004-program-inputs-are-hashed-and-calls-are-traced-below-their-program.md) record the design and its
+trade-offs.
 
 ## Example
 

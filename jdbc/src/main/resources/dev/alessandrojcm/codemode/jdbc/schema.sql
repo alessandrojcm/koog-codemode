@@ -12,8 +12,12 @@ CREATE TABLE IF NOT EXISTS codemode_runs (
     seed BIGINT NOT NULL,
     start_epoch_ms BIGINT NOT NULL,
     epoch BIGINT NOT NULL,
-    output TEXT
+    output TEXT,
+    code_mode_tool TEXT
 );
+
+-- Runs tables created before headers named the code-mode tool.
+ALTER TABLE codemode_runs ADD COLUMN IF NOT EXISTS code_mode_tool TEXT;
 
 CREATE TABLE IF NOT EXISTS codemode_records (
     run_id TEXT NOT NULL REFERENCES codemode_runs (run_id) ON DELETE CASCADE,
