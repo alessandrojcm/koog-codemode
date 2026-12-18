@@ -21,6 +21,7 @@ use psychoscript::{
     RunOutcome, Runtime, Snapshot, Suspender,
 };
 
+mod jvm;
 mod snapshots;
 
 use snapshots::{Envelope, RunRandom, SuspendRequest};
@@ -269,12 +270,12 @@ impl CodeModeRuntime {
         let options = ProgramOptions::new().run_id(run_id.clone());
         let mut program = std::pin::pin!(self.runtime.execute_async(code.as_str(), &options));
         // Dropping the program drops its pending host calls with it.
-        let finished = poll_fn(|cx| {
+        let finished = jvm::DaemonWakes::new(poll_fn(|cx| {
             if self.abort.requested(cx.waker()) {
                 return Poll::Ready(None);
             }
             program.as_mut().poll(cx).map(Some)
-        })
+        }))
         .await;
         match finished {
             None => aborted(),
@@ -312,7 +313,7 @@ impl CodeModeRuntime {
             sequencer,
             journaled: options.journaled,
             every,
-            sink: snapshots,
+            sink: Arc::new(jvm::DaemonSink(snapshots)),
             program: None,
             suspender: None,
             suspending: None,
@@ -337,7 +338,7 @@ impl CodeModeRuntime {
                 .program(code.as_str(), &ProgramOptions::new().run_id(run_id.clone()));
             run.start(program, in_place);
         }
-        let (outcome, divergence) = poll_fn(|cx| run.poll(cx)).await;
+        let (outcome, divergence) = jvm::DaemonWakes::new(poll_fn(|cx| run.poll(cx))).await;
         DurableOutcome {
             outcome,
             start,
@@ -366,6 +367,8 @@ impl CodeModeRuntime {
         determinism: Option<Determinism>,
         offload: bool,
     ) -> Arc<Self> {
+        // A program calls the host on whichever thread runs it, often not the JVM's.
+        let host: Arc<dyn ToolHost> = Arc::new(jvm::DaemonHost(host));
         let sequencers = Arc::new(Sequencers::default());
         let run_sequencers = Arc::clone(&sequencers);
         let max_calls = limits.max_tool_calls;

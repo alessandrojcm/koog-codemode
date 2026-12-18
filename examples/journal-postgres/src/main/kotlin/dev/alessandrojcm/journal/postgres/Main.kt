@@ -70,8 +70,7 @@ suspend fun main(args: Array<String>) {
                 SESSION_FAILED_EXIT_CODE
             }
         }
-    // Threads the native library attached to the JVM are not daemons, so the JVM would outlive main without this.
-    exitProcess(exitCode)
+    if (exitCode != 0) exitProcess(exitCode)
 }
 
 private suspend fun runNode(

@@ -17,6 +17,18 @@ internal object NativeLibrary {
 
     @JvmStatic
     fun load() {
+        loadLibrary()
+        registerJvm()
+    }
+
+    /**
+     * Hands the library this JVM, so that the threads it doesn't own attach to it as daemons, and don't keep the JVM
+     * running once `main` returns (see `rust/src/jvm.rs`).
+     */
+    @JvmStatic
+    private external fun registerJvm()
+
+    private fun loadLibrary() {
         val override = System.getProperty(PATH_PROPERTY)
         if (override != null) {
             System.load(Path.of(override).toAbsolutePath().toString())

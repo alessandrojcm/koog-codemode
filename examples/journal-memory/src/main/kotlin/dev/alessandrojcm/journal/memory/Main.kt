@@ -10,7 +10,6 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicInteger
-import kotlin.system.exitProcess
 import kotlin.time.Duration.Companion.seconds
 
 /** Runs against OpenCode Go instead of the mock LLM. */
@@ -68,8 +67,6 @@ suspend fun main(args: Array<String>) {
     println("LLM calls: $llmCalls")
     println("Ledger:")
     ledger.charges.forEach { println("  ${it.receipt}: ${it.customer} ${it.cents} (key ${it.idempotencyKey})") }
-    // Threads the native library attached to the JVM are not daemons, so the JVM would outlive main without this.
-    exitProcess(0)
 }
 
 private fun describe(report: ProgramRunReport): String =
