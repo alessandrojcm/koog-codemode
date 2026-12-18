@@ -4,7 +4,7 @@ gradle = "9.9.4"
 ktlint = "2.0.0"
 # Builds the native library (ffi/rust): psychoscript and its UniFFI bindings.
 rust = "1.100.1"
-# Loads OPENCODE_KEY (from the keychain, see fnox.toml) for the calculator example's live runs.
+# Loads OPENCODE_KEY (from the keychain, see fnox.toml) for the examples' live runs.
 fnox = "1.53.0"
 
 [env]
@@ -76,3 +76,16 @@ arg "[runs]" help="Runs per mode (default 1)"
 arg "[modes]..." help="Modes to run: TOOL_CALLING, CODE_MODE (default both)"
 '''
 run = 'fnox exec -- gradle --quiet :examples:tone:compare --args="${usage_runs:-} ${usage_modes:-}"'
+
+[tasks.guesser]
+description = "Run the number-guessing example in code mode against OpenCode Go (key from fnox)"
+usage = '''
+flag "--console" help="Answer the questions interactively instead of from a scripted secret"
+arg "[secret]" help="The secret number to guess (default 42)"
+arg "[range]" help="The upper bound of the range, 1..range (default 100)"
+'''
+run = '''
+args="${usage_secret:-} ${usage_range:-}"
+if [ "${usage_console:-false}" = "true" ]; then args="--console $args"; fi
+fnox exec -- gradle --quiet :examples:guesser:run --args="$args"
+'''
