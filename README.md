@@ -37,6 +37,9 @@ the agent's environment. The pieces `codeModeStrategy` is made of also build you
 - `subgraphWithCodeMode(codeMode, name)`: a subgraph that asks the LLM, runs its `run_code` calls with
   `nodeExecuteTools(parallel = true)`, sends the results back, and ends with the LLM's text answer. `name` prefixes its
   node names, so one strategy can hold several.
+- `subgraphWithCodeMode<In, Out>(codeMode, name) { input -> task }`: the same loop, ending instead with the value of
+  the first program that decodes as `Out`, without asking the LLM again. A program that fails or returns something
+  else goes back to the LLM to fix.
 - `codeModeToolSelection(codeMode, ...)`: a subgraph's `toolSelectionStrategy` that shows the LLM only `run_code`, and
   any other descriptors you pass, such as a finish tool.
 - Koog's `subgraphWithTask(tools = listOf(codeMode)) { task }`: the LLM does the task in programs, then calls Koog's
@@ -178,8 +181,8 @@ edge(executeTools forwardTo accept onCondition { it.programResults().singleOrNul
 `ReceivedToolResult.programResult()` gives one call's result, failed or not, for any code-mode tool. A failed program's
 result is read from the call's `ProgramFailureException`, which a checkpoint doesn't keep: after `Persistence` restores
 a node's output, `programResult()` finds only successes. And `ProgramResult.of(event.toolResult)`
-decodes the result an `onToolCallCompleted` event carries. The custom-subgraph example ends its research subgraph with
-the program's value this way.
+decodes the result an `onToolCallCompleted` event carries. The typed `subgraphWithCodeMode<In, Out>` ends a subgraph
+with the program's value this way, as the custom-subgraph example's research subgraph does.
 
 ### Program limits
 

@@ -296,7 +296,17 @@ val total by node<ReceivedToolResults, Int> { results ->
 ```
 
 `decodeValue` throws if the program failed, and `decodeValueOrNull` returns `null` instead.
-[`examples/custom-subgraph`](../examples/custom-subgraph) uses this to hand search results to the next subgraph.
+
+When a subgraph's whole job is to produce that value, the typed `subgraphWithCodeMode` does this for you. It turns the
+subgraph's input into a task for the LLM, and ends with the value of the first program that decodes as its output type:
+
+```kotlin
+val research by subgraphWithCodeMode<String, Research>(codeMode, "research") { topic -> researchTask(topic) }
+```
+
+The task should say what the program must return. A program that fails, or returns a value of the wrong shape, goes
+back to the LLM to fix. [`examples/custom-subgraph`](../examples/custom-subgraph) uses it to hand search results to
+the next subgraph.
 
 ## Surviving a crash: durable code mode
 

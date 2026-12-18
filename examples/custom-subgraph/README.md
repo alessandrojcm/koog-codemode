@@ -4,10 +4,11 @@ A Kotlin port of Koog's Java
 [CustomSubgraphExample](https://github.com/JetBrains/koog/tree/develop/examples/simple-examples-java/src/main/java/ai/koog/agents/example/subgraphs/CustomSubgraphExample.java),
 with its research subgraph in code mode. Three subgraphs run in sequence:
 
-1. **research** (code mode): the LLM sees only `run_code`, and writes one program that runs several `web_search` calls
-   in parallel with `Promise.all`. The search is fake, answered from canned snippets (`WebSearchTools`). The program's
-   value, decoded as `Research`, is the subgraph's output: the results reach the next subgraph as the tool returned
-   them, without an LLM call to restate them. A program that fails or returns something else goes back to the LLM.
+1. **research** (code mode): the library's `subgraphWithCodeMode<String, Research>`. The LLM sees only `run_code`,
+   and writes one program that runs several `web_search` calls in parallel with `Promise.all`. The search is fake,
+   answered from canned snippets (`WebSearchTools`). The program returns `{ findings: [...] }`, and that value,
+   decoded as `Research`, is the subgraph's output. The results reach the next subgraph as the tool returned them,
+   without an LLM call to restate them. A program that fails or returns something else goes back to the LLM.
 2. **plan**: Koog's `subgraphWithTask` with no tools, so the LLM sees only its finish tool, which returns an `Outline`.
 3. **write**: the same, returning the summary.
 

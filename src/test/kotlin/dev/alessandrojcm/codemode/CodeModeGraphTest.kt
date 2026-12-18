@@ -3,17 +3,23 @@ package dev.alessandrojcm.codemode
 import ai.koog.agents.core.agent.AIAgent
 import ai.koog.agents.core.agent.GraphAIAgent
 import ai.koog.agents.core.agent.config.AIAgentConfig
+import ai.koog.agents.core.agent.entity.AIAgentGraphStrategy
+import ai.koog.agents.core.dsl.builder.strategy
 import ai.koog.agents.features.eventHandler.feature.handleEvents
 import ai.koog.agents.features.opentelemetry.feature.OpenTelemetry
+import ai.koog.agents.testing.tools.MockExecutorDSLBuilder
 import ai.koog.agents.testing.tools.getMockExecutor
 import ai.koog.prompt.dsl.prompt
 import ai.koog.prompt.llm.LLMCapability
 import ai.koog.prompt.llm.LLMProvider
 import ai.koog.prompt.llm.LLModel
+import ai.koog.prompt.message.Message
+import ai.koog.prompt.message.MessagePart
 import ai.koog.utils.io.use
 import dev.alessandrojcm.codemode.testing.mockLLMProgram
 import io.opentelemetry.kotlin.ExperimentalApi
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.Serializable
 import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -40,6 +46,23 @@ private val model =
         contextLength = 100_000,
     )
 
+/** What the typed subgraph's program returns. */
+@Serializable
+private data class Quotient(
+    val quotient: Double,
+)
+
+private const val DIVIDE = "Divide 300 by -9"
+
+private const val QUOTIENT_PROGRAM = "return { quotient: await tools.divide({ a: 300, b: -9 }) }"
+
+/** A strategy that is one typed code-mode subgraph, which divides as [DIVIDE] asks. */
+private fun quotientStrategy(codeMode: CodeModeTool): AIAgentGraphStrategy<String, Quotient> =
+    strategy("quotient") {
+        val divide by subgraphWithCodeMode<String, Quotient>(codeMode, "divide") { task -> task }
+        nodeStart then divide then nodeFinish
+    }
+
 /** The intended setup: one code-mode tool over the leaf tools, its registry, and the code-mode strategy. */
 private fun codeModeAgent(installFeatures: GraphAIAgent.FeatureContext.() -> Unit): GraphAIAgent<String, String> {
     val codeMode = CodeModeTool(Arithmetic().asTools())
@@ -58,6 +81,60 @@ private fun codeModeAgent(installFeatures: GraphAIAgent.FeatureContext.() -> Uni
 }
 
 class CodeModeGraphTest {
+    private val llmCalls = ConcurrentLinkedQueue<Message>()
+
+    private suspend fun divide(mock: MockExecutorDSLBuilder.() -> Unit): Quotient {
+        val codeMode = CodeModeTool(Arithmetic().asTools())
+        return AIAgent(
+            promptExecutor = getMockExecutor { mock() },
+            agentConfig = AIAgentConfig(prompt("test") {}, model, maxAgentIterations = 20),
+            strategy = quotientStrategy(codeMode),
+            toolRegistry = codeMode.toolRegistry,
+        ) {
+            handleEvents { onLLMCallStarting { llmCalls += it.prompt.messages.last() } }
+        }.use { it.run(DIVIDE) }
+    }
+
+    @Test
+    fun `a typed code-mode subgraph ends with its program's value, without asking the LLM again`() =
+        runTest {
+            val quotient =
+                divide {
+                    mockLLMProgram(QUOTIENT_PROGRAM) onRequestEquals DIVIDE
+                    mockLLMAnswer("unexpected request").asDefaultResponse
+                }
+
+            assertEquals(Quotient(300.0 / -9), quotient)
+            assertEquals(1, llmCalls.size)
+        }
+
+    @Test
+    fun `a typed code-mode subgraph reminds an LLM that answers in text, and sends back a value of the wrong type`() =
+        runTest {
+            val reminder =
+                "Do the task by calling run_code, not in text: the value its program returns is the task's result, " +
+                    "of type `{ quotient: number }`."
+
+            val quotient =
+                divide {
+                    mockLLMAnswer("I would divide them.") onRequestEquals DIVIDE
+                    mockLLMProgram("return 'about -33'") onRequestEquals reminder
+                    mockLLMProgram(QUOTIENT_PROGRAM) onRequestContains "about -33"
+                    mockLLMAnswer("unexpected request").asDefaultResponse
+                }
+
+            assertEquals(Quotient(300.0 / -9), quotient)
+            assertEquals(listOf(DIVIDE, reminder), llmCalls.take(2).map { it.textContent() })
+            val sentBack =
+                llmCalls
+                    .last()
+                    .parts
+                    .filterIsInstance<MessagePart.Tool.Result>()
+                    .single()
+            assertTrue("about -33" in sentBack.output, sentBack.output)
+            assertEquals(3, llmCalls.size)
+        }
+
     @Test
     fun `the LLM sees only run_code, and Koog's events see every call its program makes`() =
         runTest {
