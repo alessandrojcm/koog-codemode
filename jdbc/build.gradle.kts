@@ -7,6 +7,7 @@ import org.jetbrains.kotlin.gradle.dsl.ReturnValueCheckerMode
 plugins {
     kotlin("jvm")
     id("dev.detekt")
+    id("org.jetbrains.dokka")
     `java-library`
 }
 

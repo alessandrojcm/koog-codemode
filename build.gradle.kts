@@ -1,4 +1,5 @@
 import dev.detekt.gradle.Detekt
+import org.jetbrains.dokka.gradle.DokkaExtension
 import org.jetbrains.kotlin.gradle.ExperimentalKotlinGradlePluginApi
 import org.jetbrains.kotlin.gradle.dsl.ReturnValueCheckerMode
 
@@ -8,6 +9,7 @@ plugins {
     alias(libs.plugins.kotlin.jvm)
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.detekt)
+    alias(libs.plugins.dokka)
     `java-library`
     // JournalStoreContract, SnapshotStoreContract and SupervisorContract: the interfaces' contracts as tests, for
     // implementations in other builds to run.
@@ -42,6 +44,12 @@ dependencies {
     // Only ProgramRunSpanAdapter uses it, and only agents that install OpenTelemetry load that class.
     compileOnly(libs.koog.agents.features.opentelemetry)
 
+    // The library's KDoc and its adapters' in one site. Dokka publishes only the modules listed here, so the library
+    // lists itself.
+    dokka(project(":"))
+    dokka(project(":koog-codemode-jdbc"))
+    dokka(project(":koog-codemode-temporal"))
+
     testFixturesApi(kotlin("test-junit5"))
     testFixturesApi(libs.kotlinx.coroutines.test)
     // mockLLMProgram extends Koog's mock executor.
@@ -69,6 +77,41 @@ allprojects {
             exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
             events("failed")
         }
+    }
+}
+
+// The KDoc site (`mise run docs`, in build/dokka/html): the library and each adapter that applies Dokka. Each module's
+// page and package descriptions come from its Module.md; declarations link to their source on GitHub and to the KDoc of
+// Koog and kotlinx.
+allprojects {
+    pluginManager.withPlugin("org.jetbrains.dokka") {
+        extensions.configure<DokkaExtension> {
+            dokkaSourceSets.configureEach {
+                includes.from(project.layout.projectDirectory.file("Module.md"))
+                sourceLink {
+                    localDirectory = rootProject.layout.projectDirectory
+                    remoteUrl("https://github.com/alessandrojcm/koog-codemode/blob/main")
+                    remoteLineSuffix = "#L"
+                }
+                externalDocumentationLinks.register("koog") {
+                    url("https://api.koog.ai/")
+                }
+                externalDocumentationLinks.register("kotlinx.coroutines") {
+                    url("https://kotlinlang.org/api/kotlinx.coroutines/")
+                }
+                externalDocumentationLinks.register("kotlinx.serialization") {
+                    url("https://kotlinlang.org/api/kotlinx.serialization/")
+                }
+            }
+        }
+    }
+}
+
+dokka {
+    // The test fixtures are API too: mockLLMProgram and the contract suites other builds' tests extend. Dokka leaves
+    // out every source set but main unless told otherwise.
+    dokkaSourceSets.named("testFixtures") {
+        suppress = false
     }
 }
 

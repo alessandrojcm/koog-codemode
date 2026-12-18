@@ -5,6 +5,8 @@ koog = "1.4.0"
 koog-beta = "1.4.0-beta"
 coroutines = "1.11.0"
 detekt = "2.0.0-alpha.8"
+# KDoc as HTML: `mise run docs`.
+dokka = "2.3.1"
 logback = "1.6.9"
 temporal = "1.42.0"
 # The JDBC adapter (jdbc/): the PostgreSQL driver and pool its tests use, and an embedded PostgreSQL to run them on.
@@ -47,3 +49,4 @@ testcontainers-toxiproxy = { module = "org.testcontainers:testcontainers-toxipro
 kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }
 kotlin-serialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref = "kotlin" }
 detekt = { id = "dev.detekt", version.ref = "detekt" }
+dokka = { id = "org.jetbrains.dokka", version.ref = "dokka" }
