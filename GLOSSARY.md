@@ -33,12 +33,12 @@ Which of the **journals** a **run id** has had: drawn at random when the journal
 _Avoid_: version, incarnation
 
 **Call key**:
-`<runId>:<generation>:<callIndex>`, the identity of one tool call of a **program run**, and its tool-call id in Koog's events; stable across attempts only in a durable run, where it is also the idempotency key a **call-key ledger** dedupes on.
+`<runId>:<generation>:<callIndex>`, the identity of one tool call of a **program run**, and its tool-call id in Koog's events; stable across attempts only in a durable run, where it is also the idempotency key an **idempotency store** dedupes on.
 _Avoid_: tool call id, request id
 
-**Call-key ledger**:
-Where a tool with side effects records each call's result by **call key**, so that a call made again on recovery gets the first result instead of repeating the effect.
-_Avoid_: idempotency cache, effect log
+**Idempotency store**:
+Where a tool with side effects records each call's result by **call key**, so that a call made again on recovery gets the first result instead of repeating the effect (`IdempotencyStore`).
+_Avoid_: call-key ledger, effect log
 
 **Journal**:
 The append-only record of a **program run**'s delivered tool results, in **delivery order**; the run's source of truth.

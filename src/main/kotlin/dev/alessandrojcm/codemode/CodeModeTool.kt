@@ -364,7 +364,7 @@ public class CodeModeTool(
          * ([JournalHeader.generation][dev.alessandrojcm.codemode.durable.JournalHeader.generation]); otherwise each
          * execution draws one. Recovery runs the call that was in flight when the run died again, with the same call
          * key, so a tool with side effects dedupes on it, with a
-         * [CallKeyLedger][dev.alessandrojcm.codemode.durable.CallKeyLedger] for example. Four rules apply:
+         * [IdempotencyStore][dev.alessandrojcm.codemode.durable.IdempotencyStore] for example. Four rules apply:
          * - **Return the original result.** A call key seen before must get the result the first call returned, not
          *   just skip the effect: otherwise the recovered program may take another path, or diverge from its journal.
          * - **Only a [ai.koog.agents.core.tools.ToolBase] sees the key.** Koog passes the call's metadata to

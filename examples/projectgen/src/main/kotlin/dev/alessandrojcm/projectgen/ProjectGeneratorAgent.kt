@@ -13,9 +13,9 @@ import ai.koog.prompt.llm.LLModel
 import ai.koog.prompt.params.LLMParams
 import ai.koog.utils.io.use
 import dev.alessandrojcm.codemode.CodeModeTool
-import dev.alessandrojcm.codemode.durable.CallKeyLedger
 import dev.alessandrojcm.codemode.durable.DurableStorage
-import dev.alessandrojcm.codemode.durable.InMemoryCallKeyLedger
+import dev.alessandrojcm.codemode.durable.IdempotencyStore
+import dev.alessandrojcm.codemode.durable.InMemoryIdempotencyStore
 import dev.alessandrojcm.codemode.durable.InMemoryJournalStore
 import dev.alessandrojcm.codemode.durable.InMemorySnapshotStore
 import dev.alessandrojcm.codemode.durable.ProgramRunListener
@@ -82,7 +82,7 @@ internal fun fixTask(feedback: String): String =
 class ProjectStorage(
     val durable: DurableStorage =
         DurableStorage(InMemoryJournalStore(), InMemoryPersistenceStorageProvider(), InMemorySnapshotStore()),
-    val effects: CallKeyLedger = InMemoryCallKeyLedger(),
+    val effects: IdempotencyStore = InMemoryIdempotencyStore(),
 )
 
 /** The LLM an agent talks to: [executor], running [model] with [params]. */
@@ -102,7 +102,7 @@ class Llm(
  * while verify programs call only the tools that read files and run commands, through [verifyCodeMode].
  *
  * Durable: `DurableCodeMode` journals every program's calls and `Persistence` checkpoints the graph, both in
- * [storage], and the tools are idempotent on the call key through its [effect ledger][ProjectStorage.effects]. A
+ * [storage], and the tools are idempotent on the call key through its [idempotency store][ProjectStorage.effects]. A
  * session run by a supervisor that dies mid-program resumes the program without asking the LLM for it again, and
  * without applying an effect twice.
  *

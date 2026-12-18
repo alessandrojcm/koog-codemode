@@ -333,21 +333,21 @@ A tool that changes the world must make the call in flight at a crash safe to ru
   that made the `run_code` call, and the same session id. Without `DurableCodeMode` each execution draws a new
   generation, so no key repeats.
 
-`CallKeyLedger` stores a result by call key, and `once` applies an effect once per key, returning the recorded result
+`IdempotencyStore` stores a result by call key, and `once` applies an effect once per key, returning the recorded result
 on a repeat:
 
 ```kotlin
-class SendMoney(private val ledger: CallKeyLedger) : ToolBase<SendMoney.Args, Receipt>(…) {
+class SendMoney(private val idempotency: IdempotencyStore) : ToolBase<SendMoney.Args, Receipt>(…) {
     override suspend fun execute(args: Args, metadata: ToolCallMetadata): Receipt {
         val callKey = checkNotNull(CodeModeTool.callKeyOf(metadata)) { "sendMoney runs only in code mode" }
-        return ledger.once(callKey) { payments.send(args) }
+        return idempotency.once(callKey) { payments.send(args) }
     }
 }
 ```
 
-`InMemoryCallKeyLedger` keeps the results in the process, as `InMemoryJournalStore` keeps journals; across nodes,
-implement `CallKeyLedger` on storage they share, ideally the storage the effect writes to. An effect that throws records
-nothing and runs again on recovery, so record a failure the program should see the same way as a result.
+`InMemoryIdempotencyStore` keeps the results in the process, as `InMemoryJournalStore` keeps journals; across nodes,
+implement `IdempotencyStore` on storage they share, ideally the storage the effect writes to. An effect that throws
+records nothing and runs again on recovery, so record a failure the program should see the same way as a result.
 `examples/banking` and `examples/projectgen` use it.
 
 ### Wiring
