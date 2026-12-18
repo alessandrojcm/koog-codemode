@@ -55,7 +55,9 @@ detekt {
     buildUponDefaultConfig = true
     config.setFrom(rootProject.file("config/detekt/detekt.yml"))
     basePath = rootProject.layout.projectDirectory
-    parallel = true
+    // Not in parallel: with type resolution, detekt analyses every file in one Kotlin Analysis API session, which
+    // crashes at random when files are analysed at once (detekt/detekt#9121, KT-88461).
+    parallel = false
 }
 
 tasks.withType<Detekt>().configureEach {
