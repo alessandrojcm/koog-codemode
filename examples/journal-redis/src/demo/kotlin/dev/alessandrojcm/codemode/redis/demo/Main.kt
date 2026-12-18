@@ -10,7 +10,6 @@ import io.lettuce.core.codec.ByteArrayCodec
 import io.lettuce.core.codec.StringCodec
 import kotlinx.coroutines.flow.first
 import java.util.concurrent.ConcurrentLinkedQueue
-import kotlin.system.exitProcess
 
 /** Where the demo keeps its keys, apart from anything else in the database. */
 private const val KEY_PREFIX = "codemode-demo:"
@@ -23,16 +22,8 @@ private const val KEY_PREFIX = "codemode-demo:"
  *
  * The node "dies" in this process, so `Persistence` keeps its checkpoints in memory; across processes they need
  * storage every node can reach, as the journal does.
- *
- * Exits explicitly once done: the code-mode runtime's native threads attach to the JVM as non-daemon threads, and
- * would keep it running.
  */
 suspend fun main() {
-    runDemo()
-    exitProcess(0)
-}
-
-private suspend fun runDemo() {
     val url = System.getenv("REDIS_URL") ?: "redis://localhost:6379"
     val client = RedisClient.create(url)
     try {
