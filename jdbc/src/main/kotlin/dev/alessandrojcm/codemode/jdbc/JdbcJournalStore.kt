@@ -37,6 +37,11 @@ import javax.sql.DataSource
  *   finished: `WITH owner AS (SELECT … WHERE run_id = ? AND epoch = ? AND output IS NULL FOR UPDATE) INSERT … SELECT
  *   … FROM owner`. No row, no insert.
  * - [finish] is `UPDATE … SET output = ? WHERE run_id = ? AND epoch = ? AND output IS NULL`.
+ * - [delete] is `DELETE … WHERE run_id = ? AND output IS NOT NULL`; the records go with the run row (`ON DELETE
+ *   CASCADE`). A finished run takes no more writes, so no owner can race it.
+ *
+ * [runIds] compares the prefix with `starts_with(run_id, ?)` (PostgreSQL 11 or later), which treats no character as a
+ * wildcard. It scans the runs table: it is for operators, not for a hot path.
  *
  * At READ COMMITTED, which the store sets for its own transactions whatever the pool's default, a statement that waits
  * on a row lock rechecks its `WHERE` against the row as the other transaction committed it. So an append or finish
@@ -166,6 +171,28 @@ public class JdbcJournalStore(
 
     override suspend fun read(runId: String): Journal? =
         dataSource.transaction(dispatcher) { connection -> connection.journal(runId) }
+
+    override suspend fun runIds(prefix: String): List<String> =
+        dataSource.transaction(dispatcher) { connection ->
+            connection.prepareStatement("SELECT run_id FROM $runs WHERE starts_with(run_id, ?)").use { statement ->
+                statement.bind(prefix).executeQuery().use { rows ->
+                    buildList { while (rows.next()) add(rows.getString("run_id")) }
+                }
+            }
+        }
+
+    override suspend fun delete(runId: String): Boolean =
+        dataSource.transaction(dispatcher) { connection ->
+            val deleted =
+                connection
+                    .prepareStatement("DELETE FROM $runs WHERE run_id = ? AND output IS NOT NULL")
+                    .use { it.bind(runId).executeUpdate() }
+            when {
+                deleted == 1 -> true
+                connection.state(runId) == null -> false
+                else -> error("Program run $runId has not finished; abandon it before deleting it")
+            }
+        }
 
     /** Inserts [header]'s run at [epoch], or applies [onConflict] (`r` is the existing row). True if a row changed. */
     private fun Connection.upsert(

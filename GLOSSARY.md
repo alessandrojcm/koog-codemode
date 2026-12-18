@@ -9,8 +9,12 @@ One execution of an LLM-written program, inside a single code-mode node, identif
 _Avoid_: execution, job
 
 **Program result**:
-How a **program run** ended, as `run_code`'s result: its value as JSON, or its error's kind and message, with what it logged. A program that failed is a failed tool call.
+How a **program run** ended, as `run_code`'s result: its value as JSON, or its error's kind and message and its **completed calls**, with what it logged. A program that failed is a failed tool call.
 _Avoid_: output (for the result itself), outcome
+
+**Completed call**:
+A tool call of a **program run** whose tool returned before the run ended, with its arguments and result or error; a failed **program result** lists them, since their effects took place. For a durable run, its **journal**'s records.
+_Avoid_: partial result
 
 **Run id**:
 The identity of one **program run**, unique per `run_code` call: `<sessionId>:<run_code tool-call id>`.
@@ -43,6 +47,10 @@ _Avoid_: watcher, orchestrator
 **Attempt**:
 One run of a supervised session by the **supervisor**, numbered from 1, carrying the **epoch** its **program runs** acquire their journals with, or none for each journal's next epoch.
 _Avoid_: retry, try
+
+**Abandoned run**:
+A **program run** an operator ended without finishing it: fenced out at a new **epoch** and recorded as failed with kind `Abandoned`, so its **replay** returns that failure instead of running the program.
+_Avoid_: cancelled run, killed run
 
 **Snapshot**:
 Saved VM bytes for a **program run**, valid only on the build that wrote them; used only to shorten **replay**.

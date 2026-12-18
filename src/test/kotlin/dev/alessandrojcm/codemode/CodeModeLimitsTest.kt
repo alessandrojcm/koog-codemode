@@ -62,9 +62,12 @@ class CodeModeLimitsTest {
         runTest {
             val result = run(SLOW_TOOLS, CodeModeLimits(timeout = 250.milliseconds), Sleeper())
 
-            assertEquals(
-                "TimeoutExceeded: Execution timed out after 250ms.\n" +
-                    "Limit: timeout = 250ms, wall-clock time with tool waits included.",
+            // Then the naps that finished in time, which depend on the machine's speed.
+            assertTrue(
+                result.startsWith(
+                    "TimeoutExceeded: Execution timed out after 250ms.\n" +
+                        "Limit: timeout = 250ms, wall-clock time with tool waits included.",
+                ),
                 result,
             )
         }
@@ -133,12 +136,17 @@ class CodeModeLimitsTest {
             assertEquals(2, sleeper.calls.get())
 
             val refused = Sleeper()
-            assertEquals(
-                "ToolCallLimitExceeded: Error: The program made more than 2 tool calls; tools.nap was not called.\n" +
-                    "    at <program>:1:35\n" +
-                    "Limit: maxToolCalls = 2 per program.",
-                run(calls(3), CodeModeLimits(maxToolCalls = 2), refused),
-            )
+            val expected =
+                """
+                ToolCallLimitExceeded: Error: The program made more than 2 tool calls; tools.nap was not called.
+                    at <program>:1:35
+                Limit: maxToolCalls = 2 per program.
+
+                2 tool calls completed before the failure, and their effects took place; reuse their results instead of calling again:
+                tools.nap({"ms":1}) returned 1
+                tools.nap({"ms":1}) returned 1
+                """.trimIndent()
+            assertEquals(expected, run(calls(3), CodeModeLimits(maxToolCalls = 2), refused))
             assertEquals(2, refused.calls.get())
         }
 

@@ -112,9 +112,23 @@ class JournalNodes(
         return replies.map { it.get(ROUND_TIMEOUT_S, TimeUnit.SECONDS) }
     }
 
-    /** Every run's journal as the observer reads it: `{run: journal or null}`. */
+    /**
+     * Every run's journal as the observer reads it, `{run: journal or null}`, and under [LISTED] the run ids the
+     * observer's [JournalStore.runIds] lists for the prefix `"r"`.
+     */
     override fun observe(): JsonValue =
-        jsonObj(runs.associateWith { run -> runBlocking { stores.observer.read(run) }?.toJson() ?: JsonNull })
+        runBlocking {
+            val journals = runs.map { run -> run to (stores.observer.read(run)?.toJson() ?: JsonNull) }
+            val listed =
+                LISTED to
+                    jsonArr(
+                        stores.observer
+                            .runIds("r")
+                            .sorted()
+                            .map(::jsonStr),
+                    )
+            jsonObj(*(journals + listed).toTypedArray())
+        }
 
     override fun close() {
         threads.shutdownNow()
@@ -191,14 +205,17 @@ class JournalNodes(
         return jsonObj("output" to jsonStr(output), "epoch" to jsonLong(epoch))
     }
 
-    private companion object {
-        const val ROUND_TIMEOUT_S = 30L
+    companion object {
+        /** The key under which [observe] puts the run ids the store lists. */
+        const val LISTED = "listed"
+
+        private const val ROUND_TIMEOUT_S = 30L
 
         /** Not an outcome of the store: marks an append or finish by a node that never acquired the run. */
-        val skip: JsonValue = jsonObj()
+        private val skip: JsonValue = jsonObj()
 
         /** [block]'s result as `{"ok": result}`, or what went wrong, with the [epoch] the call carried. */
-        fun reply(
+        private fun reply(
             epoch: Long?,
             block: () -> JsonValue,
         ): JsonValue {
@@ -220,7 +237,7 @@ class JournalNodes(
         }
 
         /** `{epoch, header, records: [{seq, node, epoch}], output}`: who wrote each record, at which epoch. */
-        fun Journal.toJson(): JsonValue =
+        private fun Journal.toJson(): JsonValue =
             jsonObj(
                 "epoch" to jsonLong(epoch),
                 "header" to jsonStr(header.programHash),

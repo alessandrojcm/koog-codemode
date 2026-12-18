@@ -5,6 +5,7 @@ import ai.koog.agents.core.tools.ToolParameterDescriptor
 import ai.koog.agents.core.tools.ToolParameterType
 import dev.alessandrojcm.codemode.ProgramResult
 import dev.alessandrojcm.codemode.abortingOnCancel
+import dev.alessandrojcm.codemode.completedCall
 import dev.alessandrojcm.codemode.ffi.CodeModeRuntime
 import dev.alessandrojcm.codemode.ffi.Determinism
 import dev.alessandrojcm.codemode.ffi.Divergence
@@ -122,6 +123,9 @@ internal class JournaledRun private constructor(
     @Volatile
     private var nextSeq = journal.records.size.toLong()
 
+    /** The records this process appended, in seq order, guarded by [appending]. */
+    private val appended = mutableListOf<JournalRecord>()
+
     private val replayedCalls = AtomicInteger()
     private val liveCalls = AtomicInteger()
 
@@ -213,7 +217,9 @@ internal class JournaledRun private constructor(
         val seq =
             appending.withLock {
                 val seq = nextSeq
-                store.append(runId, epoch, JournalRecord(callId, seq, tool, argsJson, result))
+                val record = JournalRecord(callId, seq, tool, argsJson, result)
+                store.append(runId, epoch, record)
+                appended += record
                 nextSeq = seq + 1
                 seq
             }
@@ -269,6 +275,13 @@ internal class JournaledRun private constructor(
         return ReplayDivergedException(runId, record.callId, detail)
     }
 
+    /**
+     * The calls the journal holds now, in delivery order: those acquired with it and those this process appended. Call
+     * it once the program has ended.
+     */
+    suspend fun completedCalls(): List<ProgramResult.Call> =
+        appending.withLock { (records + appended).map { completedCall(it.tool, it.argsJson, it.result) } }
+
     /** Records the run's [result] as its output, in JSON, and deletes its snapshots. */
     suspend fun finish(result: ProgramResult) {
         store.finish(runId, epoch, result.toJson().toString())
@@ -317,21 +330,6 @@ internal class JournaledRun private constructor(
             }
         }
 
-        /** The [ProgramResult] a run recorded as its [output]. */
-        private fun decodeOutput(
-            runId: String,
-            output: String,
-        ): ProgramResult =
-            try {
-                programResultJson.decodeFromString(ProgramResult.serializer(), output)
-            } catch (e: IllegalArgumentException) {
-                throw IllegalStateException(
-                    "Program run $runId's recorded output is not a program result as JSON; it may have been " +
-                        "recorded by an earlier version of this library, which recorded the text the LLM read",
-                    e,
-                )
-            }
-
         private fun Journal.checkProgram(hash: String) {
             if (header.programHash != hash) {
                 throw ProgramMismatchException(header.runId)
@@ -339,6 +337,21 @@ internal class JournaledRun private constructor(
         }
     }
 }
+
+/** The [ProgramResult] [runId] recorded as its [output]. */
+internal fun decodeOutput(
+    runId: String,
+    output: String,
+): ProgramResult =
+    try {
+        programResultJson.decodeFromString(ProgramResult.serializer(), output)
+    } catch (e: IllegalArgumentException) {
+        throw IllegalStateException(
+            "Program run $runId's recorded output is not a program result as JSON; it may have been " +
+                "recorded by an earlier version of this library, which recorded the text the LLM read",
+            e,
+        )
+    }
 
 /** The sink of a run that takes no snapshots: it is never called. */
 private object NoSnapshots : SnapshotSink {

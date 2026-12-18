@@ -38,6 +38,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Duration
 
@@ -105,7 +106,7 @@ public class CodeModeTool(
         val durable = currentCoroutineContext()[DurableProgramRun]
         val result =
             if (durable == null) {
-                runProgram(args.code, environment, journal = null).toResult(limits)
+                runProgram(args.code, environment, journal = null)
             } else {
                 runDurably(args.code, environment, durable)
             }
@@ -166,7 +167,7 @@ public class CodeModeTool(
 
             is JournaledRun.Acquired.Running -> {
                 tally.run = acquired.run
-                runProgram(code, environment, acquired.run).toResult(limits).also {
+                runProgram(code, environment, acquired.run).also {
                     acquired.run.finish(it)
                 }
             }
@@ -175,16 +176,20 @@ public class CodeModeTool(
     /**
      * Runs [code], its calls going through [environment], and through [journal] if the run is durable. A failure to
      * journal ends the run at once and is thrown here, rather than reaching the program.
+     *
+     * A failure lists the calls that completed: the journal's records for a durable run, so that a replay, which may
+     * resume from a snapshot without making the calls behind it again, lists the same calls as the first execution.
      */
     private suspend fun runProgram(
         code: String,
         environment: AIAgentEnvironment,
         journal: JournaledRun?,
-    ): ProgramOutcome =
+    ): ProgramResult =
         // A runtime per run: it is cheap to make, and its host is bound to this run's scope.
         supervisorScope {
             val fatal = CompletableDeferred<Throwable>()
             val running = limits.maxConcurrentToolCalls?.let { Semaphore(it) }
+            val completed = ConcurrentLinkedQueue<ProgramResult.Call>()
             val host =
                 ScopedToolHost(this, fatal.takeIf { journal != null }) { callKey, name, argsJson ->
                     // Only calls that run take a permit: a durable run's replayed calls don't run their tool.
@@ -197,7 +202,9 @@ public class CodeModeTool(
                             }
                         }
                     if (journal == null) {
-                        ToolReply(seq = null, live().toOutcome())
+                        val result = live()
+                        completed += completedCall(name, argsJson, result)
+                        ToolReply(seq = null, result.toOutcome())
                     } else {
                         // After a failure no call may run: its effect could not be journaled.
                         if (fatal.isCompleted) throw fatal.await()
@@ -214,7 +221,8 @@ public class CodeModeTool(
                 abortOnFailure.cancel()
                 coroutineContext.cancelChildren()
                 if (fatal.isCompleted) throw fatal.await()
-                outcome
+                val calls = if (outcome.error == null) emptyList() else journal?.completedCalls() ?: completed.toList()
+                outcome.toResult(limits, calls)
             }
         }
 
@@ -309,13 +317,19 @@ private class ScopedToolHost(
     }
 }
 
-/** The program's [ProgramResult]. An error from one of [limits] names the limit and its value. */
-private fun ProgramOutcome.toResult(limits: CodeModeLimits): ProgramResult {
+/**
+ * The program's [ProgramResult]. An error from one of [limits] names the limit and its value, and lists the [calls]
+ * that completed.
+ */
+private fun ProgramOutcome.toResult(
+    limits: CodeModeLimits,
+    calls: List<ProgramResult.Call>,
+): ProgramResult {
     val failure = error
     return if (failure == null) {
         ProgramResult.Success(Json.parseToJsonElement(valueJson ?: "null"), logs)
     } else {
-        ProgramResult.Failure(failure.kind, failure.message, limits.describe(failure.kind), logs)
+        ProgramResult.Failure(failure.kind, failure.message, limits.describe(failure.kind), logs, calls)
     }
 }
 
@@ -331,7 +345,8 @@ private fun describe(tools: List<ToolDescriptor>): String =
         tools.forEach { tool -> appendLine(tool.signature()) }
         append(
             "Write one program for the whole task, running independent calls together with `Promise.all`. " +
-                "A tool's error is thrown in the program. `console.log` output is returned too.",
+                "A tool's error is thrown in the program. `console.log` output is returned too, even if the program " +
+                "fails; a failed program's result also lists the tool calls that completed before it failed.",
         )
     }
 

@@ -19,14 +19,20 @@ import ai.koog.prompt.llm.LLMProvider
 import ai.koog.prompt.llm.LLModel
 import ai.koog.prompt.message.MessagePart
 import ai.koog.utils.io.use
+import dev.alessandrojcm.codemode.durable.CallResult
 import dev.alessandrojcm.codemode.durable.DurableCodeMode
 import dev.alessandrojcm.codemode.durable.DurableProgramRun
 import dev.alessandrojcm.codemode.durable.InMemoryJournalStore
+import dev.alessandrojcm.codemode.durable.JournalHeader
+import dev.alessandrojcm.codemode.durable.JournalRecord
 import dev.alessandrojcm.codemode.durable.ProgramRunReport
+import dev.alessandrojcm.codemode.durable.programHash
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonPrimitive
 import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -53,6 +59,8 @@ private val model =
 private data class Count(
     val n: Int,
 )
+
+private fun json(text: String): JsonElement = Json.parseToJsonElement(text)
 
 /** What one agent run showed of its `run_code` call. */
 private class Observed {
@@ -212,6 +220,56 @@ class ProgramResultTest {
         }
 
     @Test
+    fun `a failed program lists the calls that completed, failed ones included, and the LLM reads them`() =
+        runTest {
+            val program =
+                """
+                await tools.plus({ a: 1, b: 2 })
+                try { await tools.divide({ a: 1, b: 0 }) } catch (e) {}
+                console.log('nearly done')
+                throw new Error('boom')
+                """.trimIndent()
+            val observed = observe(program)
+
+            val failure = assertFailed(observed, "ExecutionFailure")
+            val (plus, divide) = failure.calls
+            assertEquals(ProgramResult.Call("plus", Json.parseToJsonElement("""{"a":1,"b":2}"""), json("3.0")), plus)
+            assertEquals("divide", divide.tool)
+            assertNull(divide.result)
+            assertTrue(checkNotNull(divide.error).contains("Division by zero"), divide.error)
+            val listed =
+                """
+                2 tool calls completed before the failure, and their effects took place; reuse their results instead of calling again:
+                tools.plus({"a":1,"b":2}) returned 3.0
+                tools.divide({"a":1,"b":0}) threw: ${divide.error}
+
+                console output:
+                nearly done
+                """.trimIndent()
+            assertTrue(observed.text.endsWith(listed), observed.text)
+        }
+
+    @Test
+    fun `the calls a failed program lists are cut to a size the LLM can read`() {
+        val calls =
+            List(200) { i ->
+                ProgramResult.Call("fetch", json("""{"page":$i}"""), result = JsonPrimitive("x".repeat(i * 10)))
+            }
+        val text = ProgramResult.Failure("ExecutionFailure", "Error: boom", calls = calls).render()
+
+        val lines = text.lines()
+        assertTrue(lines[2].startsWith("200 tool calls completed"), lines[2])
+        val omitted = checkNotNull(Regex("""\((\d+) earlier not shown\)""").find(lines[2])).groupValues[1].toInt()
+        val shown = lines.drop(3)
+        assertEquals(200 - omitted, shown.size)
+        val latest = """tools.fetch({"page":199}) returned "xxx"""
+        assertTrue(shown.last().startsWith(latest), "the latest call is shown")
+        assertTrue(shown.all { it.length <= ProgramResult.MAX_RENDERED_CALL_CHARS }, "each call is cut")
+        assertTrue(shown.last().endsWith("…"))
+        assertTrue(shown.sumOf { it.length + 1 } <= ProgramResult.MAX_RENDERED_CALLS_CHARS + 1, "${text.length}")
+    }
+
+    @Test
     fun `a program's value reaches the strategy as JSON though it logged, and the LLM reads what it did before`() =
         runTest {
             val observed = observe("console.log('checked', 3); return { n: 3 }")
@@ -265,6 +323,28 @@ class ProgramResultTest {
 
             assertEquals(first.result, second.result)
             assertEquals(1, environment.calls.size, "the second attempt returned the recorded result")
+            assertEquals(listOf("plus"), second.result.calls.map { it.tool }, "with the calls it recorded")
+        }
+
+    @Test
+    fun `a durable run that failed after a replay lists its replayed calls with its live ones`() =
+        runTest {
+            val store = InMemoryJournalStore()
+            val environment = RecordingEnvironment(Arithmetic())
+            val tools = Arithmetic().asTools().map { it.descriptor }
+            val program = "await tools.plus({ a: 1, b: 2 })\nawait tools.plus({ a: 2, b: 2 })\nthrow new Error('boom')"
+            // The journal of an execution that died after the first call.
+            val header = JournalHeader("run", programHash(program, tools), seed = 1, startEpochMs = 0)
+            val epoch = store.acquire(header, epoch = null).epoch
+            store.append("run", epoch, JournalRecord(0, 0, "plus", """{"a":1,"b":2}""", CallResult.Success("3.0")))
+
+            val failure =
+                withContext(CodeModeEnvironment(environment) + DurableProgramRun(store, "run")) {
+                    assertFailsWith<ProgramFailureException> { CodeModeTool(tools).execute(CodeModeTool.Args(program)) }
+                }.result
+
+            assertEquals(1, environment.calls.size, "only the second call ran")
+            assertEquals(listOf(json("3.0"), json("4.0")), failure.calls.map { it.result })
         }
 
     @Test

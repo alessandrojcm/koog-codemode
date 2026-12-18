@@ -40,7 +40,8 @@ agent again. Cancelling `run`'s caller stops waiting and leaves the session runn
   and a session id is never reused (`REJECT_DUPLICATE`). A session that failed stays failed. Resetting a session's
   workflow from Temporal's UI or CLI would start attempt numbers at 1 again, so it is not supported. The same happens
   once the namespace's retention period has removed a closed session's workflow: running that session id again starts
-  at attempt 1, and a journal kept from its earlier attempts fences it out. Rerun a session under a new session id.
+  at attempt 1, and a journal kept from its earlier attempts fences it out. Rerun a session under a new session id, or
+  abandon and delete its runs with `DurableRuns` first (see the main README's "After a supervisor gives up").
 - `FencedOutException`, `ProgramMismatchException` and `ReplayDivergedException` end a session at once, as do the
   exception types in `SessionRetryPolicy.nonRetryableExceptions`. `run` then throws `SupervisedSessionFailedException`.
 

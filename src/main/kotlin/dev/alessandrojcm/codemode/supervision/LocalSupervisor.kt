@@ -33,7 +33,9 @@ import kotlin.coroutines.cancellation.CancellationException
  * [run] calls for a running session attach to it, whatever input they pass, and get its output or failure. A
  * completed session's output stays in memory, encoded with its agent's [SupervisedAgent.output], and later [run] calls
  * return it decoded, without running the agent. A session the supervisor gave up on is forgotten, apart from its
- * attempt numbers: a later [run] starts it again. A session id belongs to one agent: [run] with another agent's
+ * attempt numbers: a later [run] starts it again, and its program runs resume from their journals, which the
+ * supervisor leaves as they are. [DurableRuns][dev.alessandrojcm.codemode.durable.DurableRuns] inspects, abandons and
+ * deletes them. A session id belongs to one agent: [run] with another agent's
  * [SupervisedAgent.name] throws [IllegalArgumentException].
  *
  * Cancelling a [run] caller stops it waiting; the session keeps running in [scope]. Cancelling [scope] cancels every

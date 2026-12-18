@@ -58,7 +58,9 @@ A record reads as `{"seq":0,"callId":2,"tool":"plus","args":"{\"a\":1}","success
 The arguments and the result are kept as strings, so they read back byte for byte. Inspect a run with
 `redis-cli HGETALL 'codemode:{session-1:call-1}:run'` and `LRANGE 'codemode:{session-1:call-1}:records' 0 -1`.
 
-Nothing expires. Journals stay until you delete them, and a finished run's snapshots are deleted by the library.
+Nothing expires. Journals stay until you delete them (`RedisJournalStore.delete`, or the library's `DurableRuns`), and a
+finished run's snapshots are deleted by the library. `runIds` finds runs with `SCAN`, matching the run hashes of the
+prefix, so it walks the whole keyspace: use it for operations, not on a hot path.
 
 ## Fencing and atomicity
 
@@ -72,6 +74,7 @@ which Redis runs atomically, so an epoch check and the write it guards can't be 
 - `finish.lua` checks the epoch and that the run is unfinished, then sets `output`.
 - `read.lua` (`flags=no-writes`) returns the same view as `acquire`, so a read is one consistent snapshot. It also
   runs on a replica.
+- `delete.lua` checks that the run has finished, then deletes its hash, records and index.
 - `snapshot-put.lua` replaces a build's snapshot only with one that has more delivered results.
 
 Why scripts and not `MULTI`/`WATCH`:
@@ -104,7 +107,7 @@ next depends on its configuration:
 - Replication is asynchronous. A failover to a replica that hadn't received a write loses it, epoch raises included.
   Two nodes could then hold the same epoch, which is the one thing fencing must prevent.
 
-`RedisJournalStore(connection, prefix, durability)` can wait after every acquire, append and finish:
+`RedisJournalStore(connection, prefix, durability)` can wait after every acquire, append, finish and delete:
 
 | `durability` | Waits with | Returns once | Cost measured in the tests |
 | --- | --- | --- | --- |

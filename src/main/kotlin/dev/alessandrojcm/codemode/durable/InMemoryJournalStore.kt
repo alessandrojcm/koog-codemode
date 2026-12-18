@@ -2,7 +2,8 @@ package dev.alessandrojcm.codemode.durable
 
 /**
  * A [JournalStore] in this process's memory, the default: program runs survive a crashed or cancelled run within the
- * process, with no other infrastructure, and are lost with the process.
+ * process, with no other infrastructure, and are lost with the process. It keeps every journal until [delete] removes
+ * it; [DurableRuns.deleteFinished] removes the finished ones in bulk.
  */
 public class InMemoryJournalStore : JournalStore {
     private val journals = mutableMapOf<String, Journal>()
@@ -47,6 +48,18 @@ public class InMemoryJournalStore : JournalStore {
         }
 
     override suspend fun read(runId: String): Journal? = synchronized(lock) { journals[runId] }
+
+    override suspend fun runIds(prefix: String): List<String> =
+        synchronized(lock) { journals.keys.filter { it.startsWith(prefix) } }
+
+    override suspend fun delete(runId: String): Boolean =
+        synchronized(lock) {
+            val journal = journals[runId] ?: return false
+            val _ =
+                checkNotNull(journal.output) { "Program run $runId has not finished; abandon it before deleting it" }
+            val _ = journals.remove(runId)
+            true
+        }
 
     /** [runId]'s journal, if [epoch] may still write to it. */
     private fun owned(

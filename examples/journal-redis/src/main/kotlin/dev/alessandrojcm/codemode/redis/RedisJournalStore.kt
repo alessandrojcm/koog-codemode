@@ -5,10 +5,13 @@ import dev.alessandrojcm.codemode.durable.Journal
 import dev.alessandrojcm.codemode.durable.JournalHeader
 import dev.alessandrojcm.codemode.durable.JournalRecord
 import dev.alessandrojcm.codemode.durable.JournalStore
+import io.lettuce.core.ScanArgs
 import io.lettuce.core.ScriptOutputType
 import io.lettuce.core.api.StatefulRedisConnection
+import io.lettuce.core.api.async.RedisAsyncCommands
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.future.await
 
 /**
  * A [JournalStore] in Redis, through Lettuce: the journals of durable program runs, shared by every node whose store
@@ -40,6 +43,10 @@ import kotlinx.coroutines.Dispatchers
  *   and pushes the record.
  * - [finish] checks the epoch and that the run is unfinished, then sets the output.
  * - [read] returns the same view as [acquire], from one script, so it is one consistent snapshot.
+ * - [delete] checks that the run has finished, then deletes its three keys.
+ *
+ * [runIds] walks the keyspace with `SCAN`, matching the run hashes of the prefix, so it visits every key in the
+ * database: it is for operators, not for a hot path. A run created or deleted while it scans may or may not be listed.
  *
  * Every check comes before the script's first write, because Redis doesn't roll back a script that fails half-way;
  * the scripts also check the keys' types first, so a key holding something else fails the script before it writes.
@@ -55,9 +62,9 @@ import kotlinx.coroutines.Dispatchers
  *
  * By default a write returns once the primary has applied it, which is durable only if Redis is configured so
  * (`appendonly yes`, `appendfsync always`); [RedisDurability] explains the trade-offs. With [durability]
- * [RedisDurability.Fsynced] or [RedisDurability.Replicated], each acquire, append and finish then waits with `WAITAOF`
- * or `WAIT`. Those commands block the connection until they return, holding up every command queued behind them on
- * it, so give a store that waits a connection of its own.
+ * [RedisDurability.Fsynced] or [RedisDurability.Replicated], each acquire, append, finish and delete then waits with
+ * `WAITAOF` or `WAIT`. Those commands block the connection until they return, holding up every command queued behind
+ * them on it, so give a store that waits a connection of its own.
  *
  * ## Threads
  *
@@ -110,6 +117,37 @@ public class RedisJournalStore(
     ): Unit = offEventLoop(dispatcher) { finishRun(runId, epoch, output) }
 
     override suspend fun read(runId: String): Journal? = offEventLoop(dispatcher) { readJournal(runId) }
+
+    override suspend fun runIds(prefix: String): List<String> =
+        offEventLoop(dispatcher) { commands.runIds(keys, prefix) }
+
+    override suspend fun delete(runId: String): Boolean =
+        offEventLoop(dispatcher) {
+            val reply =
+                RedisScript.DELETE.run<List<Any?>>(
+                    commands,
+                    ScriptOutputType.MULTI,
+                    arrayOf(keys.run(runId), keys.records(runId), keys.index(runId)),
+                )
+            when (val status = reply.text(0)) {
+                OK -> {
+                    commands.awaitDurable(durability)
+                    true
+                }
+
+                MISSING -> {
+                    false
+                }
+
+                RUNNING -> {
+                    error("Program run $runId has not finished; abandon it before deleting it")
+                }
+
+                else -> {
+                    error("Unexpected reply '$status' from the delete script")
+                }
+            }
+        }
 
     private suspend fun acquireRun(
         header: JournalHeader,
@@ -231,6 +269,7 @@ public class RedisJournalStore(
         private const val MISSING = "missing"
         private const val FENCED = "fenced"
         private const val FINISHED = "finished"
+        private const val RUNNING = "running"
         private const val DUPLICATE_SEQ = "duplicate-seq"
         private const val DUPLICATE_CALL = "duplicate-call"
 
@@ -243,4 +282,23 @@ public class RedisJournalStore(
         private const val OUTPUT = 6
         private const val FIRST_RECORD = 7
     }
+}
+
+/** How many keys `SCAN` looks at per call. */
+private const val SCAN_COUNT = 1_000L
+
+/** The ids of [keys]' runs that start with [prefix], from a `SCAN` of the keyspace for their run hashes. */
+private suspend fun RedisAsyncCommands<ByteArray, ByteArray>.runIds(
+    keys: RedisKeys,
+    prefix: String,
+): List<String> {
+    val matching = ScanArgs.Builder.matches(keys.runsStartingWith(prefix)).limit(SCAN_COUNT)
+    val found = mutableSetOf<String>()
+    var cursor = scan(matching).await()
+    cursor.keys.mapNotNullTo(found, keys::runIdOf)
+    while (!cursor.isFinished) {
+        cursor = scan(cursor, matching).await()
+        cursor.keys.mapNotNullTo(found, keys::runIdOf)
+    }
+    return found.toList()
 }
