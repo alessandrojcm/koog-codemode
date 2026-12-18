@@ -4,16 +4,20 @@ import ai.koog.agents.core.dsl.extension.ReceivedToolResults
 import ai.koog.agents.core.environment.ReceivedToolResult
 import ai.koog.serialization.JSONElement
 import ai.koog.serialization.kotlinx.toKotlinxJsonElement
+import dev.alessandrojcm.codemode.durable.CallResult
 import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.serializer
 
 /**
- * How a [CodeModeTool.NAME] program ended: its completion value, or the error that ended it, with what it logged.
+ * How a [CodeModeTool.NAME] program ended: its completion value, or the error that ended it, with what it logged and,
+ * for an error, the tool calls that completed before it.
  *
  * It is the [CodeModeTool]'s result, and Koog's `ReceivedToolResult.result` for a [CodeModeTool.NAME] call holds it as
  * JSON, failed or not; read it back with [programResult]. The LLM reads it as the text [render] gives.
@@ -24,8 +28,14 @@ public sealed interface ProgramResult {
     public val logs: List<String>
 
     /**
-     * What the LLM reads: the value as JSON, or `<kind>: <message>` and, for a limit, a `Limit:` line naming it; then,
-     * if the program logged anything, a blank line, `console output:` and the logged lines.
+     * What the LLM reads: the value as JSON, or `<kind>: <message>` and, for a limit, a `Limit:` line naming it, then
+     * the [completed calls][Failure.calls], if any, after a blank line; then, if the program logged anything, a blank
+     * line, `console output:` and the logged lines.
+     *
+     * The completed calls are listed one per line, as `tools.<name>(<args>) returned <result>` or
+     * `tools.<name>(<args>) threw: <message>`, each cut to [MAX_RENDERED_CALL_CHARS] characters, and together to about
+     * [MAX_RENDERED_CALLS_CHARS]: when they don't all fit, the latest that do are listed, and the text says how many
+     * earlier ones it leaves out.
      */
     public fun render(): String =
         buildString {
@@ -37,6 +47,7 @@ public sealed interface ProgramResult {
                 is Failure -> {
                     append(result.kind).append(": ").append(result.message)
                     result.limit?.let { append("\nLimit: ").append(it).append('.') }
+                    renderCalls(result.calls)
                 }
             }
             if (logs.isNotEmpty()) {
@@ -57,13 +68,17 @@ public sealed interface ProgramResult {
 
     /**
      * The program failed: it didn't parse, threw an exception it didn't catch, went over one of the [CodeModeLimits],
-     * or was aborted.
+     * or was aborted. Its [calls] say what it had done by then, so that a rewritten program needn't do it again.
      *
      * @property kind psychoscript's error kind: `ParseError`, `ExecutionFailure` for an uncaught exception, a limit's
      *   kind such as `TimeoutExceeded` or `ToolCallLimitExceeded` (see [CodeModeLimits]), or `Aborted`, among others.
      * @property message the error's message, such as `TypeError: tools.compare is not a function.`.
      * @property limit for a limit's kind, the limit and its value as the LLM reads them, such as
      *   `maxToolCalls = 3 per program`; `null` otherwise.
+     * @property calls the tool calls that completed before the program ended, in the order they completed: each tool
+     *   ran, and its effects took place, whether or not the program got to use its result. A call still running when
+     *   the program failed is not among them. For a durable run they are its journal's records, including those it
+     *   replayed.
      */
     @SerialName("failure")
     @Serializable
@@ -72,9 +87,43 @@ public sealed interface ProgramResult {
         val message: String,
         val limit: String? = null,
         override val logs: List<String> = emptyList(),
+        val calls: List<Call> = emptyList(),
     ) : ProgramResult
 
+    /**
+     * A tool call a program made that completed: the tool's [result] as JSON, or the [error] the program saw thrown.
+     *
+     * @property tool the tool's name.
+     * @property args the arguments the program passed, as JSON.
+     * @property result the tool's result, `null` if it failed.
+     * @property error what the program saw thrown when the tool failed (what Koog would tell the LLM); `null` if it
+     *   succeeded.
+     */
+    @Serializable
+    public data class Call(
+        val tool: String,
+        val args: JsonElement,
+        val result: JsonElement? = null,
+        val error: String? = null,
+    ) {
+        /** The call as [render] lists it: `tools.<tool>(<args>) returned <result>`, or `… threw: <error>`. */
+        override fun toString(): String =
+            if (error ==
+                null
+            ) {
+                "tools.$tool($args) returned ${result ?: JsonNull}"
+            } else {
+                "tools.$tool($args) threw: $error"
+            }
+    }
+
     public companion object {
+        /** The longest a [completed call][Failure.calls] is in [render]'s text, in characters. */
+        public const val MAX_RENDERED_CALL_CHARS: Int = 300
+
+        /** About the most characters [render] spends on [completed calls][Failure.calls]. */
+        public const val MAX_RENDERED_CALLS_CHARS: Int = 4_000
+
         /**
          * The [ProgramResult] a [CodeModeTool.NAME] call's result holds as JSON: Koog's `ReceivedToolResult.result`,
          * or the `toolResult` Koog's `onToolCallCompleted` event carries.
@@ -83,6 +132,29 @@ public sealed interface ProgramResult {
             programResultJson.decodeFromJsonElement(serializer(), toolResult.toKotlinxJsonElement())
     }
 }
+
+/** Lists [calls] as [ProgramResult.render] does, after a blank line; nothing if there are none. */
+private fun StringBuilder.renderCalls(calls: List<ProgramResult.Call>) {
+    if (calls.isEmpty()) return
+    // The latest calls that fit: the program had got furthest there.
+    val shown = ArrayDeque<String>()
+    var used = 0
+    for (call in calls.asReversed()) {
+        val line = call.toString().truncated(ProgramResult.MAX_RENDERED_CALL_CHARS)
+        if (used + line.length > ProgramResult.MAX_RENDERED_CALLS_CHARS) break
+        shown.addFirst(line)
+        used += line.length + 1
+    }
+    val omitted = calls.size - shown.size
+    append("\n\n")
+    append(calls.size).append(if (calls.size == 1) " tool call" else " tool calls")
+    append(" completed before the failure, and their effects took place; reuse their results instead of calling again")
+    if (omitted > 0) append(" (").append(omitted).append(" earlier not shown)")
+    append(':')
+    shown.forEach { append('\n').append(it) }
+}
+
+private fun String.truncated(max: Int): String = if (length <= max) this else take(max - 1) + "…"
 
 /**
  * Thrown by [CodeModeTool] when its program failed, so that Koog reports the [CodeModeTool.NAME] call as failed: its
@@ -96,6 +168,31 @@ public class ProgramFailureException(
 
 /** The JSON a [ProgramResult] is kept in: in a tool result, and in a durable run's journal. */
 internal val programResultJson: Json = Json { ignoreUnknownKeys = true }
+
+/** A completed call to [tool] with [argsJson], as [ProgramResult.Failure.calls] lists it. */
+internal fun completedCall(
+    tool: String,
+    argsJson: String,
+    result: CallResult,
+): ProgramResult.Call =
+    when (result) {
+        is CallResult.Success -> {
+            ProgramResult
+                .Call(tool, parseJsonOrText(argsJson), result = parseJsonOrText(result.json))
+        }
+
+        is CallResult.Failure -> {
+            ProgramResult.Call(tool, parseJsonOrText(argsJson), error = result.message)
+        }
+    }
+
+/** [text] as JSON, or as a JSON string if it isn't JSON: a journal written by hand may hold anything. */
+private fun parseJsonOrText(text: String): JsonElement =
+    try {
+        Json.parseToJsonElement(text)
+    } catch (_: SerializationException) {
+        JsonPrimitive(text)
+    }
 
 internal fun ProgramResult.toJson(): JsonElement =
     programResultJson.encodeToJsonElement(ProgramResult.serializer(), this)

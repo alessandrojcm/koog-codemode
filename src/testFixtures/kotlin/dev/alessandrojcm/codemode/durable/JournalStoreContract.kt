@@ -224,4 +224,80 @@ abstract class JournalStoreContract(
             assertEquals(expected, store.read("run-1")?.records)
             assertEquals(old + 1, newEpoch)
         }
+
+    @Test
+    fun `runIds lists the runs whose id starts with the prefix`() =
+        runTest {
+            val store = newStore()
+            val ids = listOf("s1:a", "s1:b", "s10:a", "s2:a")
+            ids.forEach { val _ = store.acquire(header(it), epoch = null) }
+
+            assertEquals(setOf("s1:a", "s1:b"), store.runIds("s1:").toSet())
+            assertEquals(setOf("s1:a", "s1:b", "s10:a"), store.runIds("s1").toSet())
+            assertEquals(ids.toSet(), store.runIds("").toSet())
+            assertEquals(listOf("s1:a"), store.runIds("s1:a"))
+            assertEquals(emptyList(), store.runIds("s3:"))
+        }
+
+    @Test
+    fun `runIds treats no character of the prefix as a wildcard`() =
+        runTest {
+            val store = newStore()
+            val ids = listOf("a_b", "axb", "a%b", "a*b", "a?b", "a[b]", "a\\b", "a{b}", "a%7Bb")
+            ids.forEach { val _ = store.acquire(header(it), epoch = null) }
+
+            ids.forEach { id -> assertEquals(listOf(id), store.runIds(id), "runIds(\"$id\")") }
+            assertEquals(listOf("a%b"), store.runIds("a%b"))
+            assertEquals(listOf("a{b}"), store.runIds("a{"))
+        }
+
+    @Test
+    fun `delete removes a finished run, which can then start again at epoch 1`() =
+        runTest {
+            val store = newStore()
+            val epoch = store.acquire(header(), epoch = 4).epoch
+            store.append("run-1", epoch, record(0))
+            store.finish("run-1", epoch, "done")
+
+            assertEquals(true, store.delete("run-1"))
+
+            assertNull(store.read("run-1"))
+            assertEquals(emptyList(), store.runIds(""))
+            val _ = assertFailsWith<IllegalStateException> { store.append("run-1", epoch, record(1)) }
+            val again = store.acquire(header().copy(seed = 7), epoch = null)
+            assertEquals(Journal(header().copy(seed = 7), epoch = 1, records = emptyList(), output = null), again)
+            store.append("run-1", again.epoch, record(0, callId = 3))
+            assertEquals(listOf(record(0, callId = 3)), store.read("run-1")?.records)
+        }
+
+    @Test
+    fun `delete refuses a run that has not finished, and reports a run with no journal`() =
+        runTest {
+            val store = newStore()
+            val epoch = store.acquire(header(), epoch = null).epoch
+            store.append("run-1", epoch, record(0))
+
+            val _ = assertFailsWith<IllegalStateException> { store.delete("run-1") }
+            assertEquals(false, store.delete("missing"))
+
+            assertEquals(Journal(header(), epoch, listOf(record(0)), output = null), store.read("run-1"))
+            store.append("run-1", epoch, record(1))
+        }
+
+    @Test
+    fun `delete leaves other runs alone`() =
+        runTest {
+            val store = newStore()
+            listOf("s:1", "s:10", "s:2").forEach { runId ->
+                val epoch = store.acquire(header(runId), epoch = null).epoch
+                store.append(runId, epoch, record(0))
+                store.finish(runId, epoch, "done $runId")
+            }
+
+            assertEquals(true, store.delete("s:1"))
+
+            assertEquals(setOf("s:10", "s:2"), store.runIds("s:").toSet())
+            assertEquals(Journal(header("s:10"), 1, listOf(record(0)), "done s:10"), store.read("s:10"))
+            assertEquals(Journal(header("s:2"), 1, listOf(record(0)), "done s:2"), store.read("s:2"))
+        }
 }

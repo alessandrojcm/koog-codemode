@@ -43,6 +43,7 @@ internal class RedisScript(
         val READ = RedisScript("read")
         val APPEND = RedisScript("append")
         val FINISH = RedisScript("finish")
+        val DELETE = RedisScript("delete")
         val SNAPSHOT_PUT = RedisScript("snapshot-put")
     }
 }

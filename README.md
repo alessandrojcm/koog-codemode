@@ -49,22 +49,44 @@ val agentStrategy = strategy<String, String>("code-mode") {
 `run_code` only works inside `nodeExecuteToolsInCodeMode`; anywhere else it throws. Programs call tools as
 `await tools.<name>({ ...args })`. They get back the tool's result as a value, and a failed call is thrown as an
 `Error` carrying the message Koog would give the LLM. The program's completion value goes back to the LLM as JSON,
-followed by anything it wrote with `console.log`.
+followed by anything it wrote with `console.log`. If the program fails, its `console.log` output still goes back, after
+the error and the tool calls that completed before it.
 
 ### Program results
 
 `run_code`'s result is a `ProgramResult`: `ProgramResult.Success` with the program's value as a `JsonElement`, or
 `ProgramResult.Failure` with the error's `kind` (such as `ParseError`, `ExecutionFailure` or `TimeoutExceeded`), its
-`message` and, for a limit, the `limit` it went over; both carry the `logs`. The LLM reads it as text:
+`message`, for a limit, the `limit` it went over, and the `calls` that completed before it failed; both carry the
+`logs`. The LLM reads it as text:
 
 | Program | What the LLM reads | `isError` | Koog event |
 |---|---|---|---|
 | Returns a value | `{"n":3}`, then `console output:` and the logged lines, if any | `false` | `onToolCallCompleted` |
-| Fails | `ExecutionFailure: Error: boom` (kind and message), a `Limit: …` line for a limit, then any console output | `true` | `onToolCallFailed` |
+| Fails | `ExecutionFailure: Error: boom` (kind and message), a `Limit: …` line for a limit, the completed calls, then any console output | `true` | `onToolCallFailed` |
 
 A program that didn't parse, threw an exception it didn't catch, or went over a limit is a failed tool call. Koog's
 `onToolCallFailed` gets a `ProgramFailureException`, whose `result` is the `ProgramResult.Failure`; the LLM reads the
 same text it would for a success, with `isError = true`. A tool failure the program catches is not a failure.
+
+A failed program's tool calls have taken effect, so the LLM reads them with the error, one per line, so that its next
+program can reuse their results instead of making them again:
+
+```text
+ExecutionFailure: TypeError: tools.propose is not a function. …
+
+7 tool calls completed before the failure, and their effects took place; reuse their results instead of calling again:
+tools.greaterThan({"value":50}) returned "NO"
+tools.greaterThan({"value":25}) returned "YES"
+…
+```
+
+`ProgramResult.Failure.calls` holds each one, as `ProgramResult.Call(tool, args, result)` or, for a call that failed,
+`error`: every call whose tool returned before the program ended, in that order, whether or not the program used its
+result; a call still running when it failed is not among them. In the text each call is cut to 300 characters and the
+list to about 4,000 (`MAX_RENDERED_CALL_CHARS`, `MAX_RENDERED_CALLS_CHARS`); when they don't all fit, the latest are
+listed, with how many earlier ones are left out. A durable run's failure lists its journal's records, so a replay lists
+the same calls as the execution it recovers. A program can also log its progress with `console.log`, which survives a
+failure too.
 
 A strategy reads the result from the node's output without asking the LLM again or parsing its text:
 
@@ -133,7 +155,8 @@ Durable code mode makes a program run recoverable instead.
   with the same result.
 
 `FencedOutException`, `ProgramMismatchException` and `ReplayDivergedException` stop the agent run instead of reaching
-the LLM, and the supervisors don't retry them; a journal store's own errors also stop it, and are retried. Each
+the LLM, and the supervisors don't retry them; a journal store's own errors also stop it, and are retried. See
+[After a supervisor gives up](#after-a-supervisor-gives-up) for what to do with such a session. Each
 execution of a durable run reports what it replayed, ran live, or resumed from a snapshot as a `ProgramRunReport`,
 through `DurableCodeMode`'s `onProgramRun`; `ProgramRunSpanAdapter` puts it on the `run_code` span.
 
@@ -191,11 +214,52 @@ val answer = TemporalSupervisor(client, taskQueue = "agents").run(planner, "orde
 [`examples/durable`](examples/durable) does this end to end and tests a failover between two workers. See also the
 READMEs of [`jdbc`](jdbc/README.md) and [`temporal`](temporal/README.md).
 
+### After a supervisor gives up
+
+A supervisor that gives up on a session (`SupervisedSessionFailedException`) leaves the session's journals as they
+were. `DurableRuns(journal, snapshots)`, given the stores the agents use, inspects and cleans them up:
+
+```kotlin
+val runs = DurableRuns(journals, snapshotStore)
+runs.runsOf("order-42").forEach { run -> println("${run.runId}: ${run.journal.records.size} calls, ${run.result}") }
+runs.abandon("order-42:call-1", "The order system is down; tell the user.")
+runs.delete("order-42:call-1") // a finished or abandoned run only
+runs.deleteFinished(startedBefore = Clock.System.now() - 30.days) // retention
+```
+
+- `runsOf(sessionId)` lists the session's runs: each `DurableRun` has the `journal` (epoch, records, header) and, once
+  finished, the `result`.
+- `abandon(runId, reason)` ends an unfinished run. It takes the run's next epoch, which fences out an owner still
+  running it, and records a `ProgramResult.Failure` of kind `Abandoned` with `reason` and the journal's calls. Running
+  the session again then gives the LLM that failure for the program, instead of replaying it, and the LLM can write a
+  new program for what is left. It also deletes the run's snapshots.
+- `delete(runId)` deletes a finished or abandoned run's journal and snapshots. Running the session again then runs that
+  program from the start, at epoch 1, making its calls again. A run that hasn't finished can't be deleted: abandon it
+  first.
+- `deleteFinished(startedBefore, sessionId)` deletes the finished runs that started before a time, of one session or
+  all. Nothing else removes journals: `InMemoryJournalStore` keeps them for as long as the process lives, and the JDBC
+  and Redis stores keep them for good.
+
+What to do depends on why the last attempt failed:
+
+| Last failure | What it means | What to do |
+|---|---|---|
+| A retryable failure, after `maxAttempts` | The journal is intact | Run the session again: it resumes. Or abandon the run, so that the LLM moves on |
+| `ReplayDivergedException` | The program or its tools changed, or the program isn't deterministic | Abandon the run, so that the LLM reads it as failed and moves on; or abandon and delete it, to run the program again from the start |
+| `ProgramMismatchException` | Another program, or other tool schemas, under a journaled run id | Abandon and delete the run, so that the new program gets a journal of its own; abandoning alone doesn't help, since the program is checked first |
+| `FencedOutException` | Another owner took the run over, or, with `TemporalSupervisor`, attempt numbers started again at 1 | With `LocalSupervisor`, let the other owner finish, or run the session again. With `TemporalSupervisor`, rerun under a new session id, or abandon and delete the session's runs and run it again |
+
+Abandoning takes the run's next epoch, so with `TemporalSupervisor`, which acquires with its attempt numbers, only
+abandon runs of a session it has given up on. Deleting a run forgets its epochs: delete only runs whose supervisor has
+stopped, since an owner still running the old run could otherwise write to a new run under the same id.
+
 ### Extension points
 
-- `JournalStore`: `acquire`, `append`, `finish` and `read`. It needs one capability, a conditional write that rejects
-  an append at an old epoch. `InMemoryJournalStore` and `JdbcJournalStore` implement it, and
-  [`examples/journal-redis`](examples/journal-redis) shows how to write one, on Redis.
+- `JournalStore`: `acquire`, `append`, `finish` and `read`, plus `runIds` and `delete` for `DurableRuns`. It needs one
+  capability, a conditional write that rejects an append at an old epoch. `InMemoryJournalStore` and
+  `JdbcJournalStore` implement it, and [`examples/journal-redis`](examples/journal-redis) shows how to write one, on
+  Redis. `runIds` and `delete` default to throwing `UnsupportedOperationException`, so a store written before them
+  still compiles, but can't be cleaned up.
 - `SnapshotStore`: `put`, `latest` and `delete`, with no fencing. `InMemorySnapshotStore` and `JdbcSnapshotStore`
   implement it.
 - `Supervisor`: runs a session's attempts until one completes, each with an `Attempt(sessionId, number, epoch)` in its
@@ -217,7 +281,8 @@ its workers before any session starts.
   wouldn't be stable.
 - Resetting a session's Temporal workflow restarts its attempt numbers, and with them its epochs, at 1. It is not
   supported. Likewise, once Temporal's retention period has removed a closed session's workflow, running that session
-  id again starts at attempt 1 and is fenced out by its old journal. Rerun a session under a new session id.
+  id again starts at attempt 1 and is fenced out by its old journal. Rerun a session under a new session id, or delete
+  its runs first (see [After a supervisor gives up](#after-a-supervisor-gives-up)).
 - While a recovering run replays, its computation runs on the thread polling it rather than psychoscript's worker
   thread, so a replay that stalls (waits for a result whose call the program never makes) can be detected and fails
   with `ReplayDivergedException` instead of hanging. That lasts until every journaled result is delivered, or, with

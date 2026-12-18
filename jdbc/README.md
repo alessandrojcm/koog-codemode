@@ -27,7 +27,10 @@ The same statements for the default prefix are in the classpath resource
 
 ## Assumptions
 
-- PostgreSQL only: the stores use `ON CONFLICT`, `FOR UPDATE` in a CTE, `BYTEA` and advisory locks.
+- PostgreSQL 11 or later: the stores use `ON CONFLICT`, `FOR UPDATE` in a CTE, `BYTEA`, advisory locks and, to list
+  runs by prefix, `starts_with`.
+- Retention: journals stay until deleted. `JdbcJournalStore.delete` deletes a finished run's row, and its records with
+  it (`ON DELETE CASCADE`); the library's `DurableRuns` builds abandoning and retention on it.
 - Isolation: the stores run their own transactions at READ COMMITTED, whatever the pool's default. Fencing rests on
   row locks on `<prefix>runs`: every write locks the run's row with its epoch condition, and PostgreSQL rechecks the
   condition after waiting for a concurrent acquire.

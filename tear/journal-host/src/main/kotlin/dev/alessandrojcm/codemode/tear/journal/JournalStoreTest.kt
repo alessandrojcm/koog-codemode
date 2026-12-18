@@ -361,6 +361,18 @@ class JournalStoreTest(
             checkRound(w, run)
             checkRefusals(w, run)
         }
+        // runIds lists exactly the runs that have a journal; the observer reads at quiet, so nothing races it.
+        val listed =
+            journals[JournalNodes.LISTED]
+                ?.asArray
+                ?.items
+                ?.map { checkNotNull(it.asString) }
+        val existing = RUNS.filter { journals[it]?.let(View::of) != null }
+        assertCond(
+            listed == existing,
+            "runIds-lists-the-journals",
+            "runIds(\"r\") is $listed, the journals are $existing",
+        )
         w.state.outcomes
             .filter { it.first == w.step }
             .forEach { w.collect(it.second) }

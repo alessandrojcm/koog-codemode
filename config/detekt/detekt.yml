@@ -16,6 +16,9 @@ config:
 # The excludes are detekt's defaults plus '**/testFixtures/**'.
 complexity:
   TooManyFunctions:
+    # A store implements every operation of its interface (JournalStore has six); counting those overrides would make
+    # a complete implementation split itself to pass.
+    ignoreOverridden: true
     excludes: ['**/test/**', '**/testFixtures/**', '**/androidTest/**', '**/commonTest/**', '**/jvmTest/**', '**/androidUnitTest/**', '**/androidInstrumentedTest/**', '**/androidHostTest/**', '**/jsTest/**', '**/webTest/**', '**/iosTest/**']
 
 naming:

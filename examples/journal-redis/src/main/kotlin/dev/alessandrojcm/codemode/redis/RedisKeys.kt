@@ -28,10 +28,31 @@ internal class RedisKeys(
 
     fun snapshots(runId: String): ByteArray = key(runId, "snapshots")
 
+    /** A `SCAN` pattern matching the run hashes of the run ids that start with [runIdPrefix]. */
+    fun runsStartingWith(runIdPrefix: String): ByteArray = "${glob(prefix)}{${glob(tag(runIdPrefix))}*}:run".bytes()
+
+    /** The run id whose run hash is [key], if it is one of this prefix's run hashes. */
+    fun runIdOf(key: ByteArray): String? {
+        val text = key.decodeToString()
+        val start = "$prefix{"
+        val end = "}:run"
+        if (!text.startsWith(start) || !text.endsWith(end) || text.length < start.length + end.length) return null
+        return untag(text.substring(start.length, text.length - end.length))
+    }
+
     private fun key(
         runId: String,
         suffix: String,
     ): ByteArray = "$prefix{${tag(runId)}}:$suffix".encodeToByteArray()
+
+    /** [text] with the characters a `SCAN` pattern treats specially escaped, so each matches only itself. */
+    private fun glob(text: String): String = text.replace(Regex("""[\\*?\[\]^]"""), """\\$0""")
+
+    private fun untag(tag: String): String =
+        tag
+            .replace("%7D", "}")
+            .replace("%7B", "{")
+            .replace("%25", "%")
 
     private fun tag(runId: String): String =
         runId

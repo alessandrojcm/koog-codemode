@@ -171,11 +171,15 @@ class GuesserAgentTest {
                 }
 
             assertTrue(user.questions.get() < 8, "${user.questions.get()}")
-            assertEquals(
-                "TimeoutExceeded: Execution timed out after 300ms.\n" +
-                    "Limit: timeout = 300ms, wall-clock time with tool waits included.",
-                observed.resultsReadByLLM.first(),
-            )
+            val failure = observed.resultsReadByLLM.first()
+            val (error, limit, blank) = failure.lines()
+            assertEquals("TimeoutExceeded: Execution timed out after 300ms.", error)
+            assertEquals("Limit: timeout = 300ms, wall-clock time with tool waits included.", limit)
+            assertEquals("", blank)
+            // The questions answered before the timeout; the one it interrupted, if any, is not among them.
+            val asked = user.questions.get()
+            val answered = failure.lines().count { it.startsWith("tools.greaterThan(") }
+            assertTrue(answered in asked - 1..asked, failure)
         }
 
     /**
@@ -309,21 +313,29 @@ class GuesserAgentTest {
         }
 
     @Test
-    fun `a rewritten program asks the user every question again`() =
+    fun `a rewritten program reuses the answers the failed program got`() =
         runTest {
             val user = CountingUser(ScriptedGuesserUser(SECRET))
             val observed = Observed()
+            // What a model writes once it has read the failed program's answers: they leave one candidate, $SECRET.
+            val proposeOnly = """return (await tools.proposeNumber({ value: $SECRET })) === "YES" ? $SECRET : null"""
 
             val _ =
                 run(user, observed) { tool ->
                     mockLLMToolCall(tool, CodeModeTool.Args(SEARCH_WITH_TYPO)) onRequestEquals START_PROMPT
-                    mockLLMToolCall(tool, CodeModeTool.Args(searchProgram(DEFAULT_RANGE))) onRequestContains
-                        "is not a function"
+                    mockLLMToolCall(tool, CodeModeTool.Args(proposeOnly)) onRequestContains
+                        "completed before the failure"
                 }
 
-            // The failed program asked 7 questions and lost their answers; the LLM read only the error, so its next
-            // program starts the search over: 7 + 8 questions for a search of 8.
-            assertEquals(15, user.questions.get())
-            assertTrue(observed.resultsReadByLLM.first().startsWith("ExecutionFailure"), "${observed.resultsReadByLLM}")
+            // The failed program asked 7 questions, and the LLM read their answers with its error, so its next program
+            // asks only the last one: 8 questions, as many as one program that worked.
+            val failure = observed.resultsReadByLLM.first()
+            assertTrue(failure.startsWith("ExecutionFailure"), failure)
+            assertEquals(
+                7,
+                Regex("""tools\.greaterThan\(\{"value":\d+\}\) returned "(YES|NO)"""").findAll(failure).count(),
+            )
+            assertEquals(8, user.questions.get())
+            assertEquals("$SECRET", observed.resultsReadByLLM.last())
         }
 }
