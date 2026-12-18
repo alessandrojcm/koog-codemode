@@ -23,7 +23,8 @@ rootProject.name = "koog-codemode"
 include(":ffi")
 
 // The examples, built and tested with the library: the calculator, a tone-analysis fan-out, the number-guessing agent,
-// and durable code mode failing over between nodes.
+// Koog's CustomSubgraph example with its research subgraph in code mode, and durable code mode failing over between
+// nodes.
 include(":examples:calculator")
 include(":examples:tone")
 include(":examples:guesser")
@@ -32,6 +33,7 @@ include(":examples:durable")
 include(":examples:banking")
 // Koog's SubgraphWithTask project generator in code mode, with durable side effects.
 include(":examples:projectgen")
+include(":examples:custom-subgraph")
 // What the examples share: OpenCode Go for live runs.
 include(":examples:support")
 
