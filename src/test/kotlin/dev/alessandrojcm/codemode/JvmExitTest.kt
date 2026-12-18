@@ -43,7 +43,7 @@ suspend fun main(args: Array<String>) {
         withContext(durable) {
             codeMode.runForResult(program, RecordingEnvironment(probe))
         }
-    Path.of(args.single()).writeText((result as? ProgramResult.Failure)?.kind ?: result.render())
+    Path.of(args.single()).writeText((result as? ProgramResult.Failure)?.kind?.name ?: result.render())
 }
 
 class JvmExitTest {

@@ -65,7 +65,7 @@ One run of a supervised session by the **supervisor**, numbered from 1, carrying
 _Avoid_: retry, try
 
 **Abandoned run**:
-A **program run** an operator ended without finishing it: fenced out at a new **epoch** and recorded as failed with kind `Abandoned`, so its **replay** returns that failure instead of running the program.
+A **program run** an operator ended without finishing it: fenced out at a new **epoch** and recorded as failed with kind `ProgramFailureKind.ABANDONED`, so its **replay** returns that failure instead of running the program.
 _Avoid_: cancelled run, killed run
 
 **Snapshot**:

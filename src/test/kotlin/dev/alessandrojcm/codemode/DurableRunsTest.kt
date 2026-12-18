@@ -98,7 +98,7 @@ class DurableRunsTest {
             val abandoned = runs.runsOf("s").single()
             assertTrue(abandoned.abandoned)
             val failure = assertIs<ProgramResult.Failure>(execute("s:call-1"))
-            assertEquals(DurableRuns.ABANDONED, failure.kind)
+            assertEquals(ProgramFailureKind.ABANDONED, failure.kind)
             assertEquals("Stuck; start over.", failure.message)
             assertEquals(listOf("plus"), failure.calls.map { it.tool })
             assertEquals(abandoned.result, failure)
@@ -183,7 +183,7 @@ class DurableRunsTest {
 
             val failure = assertIs<ProgramResult.Failure>(execute("s:call-1", epoch = 2))
 
-            assertEquals(DurableRuns.ABANDONED, failure.kind)
+            assertEquals(ProgramFailureKind.ABANDONED, failure.kind)
             assertEquals(emptyList(), environment.calls.toList())
         }
 

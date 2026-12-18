@@ -1,5 +1,6 @@
 package dev.alessandrojcm.codemode.durable
 
+import dev.alessandrojcm.codemode.ProgramFailureKind
 import dev.alessandrojcm.codemode.ProgramResult
 import dev.alessandrojcm.codemode.completedCall
 import dev.alessandrojcm.codemode.toJson
@@ -11,9 +12,9 @@ import kotlin.time.Instant
  *
  * - [runsOf] lists a session's runs, with their journals and, once finished, their results.
  * - [abandon] ends a run that can't be recovered. It fences out the run's owner and records a
- *   [ProgramResult.Failure] of kind [ABANDONED] as its result, listing the calls its journal holds. Replaying the run,
- *   as the session's next agent run does, returns that failure to the LLM, which can write a new program for what is
- *   left, without running the old program again.
+ *   [ProgramResult.Failure] of kind [ProgramFailureKind.ABANDONED] as its result, listing the calls its journal holds.
+ *   Replaying the run, as the session's next agent run does, returns that failure to the LLM, which can write a new
+ *   program for what is left, without running the old program again.
  * - [delete] removes a finished or abandoned run's journal and snapshots: running the session again then runs that
  *   program from the start, making its calls again.
  * - [deleteFinishedBefore] removes finished runs that started before a given time, as a retention policy.
@@ -39,11 +40,11 @@ public class DurableRuns(
         }
 
     /**
-     * Ends [runId] as abandoned, if it hasn't finished: claims it with its next epoch, which fences out any owner
-     * still running it, and records a [ProgramResult.Failure] of kind [ABANDONED] with [reason] as its message and the
-     * journal's records as its [calls][ProgramResult.Failure.calls]. Then deletes its snapshots. Returns `true` if it
-     * abandoned the run, and `false` if the run had finished already. Throws [IllegalStateException] if the run was
-     * never claimed.
+     * Ends [runId] as abandoned, if it hasn't finished: claims it with its next epoch, which fences out any owner still
+     * running it, and records a [ProgramResult.Failure] of kind [ProgramFailureKind.ABANDONED] with [reason] as its
+     * message and the journal's records as its [calls][ProgramResult.Failure.calls]. Then deletes its snapshots.
+     * Returns `true` if it abandoned the run, and `false` if the run had finished already. Throws
+     * [IllegalStateException] if the run was never claimed.
      *
      * The agent run that next executes this run gets the failure, as a failed `run_code` call the LLM reads, instead of
      * replaying the program; the session carries on from there. This does not help with [ProgramMismatchException],
@@ -100,7 +101,7 @@ public class DurableRuns(
         reason: String,
     ): Boolean? {
         val calls = owned.calls.map { record -> completedCall(record.tool, record.argumentsJson, record.result) }
-        val result = ProgramResult.Failure(ABANDONED, reason, calls = calls)
+        val result = ProgramResult.Failure(ProgramFailureKind.ABANDONED, reason, calls = calls)
         val finished =
             try {
                 journal.complete(runId, owned.epoch, result.toJson().toString())
@@ -122,7 +123,8 @@ public class DurableRuns(
         reason: String,
     ): Boolean? {
         try {
-            journal.complete(runId, recreated.epoch, ProgramResult.Failure(ABANDONED, reason).toJson().toString())
+            val abandoned = ProgramResult.Failure(ProgramFailureKind.ABANDONED, reason)
+            journal.complete(runId, recreated.epoch, abandoned.toJson().toString())
         } catch (_: FencedOutException) {
             return null
         }
@@ -177,9 +179,6 @@ public class DurableRuns(
          */
         public fun runIdPrefix(sessionId: String): String = sessionId.replace("\\", "\\\\").replace(":", "\\:") + ":"
 
-        /** The [ProgramResult.Failure.kind] of an [abandoned][abandon] run. */
-        public const val ABANDONED: String = "Abandoned"
-
         /** The message of an [abandoned][abandon] run's failure, unless the operator gives one. */
         public const val DEFAULT_ABANDON_REASON: String =
             "The program run could not be recovered and was abandoned before it finished. Write a new program for " +
@@ -207,5 +206,5 @@ public data class DurableRun(
     public val result: ProgramResult? get() = journal.programResultJson?.let { decodeOutput(runId, it) }
 
     /** Whether the run was [abandoned][DurableRuns.abandon]. */
-    public val abandoned: Boolean get() = (result as? ProgramResult.Failure)?.kind == DurableRuns.ABANDONED
+    public val abandoned: Boolean get() = (result as? ProgramResult.Failure)?.kind == ProgramFailureKind.ABANDONED
 }

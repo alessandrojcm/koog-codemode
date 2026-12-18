@@ -72,8 +72,9 @@ public sealed interface ProgramResult {
      * The program failed: it didn't parse, threw an exception it didn't catch, went over one of the [CodeModeLimits],
      * or was aborted. Its [calls] say what it had done by then, so that a rewritten program needn't do it again.
      *
-     * @property kind psychoscript's error kind: `ParseError`, `ExecutionFailure` for an uncaught exception, a limit's
-     *   kind such as `TimeoutExceeded` or `ToolCallLimitExceeded` (see [CodeModeLimits]), or `Aborted`, among others.
+     * @property kind what kind of error it was: [ProgramFailureKind.PARSE_ERROR],
+     *   [ProgramFailureKind.EXECUTION_FAILURE] for an uncaught exception, a limit's kind such as
+     *   [ProgramFailureKind.TIMEOUT_EXCEEDED] (see [CodeModeLimits]), or [ProgramFailureKind.ABORTED], among others.
      * @property message the error's message, such as `TypeError: tools.compare is not a function.`.
      * @property limit for a limit's kind, the limit and its value as the LLM reads them, such as
      *   `maxToolCalls = 3 per program`; `null` otherwise.
@@ -85,7 +86,7 @@ public sealed interface ProgramResult {
     @SerialName("failure")
     @Serializable
     public data class Failure(
-        val kind: String,
+        val kind: ProgramFailureKind,
         val message: String,
         val limit: String? = null,
         override val logs: List<String> = emptyList(),

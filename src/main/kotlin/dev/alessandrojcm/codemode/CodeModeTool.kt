@@ -486,8 +486,8 @@ private fun ProgramOutcome.toResult(
     return if (failure == null) {
         ProgramResult.Success(Json.parseToJsonElement(valueJson ?: "null"), logs)
     } else {
-        val message = failure.message.listingTools(toolNames)
-        ProgramResult.Failure(failure.kind, message, limits.describe(failure.kind), logs, calls)
+        val kind = ProgramFailureKind(failure.kind)
+        ProgramResult.Failure(kind, failure.message.listingTools(toolNames), limits.describe(kind), logs, calls)
     }
 }
 

@@ -132,9 +132,9 @@ is rewritten. A tool's own failure keeps its message. A program that calls a too
 ### Program results
 
 `run_code`'s result is a `ProgramResult`: `ProgramResult.Success` with the program's value as a `JsonElement`, or
-`ProgramResult.Failure` with the error's `kind` (such as `ParseError`, `ExecutionFailure` or `TimeoutExceeded`), its
-`message`, for a limit, the `limit` it went over, and the `calls` that completed before it failed; both carry the
-`logs`. The LLM reads it as text:
+`ProgramResult.Failure` with the error's `kind` (a `ProgramFailureKind`, such as `PARSE_ERROR`, `EXECUTION_FAILURE` or
+`TIMEOUT_EXCEEDED`), its `message`, for a limit, the `limit` it went over, and the `calls` that completed before it
+failed; both carry the `logs`. The LLM reads it as text:
 
 | Program | What the LLM reads | `isError` | Koog event |
 |---|---|---|---|
@@ -443,9 +443,9 @@ runs.deleteFinishedBefore(Clock.System.now() - 30.days) // retention
 - `runsOf(sessionId)` lists the session's runs, and no other session's: each `DurableRun` has the `journal` (epoch,
   records, header) and, once finished, the `result`.
 - `abandon(runId, reason)` ends an unfinished run. It takes the run's next epoch, which fences out an owner still
-  running it, and records a `ProgramResult.Failure` of kind `Abandoned` with `reason` and the journal's calls. Running
-  the session again then gives the LLM that failure for the program, instead of replaying it, and the LLM can write a
-  new program for what is left. It also deletes the run's snapshots.
+  running it, and records a `ProgramResult.Failure` of kind `ProgramFailureKind.ABANDONED` with `reason` and the
+  journal's calls. Running the session again then gives the LLM that failure for the program, instead of replaying it,
+  and the LLM can write a new program for what is left. It also deletes the run's snapshots.
 - `delete(runId)` deletes a finished or abandoned run's journal and snapshots. Running the session again then runs that
   program from the start, at epoch 1, making its calls again under call keys of a new generation, so tools that dedupe
   on the key run them. A run that hasn't finished can't be deleted: abandon it first.

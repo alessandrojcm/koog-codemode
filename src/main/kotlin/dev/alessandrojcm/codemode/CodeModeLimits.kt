@@ -53,14 +53,16 @@ public data class CodeModeLimits(
     }
 
     /** What the limit behind diagnostic [kind] is set to, for the LLM to read after the error; `null` if none. */
-    internal fun describe(kind: String): String? =
-        when (kind) {
-            "TimeoutExceeded" -> timeout?.let { "timeout = $it, ${clock.counts}" }
-            "SliceExceeded" -> slice?.let { "slice = $it of computing between two tool results, ${clock.counts}" }
-            "StepExceeded" -> maxSteps?.let { "maxSteps = $it" }
-            "MemoryLimitExceeded" -> maxHeapBytes?.let { "maxHeapBytes = $it" }
-            "ToolCallLimitExceeded" -> maxToolCalls?.let { "maxToolCalls = $it per program" }
-            else -> null
+    internal fun describe(kind: ProgramFailureKind): String? =
+        with(ProgramFailureKind) {
+            when (kind) {
+                TIMEOUT_EXCEEDED -> timeout?.let { "timeout = $it, ${clock.counts}" }
+                SLICE_EXCEEDED -> slice?.let { "slice = $it of computing between two tool results, ${clock.counts}" }
+                STEP_EXCEEDED -> maxSteps?.let { "maxSteps = $it" }
+                MEMORY_LIMIT_EXCEEDED -> maxHeapBytes?.let { "maxHeapBytes = $it" }
+                TOOL_CALL_LIMIT_EXCEEDED -> maxToolCalls?.let { "maxToolCalls = $it per program" }
+                else -> null
+            }
         }
 
     internal fun runtimeLimits(): RuntimeLimits =

@@ -10,6 +10,7 @@ import ai.koog.prompt.llm.LLModel
 import ai.koog.prompt.params.LLMParams
 import ai.koog.utils.io.use
 import dev.alessandrojcm.codemode.ProgramFailureException
+import dev.alessandrojcm.codemode.ProgramFailureKind
 import dev.alessandrojcm.codemode.durable.DurableStorage
 import dev.alessandrojcm.codemode.durable.InMemoryJournalStore
 import dev.alessandrojcm.codemode.durable.JournalStore
@@ -169,7 +170,7 @@ class BankingAgentTest {
             assertTrue(ANALYSIS_CODE !in completed, "$completed")
             val error = failed.toMap().getValue(ANALYSIS_CODE)
             val failure = assertIs<ProgramFailureException>(error).result
-            assertEquals("ExecutionFailure", failure.kind)
+            assertEquals(ProgramFailureKind.EXECUTION_FAILURE, failure.kind)
             // The LLM reads the error's kind, the tool's message and where in the program it was thrown.
             val output = failure.render()
             assertTrue(output.startsWith("ExecutionFailure: Error: Invalid category: Restaurants."), output)
