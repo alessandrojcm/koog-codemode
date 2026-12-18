@@ -12,7 +12,8 @@ calls the agent's tools through Koog's environment.
   tests. It must pass before work is reported done.
 - Fix lint findings in the code. Detekt bans `@Suppress`. If a rule is wrong for this project, change
   `config/detekt/detekt.yml` and add a comment explaining why.
-- The root project uses `explicitApi()`; everything public is API for other builds.
+- The library and its adapter modules (`jdbc`, `temporal`, `opentelemetry`) use `explicitApi()`; everything public is
+  API for other builds.
 
 ## Native library
 
@@ -23,18 +24,19 @@ calls the agent's tools through Koog's environment.
 - The build replaces the bindings' `System.loadLibrary` call with `NativeLibrary.load()`, which loads the library
   bundled in the JAR. After a UniFFI upgrade, `generateBindings` fails if that call has changed.
 
-## Calculator example
+## Examples
 
-- `examples/calculator` builds and tests with the library under `check`. Its tests use Koog's `getMockExecutor` and
-  never call an LLM. Only `mise run calculator` and `mise run calculator:compare` reach the network; they load
-  `OPENCODE_KEY` from the keychain through fnox.
-- Talk to OpenCode Go with Koog's `OpenAILLMClient` on Go's Chat Completions endpoint. Koog's `DeepSeekLLMClient` fails
-  there because Go's responses omit the `system_fingerprint` field it requires.
+- The examples under `examples/` build and test with the library under `check`. Their tests use Koog's
+  `getMockExecutor` and never call an LLM. Only the `mise` tasks that run through `fnox exec` reach the network (for
+  example `calculator`, `tone`, `banking`, `journal-memory --live`); they load `OPENCODE_KEY` from the keychain.
+- Talk to OpenCode Go through `OpenCodeGo` in `examples/support`, which uses Koog's `OpenAILLMClient` on Go's Chat
+  Completions endpoint. Koog's `DeepSeekLLMClient` fails there because Go's responses omit the `system_fingerprint`
+  field it requires.
 - Go requires a custom `User-Agent` and a stable `x-opencode-session` header per conversation; `OpenCodeGo.executor`
   sends both.
-- Keep live runs few and on cheap models (currently `deepseek-v4.1-flash`): they draw from a shared subscription
-  allowance. In tool-calling mode, the comparison problem takes about 10 minutes per run. List models and prices with
-  `curl https://opencode.ai/inference/go/v1/models`.
+- Keep live runs few and on cheap models (currently `hy4-flash` and `deepseek-v4.1-flash`): they draw from a shared
+  subscription allowance. In tool-calling mode, `calculator:compare` takes about 10 minutes per run. List models and
+  prices with `curl https://opencode.ai/inference/go/v1/models`.
 
 ## Koog
 
