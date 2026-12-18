@@ -18,12 +18,13 @@ schema-qualified such as `app.codemode_`):
 
 | Table | Key | Holds |
 | --- | --- | --- |
-| `<prefix>runs` | `run_id` | the journal header, the current epoch, the output once finished |
+| `<prefix>runs` | `run_id` | the journal header (with the code-mode tool, `code_mode_tool`), the current epoch, the output once finished |
 | `<prefix>records` | `(run_id, seq)`, unique `(run_id, call_id)` | the journal's records in delivery order |
 | `<prefix>snapshots` | `(run_id, build)` | the snapshot with the most delivered results |
 
 The same statements for the default prefix are in the classpath resource
-`dev/alessandrojcm/codemode/jdbc/schema.sql`.
+`dev/alessandrojcm/codemode/jdbc/schema.sql`. They also add the `code_mode_tool` column to a runs table created before
+it.
 
 ## Assumptions
 

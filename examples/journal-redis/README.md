@@ -51,7 +51,7 @@ instead; the keys and scripts would carry over unchanged, but it is neither writ
 
 | Key | Type | Holds |
 | --- | --- | --- |
-| `<prefix>{<runId>}:run` | hash | `programHash`, `seed`, `startEpochMs`, `epoch`, and `output` once finished |
+| `<prefix>{<runId>}:run` | hash | `programHash`, `seed`, `startEpochMs`, `codeModeTool` if the header has one, `epoch`, and `output` once finished |
 | `<prefix>{<runId>}:records` | list | the records in append order, each a JSON object |
 | `<prefix>{<runId>}:index` | hash | `seq:<seq>` → call id and `call:<callId>` → seq, which make both unique |
 | `<prefix>{<runId>}:snapshots` | hash | `delivered:<build>` and `bytes:<build>`, one snapshot per build |

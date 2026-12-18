@@ -3,6 +3,7 @@ package dev.alessandrojcm.tone
 import ai.koog.agents.features.opentelemetry.feature.OpenTelemetry
 import ai.koog.utils.io.use
 import dev.alessandrojcm.codemode.CodeModeTool
+import dev.alessandrojcm.codemode.CodeModeTracing
 import io.opentelemetry.kotlin.ExperimentalApi
 import io.opentelemetry.kotlin.context.Context
 import io.opentelemetry.kotlin.export.OperationResultCode
@@ -19,6 +20,7 @@ import kotlin.test.assertEquals
 private data class EndedSpan(
     val name: String,
     val traceId: String,
+    val spanId: String,
     val parentSpanId: String,
 )
 
@@ -37,7 +39,7 @@ private class CollectingSpanProcessor : SpanProcessor {
     val spans = MutableStateFlow(emptyList<EndedSpan>())
 
     override fun onEnd(span: ReadableSpan) {
-        val ended = EndedSpan(span.name, span.spanContext.traceId, span.parent.spanId)
+        val ended = EndedSpan(span.name, span.spanContext.traceId, span.spanContext.spanId, span.parent.spanId)
         spans.update { it + ended }
     }
 
@@ -60,7 +62,7 @@ private class CollectingSpanProcessor : SpanProcessor {
 class ToneSpansTest {
     @OptIn(ExperimentalApi::class)
     @Test
-    fun `each fan-out call gets its own span, a sibling of run_code's rather than its child`() =
+    fun `with CodeModeTracing, each fan-out call gets its own span, a child of run_code's`() =
         runTest {
             val sentences = sentencesOf(DEMO_DOCUMENT)
             val collector = CollectingSpanProcessor()
@@ -74,6 +76,7 @@ class ToneSpansTest {
                         addSpanProcessor { collector }
                         setShutdownOnAgentClose(true)
                     }
+                    install(CodeModeTracing)
                 }.use { it.run(DEMO_DOCUMENT) }
 
             val leafCount = sentences.size * Tone.entries.size
@@ -83,7 +86,7 @@ class ToneSpansTest {
             assertEquals(1, runCode.size)
             assertEquals(leafCount, leaves.size)
             assertEquals(1, toolSpans.map { it.traceId }.distinct().size, "one trace for the run")
-            // Nothing in the trace says which program a call belongs to: its parent is run_code's parent, the node.
-            assertEquals(setOf(runCode.single().parentSpanId), leaves.map { it.parentSpanId }.toSet())
+            // Each call's parent is the run_code call whose program made it.
+            assertEquals(setOf(runCode.single().spanId), leaves.map { it.parentSpanId }.toSet())
         }
 }

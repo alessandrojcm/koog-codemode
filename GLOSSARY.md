@@ -17,15 +17,23 @@ A tool call of a **program run** whose tool returned before the run ended, with 
 _Avoid_: partial result
 
 **Run id**:
-The identity of one **program run**, unique per call of a code-mode tool (`run_code` or another name): the session id, with `\` and `:` escaped, then `:` and that call's tool-call id (`DurableRuns.runId`).
+The identity of one **program run**, unique per call of a code-mode tool (`run_code` or another name): the session id, with `\` and `:` escaped, then `:` and that call's tool-call id (`DurableRuns.runId`). Random when the tool-call id is unknown: no tool-call id from the LLM, or neither `CodeModeTracing` nor `DurableCodeMode` installed to tell it.
 _Avoid_: execution id, workflow id, session id
 
+**Program input**:
+A named value a code-mode tool computes from the agent's context for each **program run**, which the program reads as `inputs.<name>` instead of the LLM writing it into the program (`ProgramInput`). Part of the program hash of a durable run.
+_Avoid_: binding (psychoscript's mechanism underneath), argument, parameter
+
+**Program call**:
+Where one tool call of a **program run** came from, as the tool reads it from its metadata: the code-mode tool and its call's tool-call id, the **run id**, the **call key** and the call id (`ProgramCall`).
+_Avoid_: parent call, origin
+
 **Generation**:
-Which of the **journals** a **run id** has had: drawn at random when the journal is created, so a run deleted and run again gets a new one.
+Which of the **journals** a **run id** has had: drawn at random when the journal is created, so a run deleted and run again gets a new one. Outside durable mode, drawn for each execution.
 _Avoid_: version, incarnation
 
 **Call key**:
-`<runId>:<generation>:<callId>` in a durable **program run**, the stable identity of one tool call within it; also its idempotency key, which a **call-key ledger** dedupes on.
+`<runId>:<generation>:<callId>`, the identity of one tool call of a **program run**, and its tool-call id in Koog's events; stable across attempts only in a durable run, where it is also the idempotency key a **call-key ledger** dedupes on.
 _Avoid_: tool call id, request id
 
 **Call-key ledger**:

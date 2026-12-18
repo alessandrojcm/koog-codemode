@@ -5,8 +5,14 @@ import ai.koog.agents.core.tools.ToolDescriptor
 import ai.koog.agents.core.tools.ToolParameterDescriptor
 import ai.koog.agents.core.tools.ToolParameterType
 
-/** [CodeModeTool]'s description: what a program is, and each of [tools] as a signature. */
-internal fun describe(tools: List<ToolBase<*, *>>): String =
+/**
+ * [CodeModeTool]'s description: what a program is, each of [tools] as a signature, and each of [inputs] as the type of
+ * `inputs.<name>`.
+ */
+internal fun describe(
+    tools: List<ToolBase<*, *>>,
+    inputs: List<ProgramInput> = emptyList(),
+): String =
     buildString {
         appendLine(
             "Runs a JavaScript program and returns its completion value as JSON; top-level `await` and `return` work.",
@@ -16,6 +22,13 @@ internal fun describe(tools: List<ToolBase<*, *>>): String =
                 "object of named arguments:",
         )
         tools.forEach { tool -> appendLine(tool.signature()) }
+        if (inputs.isNotEmpty()) {
+            appendLine(
+                "The program has these inputs in the read-only global `inputs`. Read them from there instead of " +
+                    "writing their values into the program:",
+            )
+            inputs.forEach { input -> appendLine(input.signature()) }
+        }
         append(
             "Write one program for the whole task, running independent calls together with `Promise.all`. " +
                 "A tool's error is thrown in the program. `console.log` output is returned too, even if the program " +
@@ -38,6 +51,12 @@ private fun ToolBase<*, *>.signature(): String {
             ?.let { " // $it" }
             .orEmpty()
     return "- ${descriptor.call()}: Promise<${resultType.typeScript()}>$description$parameterDocs"
+}
+
+/** The input as the LLM reads it: `- inputs.<name>: <type> // <description>`. */
+private fun ProgramInput.signature(): String {
+    val about = description.takeIf { it.isNotBlank() }?.let { " // $it" }.orEmpty()
+    return "- inputs.$name: $type$about"
 }
 
 /** `tools.<name>({ <arguments> })`, how a program calls the tool. */

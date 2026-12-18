@@ -58,7 +58,8 @@ abstract class JournalStoreContract(
             refused
         }
 
-    private fun header(runId: String = "run-1"): JournalHeader = JournalHeader(runId, "hash", 42, 1_700_000_000_000)
+    private fun header(runId: String = "run-1"): JournalHeader =
+        JournalHeader(runId, "hash", 42, 1_700_000_000_000, codeModeTool = "run_code")
 
     private fun record(
         seq: Long,
@@ -77,6 +78,18 @@ abstract class JournalStoreContract(
         }
 
     @Test
+    fun `a header without a code-mode tool keeps none`() =
+        runTest {
+            val store = newStore()
+            val header = header().copy(codeModeTool = null)
+
+            val journal = store.acquire(header, epoch = null)
+
+            assertEquals(header, journal.header)
+            assertEquals(header, store.read("run-1")?.header)
+        }
+
+    @Test
     fun `a run never acquired reads as null`() =
         runTest {
             assertNull(newStore().read("missing"))
@@ -89,7 +102,8 @@ abstract class JournalStoreContract(
             val first = store.acquire(header(), epoch = null)
             store.append("run-1", first.epoch, record(0))
 
-            val second = store.acquire(header().copy(seed = 7, programHash = "other"), epoch = null)
+            val second =
+                store.acquire(header().copy(seed = 7, programHash = "other", codeModeTool = "other"), epoch = null)
 
             assertEquals(Journal(header(), epoch = 2, records = listOf(record(0)), output = null), second)
         }

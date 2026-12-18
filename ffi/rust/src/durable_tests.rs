@@ -261,13 +261,24 @@ impl Process {
     /// Runs `program`, releasing each of `batches` before one poll, and returns how it ended; `None` if it still waits
     /// after the last batch, when it is dropped: a crash.
     fn run(&self, program: &str, options: DurableOptions, batches: &[Vec<u64>]) -> Option<DurableOutcome> {
+        self.run_with(program, None, options, batches)
+    }
+
+    /// [`Self::run`], with the program's globals bound from `bindings`, a JSON object.
+    fn run_with(
+        &self,
+        program: &str,
+        bindings: Option<&str>,
+        options: DurableOptions,
+        batches: &[Vec<u64>],
+    ) -> Option<DurableOutcome> {
         let wakes = Arc::new(Wakes::default());
         let waker = Waker::from(Arc::clone(&wakes));
         let mut cx = Context::from_waker(&waker);
         let sink: Arc<dyn SnapshotSink> = self.snapshots.clone();
         let mut run = pin!(self
             .runtime
-            .execute_durable(program.to_owned(), RUN_ID.to_owned(), options, sink));
+            .execute_durable(program.to_owned(), RUN_ID.to_owned(), bindings.map(str::to_owned), options, sink));
         let mut outcome = self.settle(&mut run, &wakes, &mut cx);
         for batch in batches {
             if outcome.is_some() {
@@ -414,6 +425,44 @@ fn a_crash_after_a_snapshot_resumes_from_it_without_replaying_what_it_covers() {
 }
 
 #[test]
+fn bindings_are_globals_of_the_program_and_a_snapshot_keeps_them() {
+    let program = r#"
+        const out = []
+        for (const v of inputs.items) out.push(await tools.echo({ v }))
+        return { out, label: inputs.label }
+        "#;
+    let bindings = r#"{"inputs":{"items":["a","b","c","d"],"label":"first"}}"#;
+    let journal = new_journal();
+    let first = Process::new(JournalHost::new(&journal), false);
+    let crashed = first.run_with(program, Some(bindings), first.options(Some(2), None), &one_per_poll(&[0, 1, 2]));
+    assert!(crashed.is_none());
+    assert_eq!(first.snapshots.delivered(), [2]);
+
+    // Resumed with other bindings: the snapshot's own win, as the run had already read them.
+    let second = Process::new(JournalHost::new(&journal), false);
+    let other = r#"{"inputs":{"items":[],"label":"second"}}"#;
+    let resumed = second
+        .run_with(program, Some(other), second.options(None, Some(first.snapshots.last())), &one_per_poll(&[3]))
+        .expect("the run ends");
+
+    assert!(matches!(resumed.start, RunStart::FromSnapshot { delivered: 2 }), "{:?}", resumed.start);
+    assert_eq!(value(&resumed), serde_json::json!({ "out": ["a", "b", "c", "d"], "label": "first" }));
+}
+
+#[test]
+fn bindings_that_are_not_a_json_object_fail_the_run() {
+    let process = Process::new(JournalHost::new(&new_journal()), false);
+
+    let outcome = process
+        .run_with("return 1", Some("[1]"), process.options(None, None), &[])
+        .expect("the run ends");
+
+    let error = outcome.outcome.error.expect("an error");
+    assert_eq!(error.kind, "ExecutionFailure");
+    assert_eq!(error.message, "the host's bindings are not a JSON object");
+}
+
+#[test]
 fn a_call_in_flight_at_the_snapshot_and_never_journaled_runs_live_after_resume() {
     let journal = new_journal();
     let first = Process::new(JournalHost::new(&journal), false);
@@ -490,6 +539,7 @@ fn snapshots_during_offloaded_compute_keep_the_result() {
     let mut run = pin!(process.runtime.execute_durable(
         program.to_owned(),
         RUN_ID.to_owned(),
+        None,
         process.options(Some(1), None),
         sink
     ));
@@ -784,6 +834,7 @@ fn snapshot_cost() {
                 let mut run = pin!(process.runtime.execute_durable(
                     program.to_owned(),
                     RUN_ID.to_owned(),
+                    None,
                     process.options(every, None),
                     sink
                 ));

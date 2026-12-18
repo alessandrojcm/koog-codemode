@@ -114,12 +114,14 @@ private class Letters(
     val gates = ConcurrentHashMap(gated.associateWith { CompletableDeferred<Unit>() })
     val started = MutableStateFlow(emptyList<String>())
     val calls: List<String> get() = started.value
+    val origins = ConcurrentLinkedQueue<ProgramCall?>()
 
     override suspend fun execute(
         args: Args,
         metadata: ToolCallMetadata,
     ): String {
         started.update { it + args.name }
+        origins += CodeModeTool.programCallOf(metadata)
         if (crashes.remove(args.name)) {
             beforeCrash()
             throw NodeCrash()
@@ -315,6 +317,28 @@ class DurableCodeModeAgentTest {
             assertEquals(listOf("a", "b", "c", "c", "d"), session.letters.calls)
             assertEquals(ProgramRunReport(RUN_ID, 2, 2, 0, 2, false, null), session.reports.last())
             assertNull(snapshots.latest(RUN_ID, SNAPSHOT_BUILD), "a finished run's snapshots are deleted")
+        }
+
+    @Test
+    fun `a durable program's calls know their code-mode call and run, with or without CodeModeTracing as well`() =
+        runTest(timeout = 30.seconds) {
+            val session = Session()
+
+            val answer = session.run { install(CodeModeTracing) }
+
+            assertEquals(ANSWER, answer)
+            val generation = checkNotNull(session.journal.read(RUN_ID)).header.generation
+            assertEquals(
+                (0L..3L).map { ProgramCall(CodeModeTool.DEFAULT_NAME, CALL_ID, RUN_ID, "$RUN_ID:$generation:$it", it) },
+                session.letters.origins.toList(),
+            )
+            assertEquals(
+                CodeModeTool.DEFAULT_NAME,
+                session.journal
+                    .read(RUN_ID)
+                    ?.header
+                    ?.codeModeTool,
+            )
         }
 
     @Test

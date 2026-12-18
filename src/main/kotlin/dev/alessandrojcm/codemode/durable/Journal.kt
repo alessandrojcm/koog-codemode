@@ -1,5 +1,7 @@
 package dev.alessandrojcm.codemode.durable
 
+import kotlin.random.Random
+
 /**
  * What a [journal][Journal] is about, written once when its program run is first acquired and never changed.
  *
@@ -7,30 +9,42 @@ package dev.alessandrojcm.codemode.durable
  * the same values as the first time. `Date.now` always reads [startEpochMs]: a program run cannot measure elapsed time.
  *
  * @property runId the program run's identity.
- * @property programHash a hash of the program text and the schemas (names, parameters and their types) of the tools it
- *   may call; a replay of another program, or of the same program against changed tools, under the same run id fails
- *   with [ProgramMismatchException].
+ * @property programHash a hash of the program text, the schemas (names, parameters and their types) of the tools it
+ *   may call, and the values of its [inputs][dev.alessandrojcm.codemode.ProgramInput]; a replay of another program, of
+ *   the same program against changed tools, or with other inputs, under the same run id fails with
+ *   [ProgramMismatchException].
  * @property seed the seed of the run's `Math.random` and `crypto`.
  * @property startEpochMs what `Date.now` reads throughout the run, in milliseconds since the Unix epoch.
+ * @property codeModeTool the name of the code-mode tool whose call ran the program, such as `run_code`; `null` for a
+ *   journal written before headers recorded it, or by a store that doesn't keep it.
  */
 public data class JournalHeader(
     val runId: String,
     val programHash: String,
     val seed: Long,
     val startEpochMs: Long,
+    val codeModeTool: String? = null,
 ) {
     /**
      * Which of the journals [runId] has had this is: the [seed] as 16 hex digits, drawn at random when the journal was
      * created. A run id deleted with [DurableRuns.delete] and run again gets a new journal, and with it a new
      * generation, so its call keys, `<runId>:<generation>:<callId>`, differ from the deleted run's.
      */
-    val generation: String get() = seed.toULong().toString(GENERATION_RADIX).padStart(GENERATION_DIGITS, '0')
-
-    private companion object {
-        const val GENERATION_RADIX = 16
-        const val GENERATION_DIGITS = 16
-    }
+    val generation: String get() = generationOf(seed)
 }
+
+private const val GENERATION_RADIX = 16
+private const val GENERATION_DIGITS = 16
+
+/** [seed] as a generation: 16 hex digits. */
+private fun generationOf(seed: Long): String =
+    seed.toULong().toString(GENERATION_RADIX).padStart(GENERATION_DIGITS, '0')
+
+/**
+ * A generation drawn at random, for a program run outside durable mode: its call keys are
+ * `<runId>:<generation>:<callId>` as a durable run's are, and differ from every other execution's.
+ */
+internal fun randomGeneration(): String = generationOf(Random.nextLong())
 
 /**
  * One tool call's result, as the program received it.

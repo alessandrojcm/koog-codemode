@@ -5,16 +5,21 @@ import kotlinx.coroutines.withContext
 import java.sql.Connection
 import java.sql.PreparedStatement
 import java.sql.SQLException
+import java.sql.Types
 import javax.sql.DataSource
 
 /** PostgreSQL's SQLSTATE for a unique or primary key violation. */
 internal const val UNIQUE_VIOLATION = "23505"
 
-/** Binds [values] to this statement's parameters, in order: strings, longs and byte arrays. Returns the statement. */
-internal fun PreparedStatement.bind(vararg values: Any): PreparedStatement {
+/**
+ * Binds [values] to this statement's parameters, in order: strings, longs, byte arrays, and `null` for a text column.
+ * Returns the statement.
+ */
+internal fun PreparedStatement.bind(vararg values: Any?): PreparedStatement {
     values.forEachIndexed { index, value ->
         val parameter = index + 1
         when (value) {
+            null -> setNull(parameter, Types.VARCHAR)
             is String -> setString(parameter, value)
             is Long -> setLong(parameter, value)
             is ByteArray -> setBytes(parameter, value)

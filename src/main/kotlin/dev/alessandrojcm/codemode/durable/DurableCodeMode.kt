@@ -8,13 +8,13 @@ import ai.koog.agents.core.agent.entity.createStorageKey
 import ai.koog.agents.core.feature.AIAgentGraphFeature
 import ai.koog.agents.core.feature.config.FeatureConfig
 import ai.koog.agents.core.feature.pipeline.AIAgentGraphPipeline
-import ai.koog.agents.core.tools.ToolCallMetadata
 import ai.koog.agents.snapshot.feature.Persistence
 import ai.koog.prompt.message.Message
 import ai.koog.prompt.message.MessagePart
 import dev.alessandrojcm.codemode.CodeModeTool
 import dev.alessandrojcm.codemode.ProgramFailureException
 import dev.alessandrojcm.codemode.ProgramResult
+import dev.alessandrojcm.codemode.identifyCodeModeCalls
 import dev.alessandrojcm.codemode.outcomeOf
 import dev.alessandrojcm.codemode.supervision.Attempt
 import kotlinx.coroutines.currentCoroutineContext
@@ -57,6 +57,10 @@ import kotlin.coroutines.cancellation.CancellationException
  *   execution takes the run's next epoch.
  * - With [snapshots], it saves a snapshot every [snapshotEvery] delivered results and a recovery resumes from the
  *   latest one, replaying only the journal records after it (see [DurableProgramRun]).
+ * - Its program's calls are tied to the code-mode call in Koog's events, spans and metadata, as
+ *   [CodeModeTracing][dev.alessandrojcm.codemode.CodeModeTracing] ties them; installing both does no harm.
+ * - Its program hash covers the code-mode tool's [inputs][dev.alessandrojcm.codemode.ProgramInput], and its journal's
+ *   header names the code-mode tool.
  * - Other tool calls run as before.
  *
  * Failures that make a durable program run unsafe to continue ([FencedOutException], [ProgramMismatchException],
@@ -114,20 +118,20 @@ public class DurableCodeMode private constructor(
     private val stopping: MutableSet<Throwable> = Collections.synchronizedSet(Collections.newSetFromMap(WeakHashMap()))
 
     /**
-     * Runs [run], the program of the call of code-mode tool [toolName] that [metadata] belongs to, as a durable program
-     * run under [DurableRuns.runId] of [context]'s run id and its tool-call id, once the wiring is checked. A failure
-     * other than the program's own ([ProgramFailureException]) is noted, so that [Feature]'s interceptor fails the
-     * agent run with it once Koog's environment has reported the call as failed.
+     * Runs [run], the program of code-mode tool [toolName]'s call [toolCallId], as a durable program run under
+     * [DurableRuns.runId] of [context]'s run id and the tool-call id, once the wiring is checked. A failure other than
+     * the program's own ([ProgramFailureException]) is noted, so that [Feature]'s interceptor fails the agent run with
+     * it once Koog's environment has reported the call as failed.
      */
     internal suspend fun runDurably(
         context: AIAgentContext,
-        metadata: ToolCallMetadata,
+        toolCallId: String?,
         toolName: String,
         run: suspend () -> ProgramResult,
     ): ProgramResult {
         val outcome =
             outcomeOf {
-                val runId = runId(context, metadata[TOOL_CALL_ID] as? String, toolName)
+                val runId = runId(context, toolCallId, toolName)
                 val epoch = currentCoroutineContext()[Attempt]?.epoch
                 val durable = DurableProgramRun(journal, runId, epoch, snapshots, snapshotEvery)
                 withContext(durable + ProgramRunReporter(listeners)) { run() }
@@ -207,19 +211,9 @@ public class DurableCodeMode private constructor(
                         "from a store it can't see. Set journal, for example to one InMemoryJournalStore for the process"
                 }
             val durable = DurableCodeMode(journal, config.snapshots, config.snapshotEvery, config.listeners.toList())
-            // A code-mode tool finds its call's id here, for its run id.
-            pipeline.provideToolCallMetadata(this) { event ->
-                val tool =
-                    event.context.llm.toolRegistry
-                        .getToolOrNull(event.toolName)
-                if (tool is CodeModeTool &&
-                    event.toolCallId != null
-                ) {
-                    mapOf(TOOL_CALL_ID to event.toolCallId)
-                } else {
-                    emptyMap()
-                }
-            }
+            // A code-mode tool finds its call's id here, for its run id, and links its program's calls to the call, as
+            // CodeModeTracing does.
+            identifyCodeModeCalls(this, pipeline)
             // Koog's environment turns a tool's exception into a result for the LLM; this stops the agent run instead.
             pipeline.interceptToolCallFailed(this) { event ->
                 val error = event.error
@@ -227,9 +221,6 @@ public class DurableCodeMode private constructor(
             }
             return durable
         }
-
-        /** The [ToolCallMetadata] key of a code-mode tool call's id. */
-        private const val TOOL_CALL_ID: String = "koog.codemode.toolCallId"
     }
 }
 

@@ -23,6 +23,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -113,6 +114,9 @@ internal class JournaledRun private constructor(
      * from those of a journal the run id had before it was deleted.
      */
     private val keyPrefix: String = "$runId:${journal.header.generation}"
+
+    /** The [generation][JournalHeader.generation] of the run's journal. */
+    val generation: String = journal.header.generation
 
     /** The epoch this process acquired the run with. */
     val epoch: Long = journal.epoch
@@ -241,25 +245,27 @@ internal class JournaledRun private constructor(
     }
 
     /**
-     * Runs [code] in [runtime] as this run: from the start, replaying the journal, or from the snapshot chosen when it
-     * was acquired, taking snapshots as it goes. Aborts the native run if the caller is cancelled.
+     * Runs [code] in [runtime] as this run, with the globals [bindingsJson] binds: from the start, replaying the
+     * journal, or from the snapshot chosen when it was acquired, taking snapshots as it goes. Aborts the native run if
+     * the caller is cancelled.
      *
      * Throws [ReplayDivergedException] when the replay stalls or delivers a result twice.
      */
     suspend fun execute(
         runtime: CodeModeRuntime,
         code: String,
+        bindingsJson: String?,
     ): ProgramOutcome {
         val journaled = records.size.toLong()
         val durable =
             if (snapshotting == null) {
                 val options = DurableOptions(journaled.toULong(), snapshotEvery = null, resume = null)
-                runtime.abortingOnCancel { executeDurable(code, keyPrefix, options, NoSnapshots) }
+                runtime.abortingOnCancel { executeDurable(code, keyPrefix, bindingsJson, options, NoSnapshots) }
             } else {
                 val options = snapshotting.options(journaled)
                 snapshotting
                     .writing({ nextSeq }) { sink ->
-                        runtime.abortingOnCancel { executeDurable(code, keyPrefix, options, sink) }
+                        runtime.abortingOnCancel { executeDurable(code, keyPrefix, bindingsJson, options, sink) }
                     }.also { snapshotting.started(it.start) }
             }
         (durable.start as? RunStart.FromSnapshot)?.let { resumedFromSnapshot = it.delivered.toLong() }
@@ -325,17 +331,19 @@ internal class JournaledRun private constructor(
     }
 
     companion object {
-        /** Acquires [durable]'s run for [code] with [tools]. */
+        /** Acquires [durable]'s run for [code] with [tools] and [inputs], run by code-mode tool [codeModeTool]. */
         suspend fun acquire(
             durable: DurableProgramRun,
             code: String,
             tools: Collection<ToolDescriptor>,
+            inputs: JsonObject?,
+            codeModeTool: String,
         ): Acquired {
-            val hash = programHash(code, tools)
+            val hash = programHash(code, tools, inputs)
             // Checked before acquiring too, so a mismatched program does not fence out the run's rightful owner.
             durable.store.read(durable.runId)?.checkProgram(hash)
-            val header =
-                JournalHeader(durable.runId, hash, Random.nextLong(), Clock.System.now().toEpochMilliseconds())
+            val startEpochMs = Clock.System.now().toEpochMilliseconds()
+            val header = JournalHeader(durable.runId, hash, Random.nextLong(), startEpochMs, codeModeTool)
             val journal =
                 try {
                     durable.store.acquire(header, durable.epoch)
@@ -396,19 +404,22 @@ internal fun CallResult.toOutcome(): ToolOutcome =
     }
 
 /**
- * SHA-256 of the program text and the schemas of the tools it may call: each tool's name and its parameters' names,
- * whether they are required, and their types. Descriptions are left out, so rewording a tool's documentation does
- * not strand its journaled runs; renaming a tool or changing a parameter does. Neither the order of [tools] nor the
- * order of a tool's or an object's parameters changes the hash.
+ * SHA-256 of the program text, the schemas of the tools it may call, and its [inputs]' values. A tool's schema is its
+ * name and its parameters' names, whether they are required, and their types. Descriptions are left out, so rewording a
+ * tool's documentation does not strand its journaled runs; renaming a tool or changing a parameter does. Neither the
+ * order of [tools] nor the order of a tool's or an object's parameters changes the hash. The inputs count as the
+ * program sees them, as JSON, keys in order; a program without inputs hashes as it did before inputs existed.
  */
 internal fun programHash(
     code: String,
     tools: Collection<ToolDescriptor>,
+    inputs: JsonObject? = null,
 ): String {
     val schema =
         buildJsonObject {
             put("program", code)
             put("tools", JsonArray(tools.sortedBy { it.name }.map { it.schema() }))
+            if (inputs != null) put("inputs", inputs)
         }
     return MessageDigest.getInstance("SHA-256").digest(schema.toString().toByteArray()).toHexString()
 }

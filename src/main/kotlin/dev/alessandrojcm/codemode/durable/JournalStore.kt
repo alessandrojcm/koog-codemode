@@ -20,7 +20,8 @@ package dev.alessandrojcm.codemode.durable
  * ## Invariants
  *
  * For each run id, until [delete] removes its journal:
- * - The [header][JournalHeader] is written by the first [acquire] and never changes.
+ * - The [header][JournalHeader], every field of it including a `null` [JournalHeader.codeModeTool], is written by the
+ *   first [acquire] and never changes.
  * - The epoch only increases. A run with no journal is at epoch 0, so its first [acquire] returns 1, or an explicit
  *   epoch of at least 1. Every [acquire] returns a new epoch, greater than every epoch returned before for the run, so
  *   two owners never hold the same epoch. Epochs are positive [Long]s: an acquire past [Long.MAX_VALUE] fails with the

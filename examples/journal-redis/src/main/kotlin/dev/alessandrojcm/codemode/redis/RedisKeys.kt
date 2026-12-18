@@ -3,7 +3,8 @@ package dev.alessandrojcm.codemode.redis
 /**
  * The Redis keys of one key prefix. Each program run has four:
  *
- * - `<prefix>{<runId>}:run`, a hash: `programHash`, `seed`, `startEpochMs`, `epoch`, and `output` once finished;
+ * - `<prefix>{<runId>}:run`, a hash: `programHash`, `seed`, `startEpochMs`, `codeModeTool` if the header names one,
+ *   `epoch`, and `output` once finished;
  * - `<prefix>{<runId>}:records`, a list of the journal's records in append order, each a JSON object;
  * - `<prefix>{<runId>}:index`, a hash enforcing uniqueness: `seq:<seq>` holds the record's call id, `call:<callId>`
  *   its seq;

@@ -79,6 +79,29 @@ class JdbcSchemaTest {
         }
 
     @Test
+    fun `create adds the code-mode tool column to a runs table made before it`() =
+        runTest {
+            val prefix = TestPostgres.freshPrefix()
+            TestPostgres.withConnection { connection ->
+                connection.createStatement().use { statement ->
+                    val _ =
+                        statement.execute(
+                            "CREATE TABLE ${prefix}runs (run_id TEXT PRIMARY KEY, program_hash TEXT NOT NULL, " +
+                                "seed BIGINT NOT NULL, start_epoch_ms BIGINT NOT NULL, epoch BIGINT NOT NULL, " +
+                                "output TEXT)",
+                        )
+                }
+            }
+
+            JdbcSchema.create(TestPostgres.shared, prefix)
+            val store = JdbcJournalStore(TestPostgres.shared, prefix)
+            val journal = store.acquire(JournalHeader("run", "hash", 1, 2, codeModeTool = "run_code"), epoch = null)
+
+            assertEquals("run_code", checkNotNull(store.read("run")).header.codeModeTool)
+            assertEquals(journal, store.read("run"))
+        }
+
+    @Test
     fun `prefixes that are not plain identifiers are rejected`() {
         listOf("x; DROP TABLE y; --", "1abc_", "a-b_", "a.b.c_", "\"q\"_", "a b", "x".repeat(55)).forEach { prefix ->
             val _ = assertFailsWith<IllegalArgumentException>(prefix) { JdbcSchema.ddl(prefix) }
@@ -86,7 +109,7 @@ class JdbcSchemaTest {
             val _ = assertFailsWith<IllegalArgumentException>(prefix) { JdbcSnapshotStore(TestPostgres.shared, prefix) }
         }
         listOf("", "codemode_", "app.", "app.codemode_", "_x9_", "x".repeat(54)).forEach { prefix ->
-            assertEquals(3, JdbcSchema.ddl(prefix).size, prefix)
+            assertEquals(4, JdbcSchema.ddl(prefix).size, prefix)
         }
     }
 }

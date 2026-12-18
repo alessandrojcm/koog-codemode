@@ -486,7 +486,7 @@ pub fn run_gated(case: &Case) -> Option<Result<Value, String>> {
         releases: Mutex::default(),
     });
     let runtime = testing::in_place_runtime(vec![TOOL.to_owned()], host.clone(), TIMEOUT_MS, Some(DETERMINISM));
-    let run = runtime.execute(case.program.source(), Some(RUN_ID.to_owned()));
+    let run = runtime.execute(case.program.source(), Some(RUN_ID.to_owned()), None);
     drive(run, &runtime, &case.releases, |keys| {
         Releases::release(&host.releases, keys)
     })
@@ -661,7 +661,7 @@ impl Process {
         let sink: Arc<dyn SnapshotSink> = self.snapshots.clone();
         let run = self
             .runtime
-            .execute_durable(program.source(), RUN_ID.to_owned(), options, sink);
+            .execute_durable(program.source(), RUN_ID.to_owned(), None, options, sink);
         drive(run, &self.runtime, batches, |keys| {
             Releases::release(&self.host.releases, keys)
         })

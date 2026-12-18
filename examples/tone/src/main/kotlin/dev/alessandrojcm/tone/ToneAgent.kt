@@ -3,6 +3,7 @@ package dev.alessandrojcm.tone
 import ai.koog.agents.core.agent.AIAgent
 import ai.koog.agents.core.agent.GraphAIAgent
 import ai.koog.agents.core.agent.config.AIAgentConfig
+import ai.koog.agents.core.agent.context.agentInput
 import ai.koog.agents.core.agent.entity.AIAgentGraphStrategy
 import ai.koog.agents.core.tools.ToolRegistry
 import ai.koog.prompt.dsl.prompt
@@ -11,6 +12,7 @@ import ai.koog.prompt.llm.LLModel
 import ai.koog.prompt.params.LLMParams
 import dev.alessandrojcm.codemode.CodeModeLimits
 import dev.alessandrojcm.codemode.CodeModeTool
+import dev.alessandrojcm.codemode.ProgramInput
 import dev.alessandrojcm.codemode.codeModeStrategy
 
 /**
@@ -33,23 +35,38 @@ enum class ToneMode(
     /** The LLM calls the tone tools itself, as the notebook does. */
     TOOL_CALLING(TASK),
 
-    /** The LLM writes one program for [CodeModeTool], which fans out to the tone tools and aggregates. */
+    /**
+     * The LLM writes one program for [CodeModeTool], which fans out to the tone tools and aggregates. The program
+     * reads the document's sentences from its inputs ([SENTENCES]), so the LLM never copies them into it.
+     */
     CODE_MODE(
-        "$TASK Do all the analysis in a single program for the ${CodeModeTool.DEFAULT_NAME} tool: " +
-            "put the sentences in a JavaScript array, call the tools for every sentence together with " +
-            "`Promise.all`, aggregate their results in the program, and return the summary as an object. " +
-            "Then answer from that object.",
+        "$TASK Do all the analysis in a single program for the ${CodeModeTool.DEFAULT_NAME} tool. The document is " +
+            "already split into sentences for you in `inputs.${SENTENCES_INPUT}`: read them from there, and don't " +
+            "write them into the program. Call the tools for every sentence together with `Promise.all`, aggregate " +
+            "their results in the program, and return the summary as an object. Then answer from that object.",
     ),
 }
 
+/** The name of the input that holds the document's sentences. */
+const val SENTENCES_INPUT = "sentences"
+
+/**
+ * The document's sentences, from the agent's input, as programs read them in `inputs.sentences`: the LLM never retypes
+ * the document, which costs output tokens and risks changing it.
+ */
+val SENTENCES: ProgramInput =
+    ProgramInput<List<String>>(SENTENCES_INPUT, "The document's sentences, in order.") { context ->
+        sentencesOf(context.agentInput<String>())
+    }
+
 /**
  * Code mode over the tone tools: programs call them as `tools.positive_tone_analyzer({ text })` and so on, bounded by
- * [limits].
+ * [limits], and read the document's sentences as `inputs.sentences`.
  */
 fun toneCodeModeTool(
     tools: ToneTools = ToneTools(),
     limits: CodeModeLimits = CodeModeLimits(),
-): CodeModeTool = CodeModeTool(tools.asTools(), limits)
+): CodeModeTool = CodeModeTool(tools.asTools(), limits, inputs = listOf(SENTENCES))
 
 /** The model an agent calls, with the parameters of its requests. */
 class LlmSetup(
