@@ -73,9 +73,9 @@ val cargoBuild =
         outputs.files(libraryFile, bindgenFile)
     }
 
-// The crate's own tests (rust/src/delivery_order_tests.rs): in which order tool results reach a program, polled by hand.
-// They run twice, the second time in psychoscript's round-trip test mode, which restores runs into a fresh VM as a
-// resume would. Same cargo, profile and features as cargoBuild, so they reuse its build.
+// The crate's own tests, polling runs by hand: rust/src/delivery_order_tests.rs (in which order tool results reach a
+// program) and rust/src/durable_tests.rs (snapshots, resuming from them, stalled replays). They run twice, the second
+// time in psychoscript's round-trip test mode, which restores runs into a fresh VM as a resume would. Same cargo, profile and features as cargoBuild, so they reuse its build.
 fun registerCargoTest(
     name: String,
     roundTrip: Boolean,

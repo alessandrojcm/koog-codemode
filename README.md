@@ -57,6 +57,124 @@ Telling the LLM in the system prompt to do all of its work in one program for `r
 Each program call appears as its own tool event and `execute_tool <name>` span, in the same node as the `run_code`
 call, not nested under it.
 
+## Durable code mode
+
+A program runs inside one Koog node, so `Persistence` can't checkpoint in the middle of it. Without more, a node that
+dies 30 calls into a 40-call program runs it again from the start, repeating those 30 calls and their side effects.
+Durable code mode makes a program run recoverable instead.
+
+### What it guarantees
+
+- **Journal.** Every tool result is appended to the program run's journal before the program receives it.
+- **Replay.** Running the same program under the same run id replays the journal: calls it recorded get their recorded
+  results, in the recorded order, without running; the rest run live. `Math.random` and `crypto` are seeded from the
+  journal, so the program makes the same calls again. A run that finished returns its recorded output. A different
+  program, or different tool schemas, under the same run id fails with `ProgramMismatchException`; a replay that
+  departs from the journal fails with `ReplayDivergedException`.
+- **At least once for the call in flight.** A call that was running when the node died runs again on recovery. Each
+  call has a stable call key, `<runId>:<callId>`, the same in every attempt, which a tool reads from its
+  `ToolCallMetadata` under `CodeModeTool.CALL_KEY` to apply its effect once.
+- **Fencing.** Each attempt acquires the run's journal with a higher epoch. A node that was presumed dead and is still
+  running can't append any more: it fails with `FencedOutException`, and no call of its runs after that.
+- **Snapshots are an accelerator.** With a snapshot store, a run saves its VM every `snapshotEvery` results (32 by
+  default), and a recovery resumes from the latest snapshot and replays only the journal after it. A snapshot is used
+  only on the psychoscript build that wrote it; otherwise, or if the store fails, recovery replays the whole journal
+  with the same result.
+
+`FencedOutException`, `ProgramMismatchException` and `ReplayDivergedException` stop the agent run instead of reaching
+the LLM, and the supervisors don't retry them; a journal store's own errors also stop it, and are retried. Each
+execution of a durable run reports what it replayed, ran live, or resumed from a snapshot as a `ProgramRunReport`,
+through `DurableCodeMode`'s `onProgramRun`; `ProgramRunSpanAdapter` puts it on the `run_code` span.
+
+### Wiring
+
+Install `DurableCodeMode` next to Koog's `Persistence`, with stores that outlive the agent instance, and run the agent
+with a stable session id. The run id of each program run is `<session id>:<run_code tool-call id>`.
+
+In one process, with `LocalSupervisor` retrying a session whose agent run throws:
+
+```kotlin
+val journals = InMemoryJournalStore()
+val snapshotStore = InMemorySnapshotStore()
+val checkpoints = InMemoryPersistenceStorageProvider()
+
+fun buildAgent() = AIAgent(
+    promptExecutor = executor,
+    agentConfig = agentConfig,
+    strategy = agentStrategy, // the code-mode strategy above
+    toolRegistry = toolRegistry,
+    installFeatures = {
+        install(Persistence) { storage = checkpoints }
+        install(DurableCodeMode) {
+            journal = journals
+            snapshots = snapshotStore // optional
+        }
+    },
+)
+
+val planner = SupervisedAgent("planner", String.serializer(), String.serializer()) { input, sessionId ->
+    buildAgent().use { it.run(input, sessionId) }
+}
+val answer = LocalSupervisor().run(planner, sessionId = "order-42", input = "…")
+```
+
+Across nodes, with `TemporalSupervisor` (module `koog-codemode-temporal`) moving a session to another worker when its
+node stops heartbeating, and the JDBC stores (module `koog-codemode-jdbc`) on PostgreSQL:
+
+```kotlin
+JdbcSchema.create(dataSource)
+install(Persistence) { storage = checkpointsEveryNodeCanRead }
+install(DurableCodeMode) {
+    journal = JdbcJournalStore(dataSource)
+    snapshots = JdbcSnapshotStore(dataSource)
+}
+
+// On every worker node:
+registerSupervisedAgents(factory.newWorker("agents"), listOf(planner))
+factory.start()
+
+// Anywhere:
+val answer = TemporalSupervisor(client, taskQueue = "agents").run(planner, "order-42", "…")
+```
+
+[`examples/durable`](examples/durable) does this end to end and tests a failover between two workers. See also the
+READMEs of [`jdbc`](jdbc/README.md) and [`temporal`](temporal/README.md).
+
+### Extension points
+
+- `JournalStore`: `acquire`, `append`, `finish` and `read`. It needs one capability, a conditional write that rejects
+  an append at an old epoch. `InMemoryJournalStore` and `JdbcJournalStore` implement it.
+- `SnapshotStore`: `put`, `latest` and `delete`, with no fencing. `InMemorySnapshotStore` and `JdbcSnapshotStore`
+  implement it.
+- `Supervisor`: runs a session's attempts until one completes, each with an `Attempt(sessionId, number, epoch)` in its
+  coroutine context. A supervisor that can run two attempts of a session at once must give increasing epochs; one that
+  runs them one after another in one process gives `null`, each journal's next epoch. `LocalSupervisor` and
+  `TemporalSupervisor` implement it.
+
+Each interface's KDoc is its contract, and the library's test fixtures check an implementation against it: extend
+`JournalStoreContract`, `SnapshotStoreContract` or `SupervisorContract` in your tests, with
+`testImplementation(testFixtures("dev.alessandrojcm:koog-codemode:0.1.0"))`. `SupervisorContract` hands your factory
+the agents each test runs and its maximum number of attempts, so a distributed supervisor can register the agents on
+its workers before any session starts.
+
+### Limits
+
+- `Date.now` (and `console.time`) is frozen for the whole program run, so programs can't measure elapsed time.
+- Only tools extending `ToolBase` receive the call key; `Tool` subclasses and `@Tool` methods can't dedupe on it.
+- The LLM provider must give tool calls ids: a `run_code` call without one fails the agent run, since its run id
+  wouldn't be stable.
+- Resetting a session's Temporal workflow restarts its attempt numbers, and with them its epochs, at 1. It is not
+  supported. Likewise, once Temporal's retention period has removed a closed session's workflow, running that session
+  id again starts at attempt 1 and is fenced out by its old journal. Rerun a session under a new session id.
+- While a recovering run replays, its computation runs on the thread polling it rather than psychoscript's worker
+  thread, so a replay that stalls (waits for a result whose call the program never makes) can be detected and fails
+  with `ReplayDivergedException` instead of hanging. That lasts until every journaled result is delivered, or, with
+  snapshots, until the next snapshot.
+- Replayed calls run no tool, so they emit no Koog tool events or spans; the report shows them.
+
+[ADR 0001](docs/adr/0001-durable-code-mode-journal-and-replay.md), [0002](docs/adr/0002-supervision-is-a-pluggable-adapter.md)
+and [0003](docs/adr/0003-snapshots-are-a-replay-accelerator.md) record the design and its trade-offs.
+
 ## Example
 
 `examples/calculator` ports Koog's Calculator notebook. It runs either with plain tool calling, as the notebook does,
@@ -76,6 +194,8 @@ Without mise, run `OPENCODE_KEY=... ./gradlew :examples:calculator:run --args="-
 comparison, run `:examples:calculator:compare --args="<runs> [TOOL_CALLING|CODE_MODE]"`. The comparison prints wall
 time, LLM calls, tool calls, tokens and an estimated cost for each run.
 
+`examples/durable` is durable code mode end to end, described [above](#durable-code-mode). Its test needs no network.
+
 ## Depend on it
 
 Nothing is published. Use it through a Gradle composite build: check this repository out next to your project, then
@@ -90,6 +210,9 @@ and add the dependency:
 ```kotlin
 dependencies {
     implementation("dev.alessandrojcm:koog-codemode:0.1.0")
+    // Optional: the JDBC journal and snapshot stores, and the Temporal supervisor.
+    implementation("dev.alessandrojcm:koog-codemode-jdbc:0.1.0")
+    implementation("dev.alessandrojcm:koog-codemode-temporal:0.1.0")
 }
 ```
 
@@ -101,8 +224,12 @@ system property `koog.codemode.library` at a `koog_codemode` library built for t
 
 ## Layout
 
-- `src/`: the Koog API.
+- `src/`: the Koog API, durable code mode, and `LocalSupervisor`. `src/testFixtures` holds the store and supervisor
+  contract suites.
+- `jdbc/`: `koog-codemode-jdbc`, the PostgreSQL journal and snapshot stores.
+- `temporal/`: `koog-codemode-temporal`, the Temporal supervisor.
 - `examples/calculator`: the calculator example.
+- `examples/durable`: the durable code mode example.
 - `ffi/`: the native library. `ffi/rust` is a Rust crate wrapping psychoscript. Its Kotlin bindings are generated
   with UniFFI's JNI backend at build time, and `NativeLibrary` loads the library from the JAR.
 

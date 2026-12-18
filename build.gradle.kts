@@ -9,7 +9,8 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.detekt)
     `java-library`
-    // JournalStoreContract, the JournalStore contract as tests, for adapters in other builds to run.
+    // JournalStoreContract, SnapshotStoreContract and SupervisorContract: the interfaces' contracts as tests, for
+    // implementations in other builds to run.
     `java-test-fixtures`
 }
 
@@ -36,6 +37,8 @@ dependencies {
     api(libs.kotlinx.coroutines.core)
     // The FFI types stay off consumers' compile classpath.
     implementation(project(":ffi"))
+    // Only ProgramRunSpanAdapter uses it, and only agents that install OpenTelemetry load that class.
+    compileOnly(libs.koog.agents.features.opentelemetry)
 
     testFixturesApi(kotlin("test-junit5"))
     testFixturesApi(libs.kotlinx.coroutines.test)
@@ -45,12 +48,24 @@ dependencies {
     testImplementation(libs.koog.agents.test)
     testImplementation(libs.koog.agents.features.event.handler)
     testImplementation(libs.koog.agents.features.opentelemetry)
+    testImplementation(libs.koog.agents.features.snapshot)
 }
 
 tasks.test {
     useJUnitPlatform()
     // The native library loads through JNI, a restricted method the JDK warns about unless allowed.
     jvmArgs("--enable-native-access=ALL-UNNAMED")
+}
+
+// Every project's failing tests print their full assertion message and stack trace, so a CI log says what failed:
+// Gradle's short format names only the first frame in the test class, which for a coroutine test is its runTest line.
+allprojects {
+    tasks.withType<Test>().configureEach {
+        testLogging {
+            exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+            events("failed")
+        }
+    }
 }
 
 detekt {

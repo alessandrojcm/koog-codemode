@@ -1,11 +1,31 @@
 package dev.alessandrojcm.codemode.durable
 
+import ai.koog.agents.core.tools.ToolDescriptor
+import ai.koog.agents.core.tools.ToolParameterDescriptor
+import ai.koog.agents.core.tools.ToolParameterType
+import dev.alessandrojcm.codemode.abortingOnCancel
+import dev.alessandrojcm.codemode.ffi.CodeModeRuntime
 import dev.alessandrojcm.codemode.ffi.Determinism
+import dev.alessandrojcm.codemode.ffi.Divergence
+import dev.alessandrojcm.codemode.ffi.DurableOptions
+import dev.alessandrojcm.codemode.ffi.ProgramOutcome
+import dev.alessandrojcm.codemode.ffi.RunStart
+import dev.alessandrojcm.codemode.ffi.SnapshotSink
 import dev.alessandrojcm.codemode.ffi.ToolOutcome
 import dev.alessandrojcm.codemode.ffi.ToolReply
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 import kotlin.random.Random
@@ -26,35 +46,104 @@ import kotlin.time.Clock
  *
  * The run fails, instead of handing the program an error, when the journal cannot be written ([FencedOutException]
  * or the store's own failure), when [runId]'s journal belongs to another program ([ProgramMismatchException]), or when
- * the replay diverges from the journal ([ReplayDivergedException]). A call that was running when a run died runs again
- * on replay: tools see the call key in their metadata (see
+ * the replay diverges from the journal ([ReplayDivergedException]): a replayed call differs from its record, or the
+ * replay stalls, waiting for a result whose call the program never makes. A call that was running when a run died runs
+ * again on replay: tools see the call key in their metadata (see
  * [CodeModeTool.CALL_KEY][dev.alessandrojcm.codemode.CodeModeTool.CALL_KEY]) and must dedupe on it to apply an effect
  * only once.
+ *
+ * ## Snapshots
+ *
+ * With [snapshots], the run also saves a [snapshot][ProgramSnapshot] of its VM each time [snapshotEvery] more results
+ * have been delivered, and a recovery resumes from the latest one instead of replaying the whole journal (ADR 0003).
+ * Snapshots only save time; the journal stays the source of truth:
+ * - A snapshot is saved only after every result it covers is journaled, and in the background: the run doesn't wait
+ *   for [SnapshotStore.put]. Taking one stops the run at its next step boundary and resumes it in place, which costs
+ *   about a fifth of a millisecond for a small program and grows with its state: about half a millisecond for 75 KB.
+ * - A recovery uses the latest snapshot only if it was written by this library's psychoscript build, the journal holds
+ *   every result it covers, and its bytes are intact and belong to this run and program. It then replays only the
+ *   records after it. Otherwise it replays the whole journal, with the same result.
+ * - The run's snapshots are deleted once it finishes.
+ * - A failed [SnapshotStore.put], [SnapshotStore.latest] or [SnapshotStore.delete] is logged and the run carries on.
+ *
+ * @property store the journal.
+ * @property runId the program run's identity, unique per `run_code` call.
+ * @property epoch the epoch to acquire the run with; `null` takes the next one.
+ * @property snapshots where the run's snapshots go; `null` takes none, and recovery always replays the whole journal.
+ * @property snapshotEvery how many results are delivered between two snapshots; must be positive.
  */
 public class DurableProgramRun(
     public val store: JournalStore,
     public val runId: String,
     public val epoch: Long? = null,
+    public val snapshots: SnapshotStore? = null,
+    public val snapshotEvery: Int = DEFAULT_SNAPSHOT_EVERY,
 ) : AbstractCoroutineContextElement(DurableProgramRun) {
+    init {
+        require(snapshotEvery > 0) { "snapshotEvery must be positive, was $snapshotEvery" }
+    }
+
     /** The key of [DurableProgramRun] in a coroutine context. */
-    public companion object Key : CoroutineContext.Key<DurableProgramRun>
+    public companion object Key : CoroutineContext.Key<DurableProgramRun> {
+        /**
+         * [snapshotEvery]'s default. A snapshot of a small program costs about as much as replaying a dozen results
+         * from an in-memory journal, so this keeps snapshots under a tenth of a run's cost while a recovery replays at
+         * most this many results.
+         */
+        public const val DEFAULT_SNAPSHOT_EVERY: Int = 32
+    }
 }
 
 /** A durable program run this process owns, from its acquisition until it finishes. */
 internal class JournaledRun private constructor(
     private val store: JournalStore,
     journal: Journal,
+    private val snapshotting: Snapshotting? = null,
 ) {
     val runId: String = journal.header.runId
-    private val epoch = journal.epoch
+
+    /** The epoch this process acquired the run with. */
+    val epoch: Long = journal.epoch
     val determinism = Determinism(journal.header.seed.toULong(), journal.header.startEpochMs)
 
     /** The journal's records by call id: the calls replay answers. */
     private val replayed: Map<Long, JournalRecord> = journal.records.associateBy { it.callId }
 
+    /** The journal's records as acquired, by seq. */
+    private val records: List<JournalRecord> = journal.records
+
     /** Serializes appends, so seqs are assigned in the order records reach the journal. */
     private val appending = Mutex()
+
+    /** How many records the journal holds: read without [appending] when a snapshot is saved. */
+    @Volatile
     private var nextSeq = journal.records.size.toLong()
+
+    private val replayedCalls = AtomicInteger()
+    private val liveCalls = AtomicInteger()
+
+    /** How many calls the journal has answered so far, without running them. */
+    val replayedCount: Int get() = replayedCalls.get()
+
+    /** How many calls have run live and been appended so far. */
+    val liveCount: Int get() = liveCalls.get()
+
+    /** How many results the snapshot this run resumed from had delivered, once it has started from one. */
+    @Volatile
+    var resumedFromSnapshot: Long? = null
+        private set
+
+    /**
+     * Every call made so far, by call id. Taking a snapshot drops the calls in flight and the resumed run makes them
+     * again with the same call key; they get the first call's reply, so a tool runs at most once per call key here.
+     */
+    private val calls = ConcurrentHashMap<Long, MadeCall>()
+
+    private class MadeCall(
+        val tool: String,
+        val argsJson: String,
+        val reply: CompletableDeferred<ToolReply>,
+    )
 
     init {
         journal.records.forEachIndexed { index, record ->
@@ -69,7 +158,8 @@ internal class JournaledRun private constructor(
 
     /**
      * Answers the call [callKey] from the journal, or runs it with [live] and appends its result. Returns once the
-     * result may be released to the program, with its seq. Throws when the run must stop.
+     * result may be released to the program, with its seq. A call key made again gets the reply the first call gets.
+     * Throws when the run must stop.
      */
     suspend fun call(
         callKey: String,
@@ -78,6 +168,32 @@ internal class JournaledRun private constructor(
         live: suspend () -> CallResult,
     ): ToolReply {
         val callId = callIdOf(callKey)
+        val made = MadeCall(tool, argsJson, CompletableDeferred())
+        val first = calls.putIfAbsent(callId, made)
+        if (first != null) {
+            if (first.tool != tool || first.argsJson != argsJson) {
+                throw ReplayDivergedException(
+                    runId,
+                    callId,
+                    "the call was made as ${first.tool}(${first.argsJson}), then again as $tool($argsJson)",
+                )
+            }
+            return first.reply.await()
+        }
+        try {
+            return answer(callId, tool, argsJson, live).also { val _ = made.reply.complete(it) }
+        } finally {
+            // Unanswered: the run is ending, and a call made again ends with it.
+            made.reply.cancel()
+        }
+    }
+
+    private suspend fun answer(
+        callId: Long,
+        tool: String,
+        argsJson: String,
+        live: suspend () -> CallResult,
+    ): ToolReply {
         val recorded = replayed[callId]
         if (recorded != null) {
             if (recorded.tool != tool || recorded.argsJson != argsJson) {
@@ -87,6 +203,7 @@ internal class JournaledRun private constructor(
                     "the journal has ${recorded.tool}(${recorded.argsJson}), the program called $tool($argsJson)",
                 )
             }
+            val _ = replayedCalls.incrementAndGet()
             return reply(recorded.seq, recorded.result)
         }
         val result = live()
@@ -97,10 +214,63 @@ internal class JournaledRun private constructor(
                 nextSeq = seq + 1
                 seq
             }
+        val _ = liveCalls.incrementAndGet()
         return reply(seq, result)
     }
 
-    suspend fun finish(output: String) = store.finish(runId, epoch, output)
+    /**
+     * Runs [code] in [runtime] as this run: from the start, replaying the journal, or from the snapshot chosen when it
+     * was acquired, taking snapshots as it goes. Aborts the native run if the caller is cancelled.
+     *
+     * Throws [ReplayDivergedException] when the replay stalls or delivers a result twice.
+     */
+    suspend fun execute(
+        runtime: CodeModeRuntime,
+        code: String,
+    ): ProgramOutcome {
+        val journaled = records.size.toLong()
+        val durable =
+            if (snapshotting == null) {
+                val options = DurableOptions(journaled.toULong(), snapshotEvery = null, resume = null)
+                runtime.abortingOnCancel { executeDurable(code, runId, options, NoSnapshots) }
+            } else {
+                val options = snapshotting.options(journaled)
+                snapshotting
+                    .writing({ nextSeq }) { sink ->
+                        runtime.abortingOnCancel { executeDurable(code, runId, options, sink) }
+                    }.also { snapshotting.started(it.start) }
+            }
+        (durable.start as? RunStart.FromSnapshot)?.let { resumedFromSnapshot = it.delivered.toLong() }
+        durable.divergence?.let { throw diverged(it) }
+        return durable.outcome
+    }
+
+    private fun diverged(divergence: Divergence): ReplayDivergedException {
+        val (seq, detail) =
+            when (divergence) {
+                is Divergence.Stalled -> {
+                    divergence.waitingFor.toLong() to
+                        "the replay stalled: the journal delivered this call's result as result " +
+                        "${divergence.waitingFor}, but the program never made the call, so no later result can reach it"
+                }
+
+                is Divergence.Repeated -> {
+                    divergence.seq.toLong() to
+                        "result ${divergence.seq}, this call's, was answered again after the program had received it"
+                }
+            }
+        val record =
+            checkNotNull(records.getOrNull(seq.toInt())) {
+                "Program run $runId waits for result $seq, which its journal does not hold"
+            }
+        return ReplayDivergedException(runId, record.callId, detail)
+    }
+
+    /** Records the run's [output] and deletes its snapshots. */
+    suspend fun finish(output: String) {
+        store.finish(runId, epoch, output)
+        snapshotting?.deleteAll()
+    }
 
     private fun callIdOf(callKey: String): Long {
         val prefix = "$runId:"
@@ -110,9 +280,10 @@ internal class JournaledRun private constructor(
 
     /** What acquiring a run found. */
     sealed interface Acquired {
-        /** The run had finished with [output]. */
+        /** The run had finished with [output]; acquiring it raised its epoch to [epoch]. */
         data class Finished(
             val output: String,
+            val epoch: Long,
         ) : Acquired
 
         /** The run is this process's to execute, replaying its journal. */
@@ -122,13 +293,13 @@ internal class JournaledRun private constructor(
     }
 
     companion object {
-        /** Acquires [durable]'s run for [code] with [toolNames]. */
+        /** Acquires [durable]'s run for [code] with [tools]. */
         suspend fun acquire(
             durable: DurableProgramRun,
             code: String,
-            toolNames: Collection<String>,
+            tools: Collection<ToolDescriptor>,
         ): Acquired {
-            val hash = programHash(code, toolNames)
+            val hash = programHash(code, tools)
             // Checked before acquiring too, so a mismatched program does not fence out the run's rightful owner.
             durable.store.read(durable.runId)?.checkProgram(hash)
             val header =
@@ -136,12 +307,10 @@ internal class JournaledRun private constructor(
             val journal = durable.store.acquire(header, durable.epoch)
             journal.checkProgram(hash)
             val output = journal.output
-            return if (output !=
-                null
-            ) {
-                Acquired.Finished(output)
+            return if (output != null) {
+                Acquired.Finished(output, journal.epoch)
             } else {
-                Acquired.Running(JournaledRun(durable.store, journal))
+                Acquired.Running(JournaledRun(durable.store, journal, Snapshotting.of(durable, journal)))
             }
         }
 
@@ -151,6 +320,14 @@ internal class JournaledRun private constructor(
             }
         }
     }
+}
+
+/** The sink of a run that takes no snapshots: it is never called. */
+private object NoSnapshots : SnapshotSink {
+    override fun save(
+        delivered: ULong,
+        bytes: ByteArray,
+    ) = Unit
 }
 
 private fun reply(
@@ -164,16 +341,74 @@ internal fun CallResult.toOutcome(): ToolOutcome =
         is CallResult.Failure -> ToolOutcome.Failure(message)
     }
 
-/** SHA-256 of the program text and the set of tool names it may call. */
+/**
+ * SHA-256 of the program text and the schemas of the tools it may call: each tool's name and its parameters' names,
+ * whether they are required, and their types. Descriptions are left out, so rewording a tool's documentation does
+ * not strand its journaled runs; renaming a tool or changing a parameter does. Neither the order of [tools] nor the
+ * order of a tool's or an object's parameters changes the hash.
+ */
 internal fun programHash(
     code: String,
-    toolNames: Collection<String>,
+    tools: Collection<ToolDescriptor>,
 ): String {
-    val digest = MessageDigest.getInstance("SHA-256")
-    digest.update(code.toByteArray())
-    toolNames.toSortedSet().forEach { name ->
-        digest.update(0)
-        digest.update(name.toByteArray())
-    }
-    return digest.digest().toHexString()
+    val schema =
+        buildJsonObject {
+            put("program", code)
+            put("tools", JsonArray(tools.sortedBy { it.name }.map { it.schema() }))
+        }
+    return MessageDigest.getInstance("SHA-256").digest(schema.toString().toByteArray()).toHexString()
 }
+
+private fun ToolDescriptor.schema(): JsonElement =
+    buildJsonObject {
+        put("name", name)
+        put("required", requiredParameters.schema())
+        put("optional", optionalParameters.schema())
+    }
+
+private fun List<ToolParameterDescriptor>.schema(): JsonElement =
+    JsonArray(
+        sortedBy { it.name }.map { parameter ->
+            buildJsonArray {
+                add(JsonPrimitive(parameter.name))
+                add(parameter.type.schema())
+            }
+        },
+    )
+
+private fun ToolParameterType.schema(): JsonElement =
+    when (this) {
+        ToolParameterType.String,
+        ToolParameterType.Null,
+        ToolParameterType.Integer,
+        ToolParameterType.Float,
+        ToolParameterType.Boolean,
+        -> {
+            JsonPrimitive(name)
+        }
+
+        is ToolParameterType.Enum -> {
+            buildJsonObject {
+                put("enum", JsonArray(entries.sorted().map(::JsonPrimitive)))
+            }
+        }
+
+        is ToolParameterType.List -> {
+            buildJsonObject { put("items", itemsType.schema()) }
+        }
+
+        is ToolParameterType.AnyOf -> {
+            buildJsonObject {
+                put("anyOf", JsonArray(types.map { it.type.schema() }.sortedBy { it.toString() }))
+            }
+        }
+
+        is ToolParameterType.Object -> {
+            buildJsonObject {
+                put("properties", properties.schema())
+                put("required", JsonArray(requiredProperties.sorted().map(::JsonPrimitive)))
+                put("additionalProperties", additionalProperties?.let(::JsonPrimitive) ?: JsonNull)
+                put("additionalPropertiesType", additionalPropertiesType?.schema() ?: JsonNull)
+            }
+        }
+    }

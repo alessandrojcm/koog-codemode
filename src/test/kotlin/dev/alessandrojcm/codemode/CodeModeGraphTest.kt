@@ -18,22 +18,11 @@ import ai.koog.prompt.llm.LLMCapability
 import ai.koog.prompt.llm.LLMProvider
 import ai.koog.prompt.llm.LLModel
 import ai.koog.utils.io.use
-import io.opentelemetry.sdk.common.CompletableResultCode
-import io.opentelemetry.sdk.trace.data.SpanData
-import io.opentelemetry.sdk.trace.export.SpanExporter
-import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.test.runTest
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
 import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
-import kotlin.time.Duration.Companion.seconds
 
 private const val QUESTION = "(10 + 20) * (5 + 5) / (2 - 11)"
 
@@ -48,9 +37,6 @@ private val PROGRAM =
 
 private val PROGRAM_TOOLS = listOf("divide", "minus", "multiply", "plus", "plus")
 
-/** Koog names a tool call's span `execute_tool <tool name>`, per the GenAI semantic conventions. */
-private const val TOOL_SPAN_PREFIX = "execute_tool "
-
 private val model =
     LLModel(
         provider = LLMProvider.OpenAI,
@@ -58,26 +44,6 @@ private val model =
         capabilities = listOf(LLMCapability.Completion, LLMCapability.Tools),
         contextLength = 100_000,
     )
-
-/** Keeps every span it is given. Koog's span processors export on `Dispatchers.Default`, after a span ends. */
-private class CollectingSpanExporter(
-    private val realTime: CoroutineDispatcher = Dispatchers.Default,
-) : SpanExporter {
-    private val exported = MutableStateFlow(emptyList<SpanData>())
-
-    /** Waits, in real time, until the spans exported so far satisfy [predicate]. */
-    suspend fun awaitSpans(predicate: (List<SpanData>) -> Boolean): List<SpanData> =
-        withContext(realTime) { withTimeout(5.seconds) { exported.first(predicate) } }
-
-    override fun export(spans: Collection<SpanData>): CompletableResultCode {
-        exported.update { it + spans }
-        return CompletableResultCode.ofSuccess()
-    }
-
-    override fun flush(): CompletableResultCode = CompletableResultCode.ofSuccess()
-
-    override fun shutdown(): CompletableResultCode = CompletableResultCode.ofSuccess()
-}
 
 /** The intended setup: leaf tools and code mode in the registry, a subgraph showing the LLM only code mode. */
 private fun codeModeAgent(installFeatures: GraphAIAgent.FeatureContext.() -> Unit): GraphAIAgent<String, String> {

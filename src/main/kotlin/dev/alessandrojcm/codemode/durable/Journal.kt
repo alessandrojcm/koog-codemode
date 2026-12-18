@@ -7,8 +7,9 @@ package dev.alessandrojcm.codemode.durable
  * the same values as the first time. `Date.now` always reads [startEpochMs]: a program run cannot measure elapsed time.
  *
  * @property runId the program run's identity.
- * @property programHash a hash of the program text and the names of the tools it may call; a replay of another program
- *   under the same run id fails with [ProgramMismatchException].
+ * @property programHash a hash of the program text and the schemas (names, parameters and their types) of the tools it
+ *   may call; a replay of another program, or of the same program against changed tools, under the same run id fails
+ *   with [ProgramMismatchException].
  * @property seed the seed of the run's `Math.random` and `crypto`.
  * @property startEpochMs what `Date.now` reads throughout the run, in milliseconds since the Unix epoch.
  */

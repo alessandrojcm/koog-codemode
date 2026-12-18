@@ -12,13 +12,17 @@ import ai.koog.prompt.message.MessagePart
 import ai.koog.serialization.kotlinx.toKotlinxJsonElement
 import ai.koog.serialization.typeToken
 import dev.alessandrojcm.codemode.durable.CallResult
+import dev.alessandrojcm.codemode.durable.DurableNode
 import dev.alessandrojcm.codemode.durable.DurableProgramRun
 import dev.alessandrojcm.codemode.durable.JournaledRun
+import dev.alessandrojcm.codemode.durable.ProgramRunReport
+import dev.alessandrojcm.codemode.durable.ProgramRunTally
 import dev.alessandrojcm.codemode.durable.toOutcome
 import dev.alessandrojcm.codemode.ffi.CodeModeRuntime
 import dev.alessandrojcm.codemode.ffi.ProgramOutcome
 import dev.alessandrojcm.codemode.ffi.ToolHost
 import dev.alessandrojcm.codemode.ffi.ToolReply
+import io.github.oshai.kotlinlogging.KotlinLogging
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
@@ -52,7 +56,9 @@ import kotlin.time.Duration.Companion.seconds
  * [CALL_KEY].
  *
  * With a [DurableProgramRun] in the coroutine context, the program run is durable: its tool results are journaled
- * before the program receives them, and running it again replays them.
+ * before the program receives them, and running it again replays them. Its program hash covers the program text and
+ * the schemas of [tools]. A durable run that cannot continue safely throws instead of returning an output; see
+ * [DurableProgramRun].
  */
 public class CodeModeTool(
     tools: List<ToolDescriptor>,
@@ -65,6 +71,7 @@ public class CodeModeTool(
         val code: String,
     )
 
+    private val tools = tools.toList()
     private val toolNames = tools.map { it.name }
     private val timeoutMs =
         timeout?.let {
@@ -85,18 +92,40 @@ public class CodeModeTool(
         }
     }
 
-    /** Runs [code] durably as [durable], or returns its recorded output if it has finished. */
+    /**
+     * Runs [code] durably as [durable], or returns its recorded output if it has finished. Reports how it ended to the
+     * [DurableNode] running it, if any, which also learns of a failure that must stop the agent run.
+     */
     private suspend fun runDurably(
         code: String,
         environment: AIAgentEnvironment,
         durable: DurableProgramRun,
+    ): String {
+        val tally = ProgramRunTally(durable.runId)
+        val outcome = outcomeOf { runDurably(code, environment, durable, tally) }
+        val failure = outcome.exceptionOrNull()
+        if (failure !is CancellationException) {
+            val report = tally.report(failure)
+            if (report.recovered) logger.info { report.describe() }
+            currentCoroutineContext()[DurableNode]?.ended(report)
+        }
+        return outcome.getOrThrow()
+    }
+
+    private suspend fun runDurably(
+        code: String,
+        environment: AIAgentEnvironment,
+        durable: DurableProgramRun,
+        tally: ProgramRunTally,
     ): String =
-        when (val acquired = JournaledRun.acquire(durable, code, toolNames)) {
+        when (val acquired = JournaledRun.acquire(durable, code, tools)) {
             is JournaledRun.Acquired.Finished -> {
+                tally.finishedEpoch = acquired.epoch
                 acquired.output
             }
 
             is JournaledRun.Acquired.Running -> {
+                tally.run = acquired.run
                 runProgram(code, environment, acquired.run).render().also {
                     acquired.run.finish(it)
                 }
@@ -132,7 +161,7 @@ public class CodeModeTool(
                         val _ = fatal.await()
                         runtime.abort()
                     }
-                val outcome = runtime.executeAbortable(code, journal?.runId)
+                val outcome = journal?.execute(runtime, code) ?: runtime.abortingOnCancel { execute(code, null) }
                 abortOnFailure.cancel()
                 coroutineContext.cancelChildren()
                 if (fatal.isCompleted) throw fatal.await()
@@ -156,6 +185,20 @@ public class CodeModeTool(
     }
 }
 
+private val logger = KotlinLogging.logger {}
+
+private fun ProgramRunReport.describe(): String {
+    val acquired = epoch?.let { "at epoch $it" }.orEmpty()
+    val failed = failure?.let { ", then failed: $it" }.orEmpty()
+    return if (returnedRecordedOutput) {
+        "Program run $runId had finished; returned its recorded output $acquired"
+    } else {
+        val snapshot = resumedFromSnapshot?.let { " from a snapshot after $it results," }.orEmpty()
+        "Program run $runId resumed $acquired:$snapshot replayed $replayedCalls calls from its journal, " +
+            "ran $liveCalls live$failed"
+    }
+}
+
 /**
  * Runs a program's call as the agent runs the LLM's: decoded, executed, encoded and reported to Koog's features by the
  * environment. The call's id is its [callKey], which the tool also finds in its metadata under [CodeModeTool.CALL_KEY].
@@ -175,15 +218,13 @@ private suspend fun AIAgentEnvironment.callTool(
 }
 
 /**
- * Runs [code], ending the run when the caller is cancelled: the native run does not notice the coroutine awaiting it
- * being cancelled, so this aborts it and waits for it to stop. Aborting a run that has finished does nothing.
+ * Runs [run], one of this runtime's runs, ending it when the caller is cancelled: the native run does not notice the
+ * coroutine awaiting it being cancelled, so this aborts it and waits for it to stop. Aborting a run that has finished
+ * does nothing.
  */
-private suspend fun CodeModeRuntime.executeAbortable(
-    code: String,
-    runId: String?,
-): ProgramOutcome =
+internal suspend fun <T> CodeModeRuntime.abortingOnCancel(run: suspend CodeModeRuntime.() -> T): T =
     coroutineScope {
-        val running = async { execute(code, runId) }
+        val running = async { run() }
         try {
             running.await()
         } finally {

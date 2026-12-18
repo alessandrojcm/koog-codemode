@@ -9,7 +9,7 @@ One execution of an LLM-written program, inside a single code-mode node, identif
 _Avoid_: execution, job
 
 **Run id**:
-The identity of one **program run**, unique per `run_code` call; planned as `<sessionId>:<run_code tool-call id>`.
+The identity of one **program run**, unique per `run_code` call: `<sessionId>:<run_code tool-call id>`.
 _Avoid_: execution id, workflow id, session id
 
 **Call key**:
@@ -35,6 +35,10 @@ _Avoid_: fencing token, lease id, generation
 **Supervisor**:
 Whatever notices that a node died and runs the agent again with the same **run id**.
 _Avoid_: watcher, orchestrator
+
+**Attempt**:
+One run of a supervised session by the **supervisor**, numbered from 1, carrying the **epoch** its **program runs** acquire their journals with, or none for each journal's next epoch.
+_Avoid_: retry, try
 
 **Snapshot**:
 Saved VM bytes for a **program run**, valid only on the build that wrote them; used only to shorten **replay**.

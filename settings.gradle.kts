@@ -22,5 +22,18 @@ rootProject.name = "koog-codemode"
 // The native library and its generated UniFFI bindings: an implementation detail of the root project, the library.
 include(":ffi")
 
-// The calculator example, built and tested with the library.
+// The examples, built and tested with the library: the calculator, and durable code mode failing over between nodes.
 include(":examples:calculator")
+include(":examples:durable")
+
+// The adapter modules are named after their artifacts, so that a composite build (`includeBuild`), which substitutes
+// projects by `group:projectName`, resolves `dev.alessandrojcm:koog-codemode-<adapter>` with no substitution rules.
+// Their directories keep the short names.
+
+// The Temporal supervisor adapter.
+include(":koog-codemode-temporal")
+project(":koog-codemode-temporal").projectDir = file("temporal")
+
+// The JDBC (PostgreSQL) journal and snapshot stores, for durable program runs shared by several nodes.
+include(":koog-codemode-jdbc")
+project(":koog-codemode-jdbc").projectDir = file("jdbc")

@@ -336,7 +336,7 @@ class DurableCodeModeTest {
         runTest {
             val program = """return tools.step({ name: "a" })"""
             val store = InMemoryJournalStore()
-            val header = JournalHeader(RUN_ID, programHash(program, listOf("step")), seed = 1, startEpochMs = 0)
+            val header = JournalHeader(RUN_ID, programHash(program, listOf(Steps().descriptor)), 1, 0)
             val epoch = store.acquire(header, epoch = null).epoch
             store.append(RUN_ID, epoch, JournalRecord(0, 0, "step", """{"name":"b"}""", CallResult.Success("\"b\"")))
 

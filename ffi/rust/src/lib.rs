@@ -7,15 +7,23 @@
 //!
 //! For a durable program run the host journals each result with a `seq`, its place in the delivery order, and this
 //! crate releases results to the program in that order (see [`Sequencer`]), so a replay observes the same order.
+//! [`CodeModeRuntime::execute_durable`] also snapshots such a run every few results and resumes it from a snapshot
+//! (ADR 0003), and fails a replay that stalls instead of waiting forever.
 
 use std::collections::HashMap;
 use std::future::{poll_fn, Future};
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::task::{Poll, Waker};
+use std::task::{Context, Poll, Waker};
 
 use psychoscript::{
-    FixedClock, HostError, HostFunction, HostValue, Json, Limits, ProgramOptions, Runtime, SeededRandom,
+    FixedClock, HostError, HostFunction, HostValue, Interrupted, Json, Limits, Program, ProgramOptions, RunOutcome,
+    Runtime, Snapshot, Suspender,
 };
+
+mod snapshots;
+
+use snapshots::{Envelope, RunRandom, SuspendRequest};
 
 // The JNI scaffolding build.rs generates from this crate's exports.
 include!(concat!(env!("OUT_DIR"), "/uniffi_bindgen_kotlin_jni.uniffi.rs"));
@@ -58,7 +66,21 @@ pub struct ToolReply {
 pub trait ToolHost: Send + Sync {
     /// Runs tool `name` with `args_json`, a JSON object. `call_key` is `<runId>:<callId>`, where `callId` counts the
     /// run's host calls in the order the program makes them.
+    ///
+    /// In a durable run ([`CodeModeRuntime::execute_durable`]) the same call key can arrive more than once: taking a
+    /// snapshot drops the calls in flight and the resumed run makes them again. The host must answer a repeated key
+    /// with the same reply, running the tool at most once (the journal does that for results it holds).
     async fn call(&self, call_key: String, name: String, args_json: String) -> Result<ToolReply, ToolCallError>;
+}
+
+/// Where a durable run's snapshots go: implemented in Kotlin over a `SnapshotStore`.
+#[uniffi::export(with_foreign)]
+pub trait SnapshotSink: Send + Sync {
+    /// Takes a snapshot of the run after its first `delivered` results, `seq` `0` to `delivered - 1`, which the host
+    /// has all journaled: a result reaches the program only after its append. Called on the thread driving the run,
+    /// which waits for it, so it should only hand `bytes` on (to a coroutine, for example) and must not throw.
+    /// `delivered` only grows from one call to the next.
+    fn save(&self, delivered: u64, bytes: Vec<u8>);
 }
 
 /// What makes a run repeatable: the seed of `Math.random` and `crypto`, and the instant `Date.now` always reads.
@@ -79,18 +101,86 @@ pub struct ProgramOutcome {
 
 #[derive(Debug, uniffi::Record)]
 pub struct ProgramError {
-    /// psychoscript's diagnostic kind, such as `ExecutionFailure` or `TimeoutExceeded`, or `Aborted` after
-    /// [`CodeModeRuntime::abort`].
+    /// psychoscript's diagnostic kind, such as `ExecutionFailure` or `TimeoutExceeded`, `Aborted` after
+    /// [`CodeModeRuntime::abort`], or `ReplayDiverged` when a durable run's replay can't go on (see [`Divergence`]).
     pub kind: String,
     pub message: String,
+}
+
+/// A snapshot to continue a durable run from: what [`SnapshotSink::save`] was given.
+#[derive(Debug, uniffi::Record)]
+pub struct ResumePoint {
+    pub delivered: u64,
+    pub bytes: Vec<u8>,
+}
+
+/// How [`CodeModeRuntime::execute_durable`] runs a durable program run.
+#[derive(Debug, uniffi::Record)]
+pub struct DurableOptions {
+    /// How many results the run's journal held when it was acquired. Until the run has received that many, it is
+    /// replaying, and runs on the thread that polls it so that a stalled replay can be told apart from one computing.
+    pub journaled: u64,
+    /// Take a snapshot each time this many more results have been delivered since the last one; `None` or 0, never.
+    pub snapshot_every: Option<u64>,
+    /// Continue from this snapshot instead of from the start, if it can be resumed here.
+    pub resume: Option<ResumePoint>,
+}
+
+/// Where a durable run started.
+#[derive(Debug, uniffi::Enum)]
+pub enum RunStart {
+    /// From the beginning of the program, with no snapshot given.
+    FromStart,
+    /// From the snapshot given, which had received `delivered` results.
+    FromSnapshot { delivered: u64 },
+    /// From the beginning, because the snapshot given can't be resumed here: written by another psychoscript build,
+    /// for another program or run, damaged, or not a snapshot at all.
+    SnapshotRejected { reason: String },
+}
+
+/// Why a durable run's replay can't go on. Either way the run ends with a `ReplayDiverged` error.
+#[derive(Debug, uniffi::Enum)]
+pub enum Divergence {
+    /// The run waits for result `waiting_for` while it has no call in flight and nothing left to compute: the program
+    /// never made the call the journal delivered as that result, so no result can ever reach it again.
+    Stalled { waiting_for: u64 },
+    /// The host answered a call with result `seq`, which the program had already received.
+    Repeated { seq: u64 },
+}
+
+/// How a durable run ended, and what happened on the way.
+#[derive(Debug, uniffi::Record)]
+pub struct DurableOutcome {
+    pub outcome: ProgramOutcome,
+    pub start: RunStart,
+    /// Set when the run ended because its replay diverged.
+    pub divergence: Option<Divergence>,
+    /// How many snapshots were handed to the sink.
+    pub snapshots_taken: u64,
+    /// Why snapshots that were due could not be taken, in order. The run carried on each time.
+    pub snapshot_failures: Vec<String>,
+}
+
+/// The psychoscript build a snapshot this library writes is pinned to: only a library with the same build can resume
+/// it. It changes with psychoscript's version and with anything its snapshots refer to by position.
+#[uniffi::export]
+pub fn snapshot_build() -> String {
+    snapshots::build_id().to_owned()
 }
 
 /// A confined runtime whose programs see one global, `tools`, with a function per name in `tool_names`.
 #[derive(uniffi::Object)]
 pub struct CodeModeRuntime {
     runtime: Runtime,
+    /// [`Self::runtime`] with offload off, for replays (see [`DurableOptions::journaled`]).
+    in_place: Runtime,
+    /// The state of `Math.random` and `crypto`, with a [`Determinism`]: snapshots carry it.
+    random: Option<Arc<Mutex<u64>>>,
     abort: Abort,
     sequencers: Arc<Sequencers>,
+    /// Whether a durable run waits for a suspend to be answered, which tests polling by hand wait for.
+    #[cfg(test)]
+    suspend_pending: std::sync::atomic::AtomicBool,
 }
 
 #[uniffi::export]
@@ -124,32 +214,79 @@ impl CodeModeRuntime {
         })
         .await;
         match finished {
-            None => failed("Aborted", "the host aborted the run".to_owned()),
-            Some(Ok(outcome)) => {
-                let logs = outcome.log_lines();
-                match outcome.json() {
-                    Ok(value) => ProgramOutcome {
-                        value_json: Some(value.to_string()),
-                        error: None,
-                        logs,
-                    },
-                    Err(diagnostic) => ProgramOutcome {
-                        value_json: None,
-                        error: Some(ProgramError {
-                            kind: diagnostic.kind.name().to_owned(),
-                            message: diagnostic.message_lossy(),
-                        }),
-                        logs,
-                    },
-                }
-            }
+            None => aborted(),
+            Some(Ok(outcome)) => program_outcome(outcome),
             Some(Err(interrupted)) => failed("Interrupted", interrupted.to_string()),
         }
     }
 
-    /// Ends the run [`execute`](Self::execute) is driving, or the next one, at once: its pending host calls are
-    /// dropped and it returns an `Aborted` outcome. Cancelling the JVM coroutine that awaits `execute` does not stop
-    /// the run by itself; this does.
+    /// Runs `code` as durable program run `run_id`, whose host journals every result and answers each reply with its
+    /// `seq`, or continues it from `options.resume`.
+    ///
+    /// - **Resuming.** A snapshot is used only if it was written by this build, for `run_id` and `code`, and is intact;
+    ///   the run then starts with `delivered` results received, its turn gate at `delivered`, and the calls that were
+    ///   in flight when it was taken are made again with their call keys. Otherwise the run starts from the beginning
+    ///   and [`DurableOutcome::start`] says why. Either way the host answers every call from its journal or live.
+    /// - **Snapshots.** Each time `snapshot_every` more results have been delivered, the run is suspended at its next
+    ///   step boundary, saved, handed to `snapshots`, and resumed in place: psychoscript can't save a run without
+    ///   stopping it. The calls in flight are dropped and made again (see [`ToolHost::call`]). A suspend psychoscript
+    ///   refuses is recorded in [`DurableOutcome::snapshot_failures`] and the run carries on.
+    /// - **Stalls.** A replay that waits for a result no call can deliver ends with [`Divergence::Stalled`], and a
+    ///   result delivered twice with [`Divergence::Repeated`], instead of waiting forever.
+    ///
+    /// The tool functions of a durable run are idempotent, as psychoscript requires of calls in flight at a suspend.
+    pub async fn execute_durable(
+        &self,
+        code: String,
+        run_id: String,
+        options: DurableOptions,
+        snapshots: Arc<dyn SnapshotSink>,
+    ) -> DurableOutcome {
+        let (_held, sequencer) = self.sequencers.hold_durable(&run_id);
+        let every = options.snapshot_every.filter(|every| *every > 0);
+        let mut run = DurableRun {
+            owner: self,
+            sequencer,
+            journaled: options.journaled,
+            every,
+            sink: snapshots,
+            program: None,
+            suspender: None,
+            suspending: None,
+            last_snapshot: 0,
+            snapshots_taken: 0,
+            snapshot_failures: Vec::new(),
+            in_place: false,
+        };
+        let start = match options.resume {
+            None => RunStart::FromStart,
+            Some(point) => match run.resume(&code, &run_id, &point) {
+                Ok(()) => RunStart::FromSnapshot {
+                    delivered: point.delivered,
+                },
+                Err(reason) => RunStart::SnapshotRejected { reason },
+            },
+        };
+        if run.program.is_none() {
+            let in_place = options.journaled > 0;
+            let program = self
+                .runtime_for(in_place)
+                .program(code.as_str(), &ProgramOptions::new().run_id(run_id.clone()));
+            run.start(program, in_place);
+        }
+        let (outcome, divergence) = poll_fn(|cx| run.poll(cx)).await;
+        DurableOutcome {
+            outcome,
+            start,
+            divergence,
+            snapshots_taken: run.snapshots_taken,
+            snapshot_failures: std::mem::take(&mut run.snapshot_failures),
+        }
+    }
+
+    /// Ends the run [`execute`](Self::execute) or [`execute_durable`](Self::execute_durable) is driving, or the next
+    /// one, at once: its pending host calls are dropped and it returns an `Aborted` outcome. Cancelling the JVM
+    /// coroutine that awaits `execute` does not stop the run by itself; this does.
     pub fn abort(&self) {
         self.abort.request();
     }
@@ -172,8 +309,9 @@ impl CodeModeRuntime {
             // Called for each run, and again whenever psychoscript restores a run into a fresh VM.
             .globals(move |run| {
                 let sequencer = run_sequencers.of(run.id());
+                let idempotent = sequencer.lock().durable;
                 let tools = tool_names.iter().map(|name| {
-                    let function = tool_function(name.clone(), Arc::clone(&host), Arc::clone(&sequencer));
+                    let function = tool_function(name.clone(), Arc::clone(&host), Arc::clone(&sequencer), idempotent);
                     (name.clone(), HostValue::from(function))
                 });
                 [("tools", HostValue::object(tools))]
@@ -183,20 +321,63 @@ impl CodeModeRuntime {
                 ..Limits::default()
             })
             .offload(offload);
+        let mut random = None;
         if let Some(determinism) = determinism {
             // Milliseconds since 1970 are exact in an f64 for the next 285,000 years.
             let start = determinism.start_epoch_ms as f64;
+            let state = Arc::new(Mutex::new(determinism.seed));
             runtime = runtime
-                .random(SeededRandom::new(determinism.seed))
+                .random(RunRandom::new(Arc::clone(&state)))
                 .clock(FixedClock::utc(start));
+            random = Some(state);
         }
+        // A clone shares the globals, clock and random state; only where compute runs differs.
+        let in_place = runtime.clone().offload(false);
         Arc::new(Self {
             runtime,
+            in_place,
+            random,
             abort: Abort::default(),
             sequencers,
+            #[cfg(test)]
+            suspend_pending: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
+    fn runtime_for(&self, in_place: bool) -> &Runtime {
+        if in_place {
+            &self.in_place
+        } else {
+            &self.runtime
+        }
+    }
+
+    fn random_state(&self) -> Option<u64> {
+        self.random.as_ref().map(|state| *lock(state))
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn program_outcome(outcome: psychoscript::Outcome) -> ProgramOutcome {
+    let logs = outcome.log_lines();
+    match outcome.json() {
+        Ok(value) => ProgramOutcome {
+            value_json: Some(value.to_string()),
+            error: None,
+            logs,
+        },
+        Err(diagnostic) => ProgramOutcome {
+            value_json: None,
+            error: Some(ProgramError {
+                kind: diagnostic.kind.name().to_owned(),
+                message: diagnostic.message_lossy(),
+            }),
+            logs,
+        },
+    }
 }
 
 fn failed(kind: &str, message: String) -> ProgramOutcome {
@@ -210,9 +391,187 @@ fn failed(kind: &str, message: String) -> ProgramOutcome {
     }
 }
 
+fn aborted() -> ProgramOutcome {
+    failed("Aborted", "the host aborted the run".to_owned())
+}
+
+type RunFuture = Pin<Box<dyn Future<Output = Result<RunOutcome, Interrupted>> + Send>>;
+
+/// A durable program run being driven: the program in progress, which a snapshot replaces with its resumed self.
+struct DurableRun<'a> {
+    owner: &'a CodeModeRuntime,
+    sequencer: Arc<Sequencer>,
+    journaled: u64,
+    every: Option<u64>,
+    sink: Arc<dyn SnapshotSink>,
+    program: Option<RunFuture>,
+    suspender: Option<Suspender>,
+    /// A suspend asked for and not answered yet.
+    suspending: Option<SuspendRequest>,
+    /// How many results the last snapshot covered, or the run started from.
+    last_snapshot: u64,
+    snapshots_taken: u64,
+    snapshot_failures: Vec<String>,
+    /// Whether the program runs on the polling thread, with no offload: then a pending poll means it waits on the
+    /// host with nothing to compute, which stall detection relies on.
+    in_place: bool,
+}
+
+impl DurableRun<'_> {
+    /// Starts driving `program`. A durable run always has a suspender, even with snapshots off, which keeps
+    /// psychoscript's round-trip test mode away from it: that mode restores a run at a host stop and returns before
+    /// restarting its calls in flight, which then looks to stall detection like a run with nothing to wait for.
+    fn start(&mut self, program: Program, in_place: bool) {
+        self.suspender = Some(program.suspender());
+        self.program = Some(Box::pin(program.run_resumable_async()));
+        self.in_place = in_place;
+    }
+
+    /// Continues from `point`, or says why it can't.
+    fn resume(&mut self, code: &str, run_id: &str, point: &ResumePoint) -> Result<(), String> {
+        let envelope = Envelope::decode(&point.bytes)?;
+        if envelope.delivered != point.delivered {
+            return Err(format!(
+                "the snapshot covers {} results, not the {} it was stored with",
+                envelope.delivered, point.delivered
+            ));
+        }
+        if envelope.random.is_some() != self.owner.random.is_some() {
+            return Err("the snapshot's randomness does not match this runtime's".to_owned());
+        }
+        let state = psychoscript::from_bytes(envelope.state).map_err(|error| error.message)?;
+        let header = &state.0["header"];
+        if header["runId"].as_str() != Some(run_id) {
+            return Err(format!("the snapshot belongs to another run, {}", header["runId"]));
+        }
+        if header["source"]["code"].as_str() != Some(code) {
+            return Err("the snapshot was taken of another program".to_owned());
+        }
+        let in_place = point.delivered < self.journaled;
+        let program = self
+            .owner
+            .runtime_for(in_place)
+            .resume(&state)
+            .map_err(|error| error.message)?;
+        if let (Some(state), Some(random)) = (&self.owner.random, envelope.random) {
+            *lock(state) = random;
+        }
+        self.sequencer.seed(point.delivered);
+        self.last_snapshot = point.delivered;
+        self.start(program, in_place);
+        Ok(())
+    }
+
+    fn poll(&mut self, cx: &mut Context<'_>) -> Poll<(ProgramOutcome, Option<Divergence>)> {
+        loop {
+            if self.owner.abort.requested(cx.waker()) {
+                return Poll::Ready((aborted(), None));
+            }
+            let Some(program) = self.program.as_mut() else {
+                return Poll::Ready((failed("ExecutionFailure", "the run is not running".to_owned()), None));
+            };
+            match program.as_mut().poll(cx) {
+                Poll::Ready(finished) => {
+                    self.program = None;
+                    self.suspending = None;
+                    match finished {
+                        Ok(RunOutcome::Done(outcome)) => return Poll::Ready((program_outcome(outcome), None)),
+                        Ok(RunOutcome::Suspended(suspended)) => {
+                            if let Err(error) = self.save_and_resume(&suspended.state) {
+                                return Poll::Ready((failed("ExecutionFailure", error), None));
+                            }
+                        }
+                        Err(interrupted) => return Poll::Ready((failed("Interrupted", interrupted.to_string()), None)),
+                    }
+                }
+                Poll::Pending => {
+                    if let Some(seq) = self.sequencer.repeated() {
+                        return Poll::Ready(diverged(Divergence::Repeated { seq }));
+                    }
+                    if let Some(request) = &self.suspending {
+                        match request.refused() {
+                            // Answered by stopping the run, which the next poll returns.
+                            None => return Poll::Pending,
+                            Some(reason) => {
+                                self.snapshot_failures.push(reason);
+                                self.suspending = None;
+                                // Not again until another `every` results.
+                                self.last_snapshot = self.sequencer.next();
+                            }
+                        }
+                    }
+                    if self.in_place {
+                        if let Some(waiting_for) = self.sequencer.stalled() {
+                            return Poll::Ready(diverged(Divergence::Stalled { waiting_for }));
+                        }
+                    }
+                    let delivered = self.sequencer.next();
+                    let due = self.every.is_some_and(|every| delivered >= self.last_snapshot + every);
+                    if due {
+                        if let Some(suspender) = &self.suspender {
+                            self.suspending = Some(SuspendRequest::send(suspender.clone(), cx.waker().clone()));
+                        }
+                    }
+                    #[cfg(test)]
+                    self.owner
+                        .suspend_pending
+                        .store(self.suspending.is_some(), std::sync::atomic::Ordering::SeqCst);
+                    return Poll::Pending;
+                }
+            }
+        }
+    }
+
+    /// Hands the suspended run's state to the sink and continues it in place.
+    fn save_and_resume(&mut self, state: &Snapshot) -> Result<(), String> {
+        // Nothing runs while the run is suspended, so the turn is exactly the results the state has received.
+        let delivered = self.sequencer.next();
+        let envelope = Envelope {
+            delivered,
+            random: self.owner.random_state(),
+            state: &psychoscript::to_bytes(state),
+        };
+        self.sink.save(delivered, envelope.encode());
+        self.snapshots_taken += 1;
+        self.last_snapshot = delivered;
+        let in_place = delivered < self.journaled;
+        let program = self
+            .owner
+            .runtime_for(in_place)
+            .resume(state)
+            .map_err(|error| format!("a snapshot could not be resumed in place: {}", error.message))?;
+        self.start(program, in_place);
+        Ok(())
+    }
+}
+
+impl Drop for DurableRun<'_> {
+    /// A suspend in progress waits for the run to answer it, on a thread of its own that nothing else would ever
+    /// release: let the run answer before it goes.
+    fn drop(&mut self) {
+        if let (Some(_), Some(program)) = (self.suspending.take(), self.program.take()) {
+            snapshots::finish_in_background(program);
+        }
+    }
+}
+
+fn diverged(divergence: Divergence) -> (ProgramOutcome, Option<Divergence>) {
+    let message = match &divergence {
+        Divergence::Stalled { waiting_for } => format!(
+            "the replay stalled: it waits for result {waiting_for}, but no call is in flight and the program has \
+             nothing left to run"
+        ),
+        Divergence::Repeated { seq } => {
+            format!("result {seq} was delivered again, after the program had received it")
+        }
+    };
+    (failed("ReplayDiverged", message), Some(divergence))
+}
+
 /// An async host function: the program gets a promise, so independent calls run concurrently under `Promise.all`.
-fn tool_function(name: String, host: Arc<dyn ToolHost>, sequencer: Arc<Sequencer>) -> HostFunction {
-    HostFunction::new_async(move |args, call| {
+/// `idempotent` lets a run be suspended while calls to it are in flight; the resumed run makes them again.
+fn tool_function(name: String, host: Arc<dyn ToolHost>, sequencer: Arc<Sequencer>, idempotent: bool) -> HostFunction {
+    let function = HostFunction::new_async(move |args, call| {
         let name = name.clone();
         let host = Arc::clone(&host);
         let sequencer = Arc::clone(&sequencer);
@@ -226,10 +585,12 @@ fn tool_function(name: String, host: Arc<dyn ToolHost>, sequencer: Arc<Sequencer
                     return Err(HostError::named("TypeError", message).into());
                 }
             };
+            let in_flight = Flight::new(Arc::clone(&sequencer));
             let reply = host
                 .call(call_key, name, args_json)
                 .await
                 .map_err(|error| HostValue::from(HostError::new(error.to_string())))?;
+            drop(in_flight);
             let result = match reply.outcome {
                 ToolOutcome::Success { value_json } => serde_json::from_str::<Json>(&value_json)
                     .map(|value| HostValue::from_json(&value))
@@ -239,11 +600,16 @@ fn tool_function(name: String, host: Arc<dyn ToolHost>, sequencer: Arc<Sequencer
             if let Some(seq) = reply.seq {
                 // The last await: the poll that takes this turn also returns the result, so the run receives results
                 // in exactly the order the turns are taken.
-                sequencer.turn(seq).await;
+                Turn::new(sequencer, seq).await;
             }
             result
         }
-    })
+    });
+    if idempotent {
+        function.idempotent()
+    } else {
+        function
+    }
 }
 
 /// Releases a run's results in `seq` order.
@@ -254,6 +620,9 @@ fn tool_function(name: String, host: Arc<dyn ToolHost>, sequencer: Arc<Sequencer
 /// answered in is not the order the program would see. Instead, a call's future finishes only on its turn: the poll in
 /// which result `n` finishes moves the turn to `n + 1` and wakes that call, so result `n + 1` can finish no earlier than
 /// in the same or a later poll, after `n` in the queue. The program therefore observes results in `seq` order.
+///
+/// It also counts the calls waiting on the host and the results waiting for their turn, which tell a stalled replay
+/// (see [`Sequencer::stalled`]).
 #[derive(Default)]
 struct Sequencer {
     state: Mutex<Turns>,
@@ -261,33 +630,136 @@ struct Sequencer {
 
 #[derive(Default)]
 struct Turns {
+    /// The next result to deliver: also how many results the program has received.
     next: u64,
     waiting: HashMap<u64, Waker>,
+    /// Host calls that have not answered yet.
+    in_flight: usize,
+    /// Answered calls whose result waits for its turn.
+    parked: usize,
+    /// Whether the run is durable, which makes its tool functions idempotent and a repeated `seq` a divergence.
+    durable: bool,
+    /// The first `seq` a durable run was answered with after it had been delivered.
+    repeated: Option<u64>,
 }
 
 impl Sequencer {
-    fn lock(&self) -> MutexGuard<'_, Turns> {
-        self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    fn durable() -> Self {
+        Self {
+            state: Mutex::new(Turns {
+                durable: true,
+                ..Turns::default()
+            }),
+        }
     }
 
-    /// Ready when it is `seq`'s turn, taking it.
-    fn turn(&self, seq: u64) -> impl Future<Output = ()> + '_ {
-        poll_fn(move |cx| {
-            let mut turns = self.lock();
-            if seq > turns.next {
-                turns.waiting.insert(seq, cx.waker().clone());
+    fn lock(&self) -> MutexGuard<'_, Turns> {
+        lock(&self.state)
+    }
+
+    fn next(&self) -> u64 {
+        self.lock().next
+    }
+
+    /// Starts the turn at `delivered`, for a run resumed with that many results received.
+    fn seed(&self, delivered: u64) {
+        self.lock().next = delivered;
+    }
+
+    fn repeated(&self) -> Option<u64> {
+        self.lock().repeated
+    }
+
+    /// The turn waited for, if no result can ever take it: no call is waiting on the host, and some answered call
+    /// waits for a later turn. The run must also have nothing left to compute, which the caller knows: the turn can
+    /// still come from a call the program has yet to make.
+    fn stalled(&self) -> Option<u64> {
+        let turns = self.lock();
+        (turns.in_flight == 0 && turns.parked > 0).then_some(turns.next)
+    }
+}
+
+/// A host call waiting on the host, counted in [`Turns::in_flight`] until it is dropped.
+struct Flight(Arc<Sequencer>);
+
+impl Flight {
+    fn new(sequencer: Arc<Sequencer>) -> Self {
+        sequencer.lock().in_flight += 1;
+        Self(sequencer)
+    }
+}
+
+impl Drop for Flight {
+    fn drop(&mut self) {
+        self.0.lock().in_flight -= 1;
+    }
+}
+
+/// Ready when it is `seq`'s turn, taking it. Counted in [`Turns::parked`] while it waits.
+struct Turn {
+    sequencer: Arc<Sequencer>,
+    seq: u64,
+    parked: bool,
+}
+
+impl Turn {
+    fn new(sequencer: Arc<Sequencer>, seq: u64) -> Self {
+        Self {
+            sequencer,
+            seq,
+            parked: false,
+        }
+    }
+
+    fn unpark(&mut self, turns: &mut Turns) {
+        if std::mem::take(&mut self.parked) {
+            turns.parked -= 1;
+        }
+    }
+}
+
+impl Future for Turn {
+    type Output = ();
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        let this = &mut *self;
+        let sequencer = Arc::clone(&this.sequencer);
+        let mut turns = sequencer.lock();
+        let seq = this.seq;
+        if seq > turns.next {
+            turns.waiting.insert(seq, cx.waker().clone());
+            if !this.parked {
+                this.parked = true;
+                turns.parked += 1;
+            }
+            return Poll::Pending;
+        }
+        this.unpark(&mut turns);
+        if seq < turns.next {
+            // A durable run never delivers a result twice: hold it back and let the driver end the run. Otherwise it
+            // is the host's mistake, and letting it through keeps the run from hanging.
+            if turns.durable {
+                let _ = turns.repeated.get_or_insert(seq);
                 return Poll::Pending;
             }
-            // A seq below the turn would be the host's mistake; letting it through keeps the run from hanging.
-            if seq == turns.next {
-                turns.next += 1;
-                let next = turns.next;
-                if let Some(waker) = turns.waiting.remove(&next) {
-                    waker.wake();
-                }
-            }
-            Poll::Ready(())
-        })
+            return Poll::Ready(());
+        }
+        turns.next += 1;
+        let next = turns.next;
+        if let Some(waker) = turns.waiting.remove(&next) {
+            waker.wake();
+        }
+        Poll::Ready(())
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        if self.parked {
+            let sequencer = Arc::clone(&self.sequencer);
+            let mut turns = sequencer.lock();
+            self.unpark(&mut turns);
+        }
     }
 }
 
@@ -304,7 +776,7 @@ struct Sequencers {
 
 impl Sequencers {
     fn lock(&self) -> MutexGuard<'_, HashMap<String, Arc<Sequencer>>> {
-        self.runs.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        lock(&self.runs)
     }
 
     /// `run_id`'s sequencer, made on first use.
@@ -323,6 +795,13 @@ impl Sequencers {
             }
         }
         Held(self, run_id)
+    }
+
+    /// A new durable sequencer for `run_id`, kept until the guard is dropped.
+    fn hold_durable<'a>(&'a self, run_id: &'a str) -> (impl Drop + 'a, Arc<Sequencer>) {
+        let sequencer = Arc::new(Sequencer::durable());
+        let _ = self.lock().insert(run_id.to_owned(), Arc::clone(&sequencer));
+        (self.hold(run_id), sequencer)
     }
 }
 
@@ -354,7 +833,7 @@ struct Abort {
 
 impl Abort {
     fn lock(&self) -> MutexGuard<'_, (bool, Option<Waker>)> {
-        self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        lock(&self.state)
     }
 
     fn requested(&self, waker: &Waker) -> bool {
@@ -379,3 +858,6 @@ impl Abort {
 
 #[cfg(test)]
 mod delivery_order_tests;
+
+#[cfg(test)]
+mod durable_tests;
