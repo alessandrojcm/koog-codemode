@@ -1,7 +1,7 @@
 package dev.alessandrojcm.codemode.redis
 
-import dev.alessandrojcm.codemode.durable.CallResult
-import dev.alessandrojcm.codemode.durable.JournalRecord
+import dev.alessandrojcm.codemode.durable.RecordedCall
+import dev.alessandrojcm.codemode.durable.RecordedResult
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -11,7 +11,7 @@ import kotlinx.serialization.json.long
 import kotlinx.serialization.json.put
 
 /**
- * A [JournalRecord] as an element of a run's records list: a JSON object, readable with `redis-cli LRANGE`.
+ * A [RecordedCall] as an element of a run's records list: a JSON object, readable with `redis-cli LRANGE`.
  *
  * ```json
  * {"seq":0,"callId":2,"tool":"plus","args":"{\"a\":1,\"b\":2}","success":"3"}
@@ -29,28 +29,28 @@ internal object RecordCodec {
     private const val SUCCESS = "success"
     private const val FAILURE = "failure"
 
-    fun encode(record: JournalRecord): ByteArray =
+    fun encode(record: RecordedCall): ByteArray =
         buildJsonObject {
-            put(SEQ, record.seq)
-            put(CALL_ID, record.callId)
+            put(SEQ, record.deliveryIndex)
+            put(CALL_ID, record.callIndex)
             put(TOOL, record.tool)
-            put(ARGS, record.argsJson)
+            put(ARGS, record.argumentsJson)
             when (val result = record.result) {
-                is CallResult.Success -> put(SUCCESS, result.json)
-                is CallResult.Failure -> put(FAILURE, result.message)
+                is RecordedResult.Returned -> put(SUCCESS, result.json)
+                is RecordedResult.Threw -> put(FAILURE, result.message)
             }
         }.toString().bytes()
 
-    fun decode(bytes: ByteArray): JournalRecord {
+    fun decode(bytes: ByteArray): RecordedCall {
         val json = Json.parseToJsonElement(bytes.decodeToString()).jsonObject
-        return JournalRecord(
-            callId = json.field(CALL_ID).long,
-            seq = json.field(SEQ).long,
+        return RecordedCall(
+            callIndex = json.field(CALL_ID).long,
+            deliveryIndex = json.field(SEQ).long,
             tool = json.field(TOOL).content,
-            argsJson = json.field(ARGS).content,
+            argumentsJson = json.field(ARGS).content,
             result =
-                json[SUCCESS]?.let { CallResult.Success(it.jsonPrimitive.content) }
-                    ?: CallResult.Failure(json.field(FAILURE).content),
+                json[SUCCESS]?.let { RecordedResult.Returned(it.jsonPrimitive.content) }
+                    ?: RecordedResult.Threw(json.field(FAILURE).content),
         )
     }
 

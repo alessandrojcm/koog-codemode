@@ -130,8 +130,8 @@ class CodeModeWiringTest {
 
             assertEquals(Answer(60.0), answer)
             val journal = checkNotNull(storage.journal.read("$SESSION:call-1"))
-            assertEquals("""{"type":"success","value":60}""", journal.output)
-            assertEquals(listOf("plus", "multiply"), journal.records.map { it.tool })
+            assertEquals("""{"type":"success","value":60}""", journal.programResultJson)
+            assertEquals(listOf("plus", "multiply"), journal.calls.map { it.tool })
         }
 
     @Test
@@ -183,12 +183,12 @@ class CodeModeWiringTest {
                 seen.toolsOffered.toList(),
             )
             assertEquals(listOf("run_add", "run_multiply", "multiply"), seen.toolsStarted.toList())
-            val refused = checkNotNull(storage.journal.read("$SESSION:call-1")?.output)
+            val refused = checkNotNull(storage.journal.read("$SESSION:call-1")?.programResultJson)
             val failure =
                 assertIs<ProgramResult.Failure>(programResultJson.decodeFromString(ProgramResult.serializer(), refused))
             assertTrue("tools.multiply is not a function. The tools are plus." in failure.message, failure.message)
             val ran = checkNotNull(storage.journal.read("$SESSION:call-2"))
-            assertEquals("""{"type":"success","value":6}""", ran.output)
+            assertEquals("""{"type":"success","value":6}""", ran.programResultJson)
         }
 
     @Test

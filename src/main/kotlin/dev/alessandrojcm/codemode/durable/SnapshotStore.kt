@@ -7,7 +7,8 @@ package dev.alessandrojcm.codemode.durable
  * @property runId the program run.
  * @property build the psychoscript build that wrote [bytes]; only a process built from the same build can resume it.
  *   This library writes and asks for [currentBuild].
- * @property delivered how many results, `seq` `0` to `delivered - 1`, the program had received when it was saved.
+ * @property delivered how many results, delivery indexes `0` to `delivered - 1`, the program had received when it was
+ *   saved.
  * @property bytes the snapshot. Treat it like code: an edited snapshot controls the resumed run.
  */
 public class ProgramSnapshot(

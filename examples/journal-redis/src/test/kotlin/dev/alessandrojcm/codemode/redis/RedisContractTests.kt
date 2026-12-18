@@ -45,7 +45,7 @@ class RedisJournalStoreNodesTest : JournalStoreNodesContract(raceThreads) {
         runId: String,
         journal: Journal?,
     ) {
-        assertEquals(journal?.records.orEmpty(), redis.admin.assertConsistent(prefix, runId))
+        assertEquals(journal?.calls.orEmpty(), redis.admin.assertConsistent(prefix, runId))
     }
 
     companion object {

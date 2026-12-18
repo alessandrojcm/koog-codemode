@@ -1,19 +1,21 @@
 package dev.alessandrojcm.codemode.redis
 
-import dev.alessandrojcm.codemode.durable.CallResult
 import dev.alessandrojcm.codemode.durable.JournalHeader
-import dev.alessandrojcm.codemode.durable.JournalRecord
+import dev.alessandrojcm.codemode.durable.RecordedCall
+import dev.alessandrojcm.codemode.durable.RecordedResult
 import io.lettuce.core.api.StatefulRedisConnection
 import kotlin.test.assertEquals
+import kotlin.time.Instant
 
 /** What the tests journal. */
 object Journals {
-    fun header(runId: String): JournalHeader = JournalHeader(runId, "hash", 42, 1_700_000_000_000)
+    fun header(runId: String): JournalHeader =
+        JournalHeader(runId, "hash", 42, Instant.fromEpochMilliseconds(1_700_000_000_000))
 
     fun record(
         seq: Long,
         node: String = "node",
-    ): JournalRecord = JournalRecord(seq, seq, node, """{"seq":$seq}""", CallResult.Success("$seq"))
+    ): RecordedCall = RecordedCall(seq, seq, node, """{"seq":$seq}""", RecordedResult.Returned("$seq"))
 }
 
 /**
@@ -24,16 +26,19 @@ object Journals {
 fun StatefulRedisConnection<String, String>.assertConsistent(
     prefix: String,
     runId: String,
-): List<JournalRecord> {
+): List<RecordedCall> {
     val keys = RedisKeys(prefix)
     val records =
         sync()
             .lrange(keys.records(runId).decodeToString(), 0, -1)
             .map { RecordCodec.decode(it.encodeToByteArray()) }
     val index = sync().hgetall(keys.index(runId).decodeToString())
-    assertEquals(records.indices.map { it.toLong() }, records.map { it.seq }, "records in seq order, no gaps")
+    assertEquals(records.indices.map { it.toLong() }, records.map { it.deliveryIndex }, "records in seq order, no gaps")
     val expectedIndex =
-        records.flatMap { listOf("seq:${it.seq}" to "${it.callId}", "call:${it.callId}" to "${it.seq}") }.toMap()
+        records
+            .flatMap {
+                listOf("seq:${it.deliveryIndex}" to "${it.callIndex}", "call:${it.callIndex}" to "${it.deliveryIndex}")
+            }.toMap()
     assertEquals(expectedIndex, index, "the index matches the records")
     return records
 }

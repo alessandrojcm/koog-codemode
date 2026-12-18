@@ -181,7 +181,7 @@ pub struct ResumePoint {
 /// How [`CodeModeRuntime::execute_durable`] runs a durable program run.
 #[derive(Debug, uniffi::Record)]
 pub struct DurableOptions {
-    /// How many results the run's journal held when it was acquired. Until the run has received that many, it is
+    /// How many results the run's journal held when it was claimed. Until the run has received that many, it is
     /// replaying, and runs on the thread that polls it so that a stalled replay can be told apart from one computing.
     pub journaled: u64,
     /// Take a snapshot each time this many more results have been delivered since the last one; `None` or 0, never.

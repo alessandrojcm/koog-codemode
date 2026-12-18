@@ -1,5 +1,5 @@
 #!lua
--- RedisJournalStore.acquire: create a program run at its first epoch, or raise its epoch, and return its journal.
+-- RedisJournalStore.claim: create a program run at its first epoch, or raise its epoch, and return its journal.
 --
 -- KEYS[1]  the run's hash: programHash, seed, startEpochMs, codeModeTool, epoch, and output once finished
 -- KEYS[2]  the run's records, a list in append order

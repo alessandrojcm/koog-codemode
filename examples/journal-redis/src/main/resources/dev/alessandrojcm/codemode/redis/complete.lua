@@ -1,5 +1,5 @@
 #!lua
--- RedisJournalStore.finish: record a run's output if the epoch is current and the run has not finished.
+-- RedisJournalStore.complete: record a run's program result if the epoch is current and the run has not finished.
 --
 -- KEYS[1]  the run's hash
 -- ARGV[1]  the writer's epoch

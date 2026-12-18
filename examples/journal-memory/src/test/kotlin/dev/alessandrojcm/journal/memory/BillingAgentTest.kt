@@ -23,7 +23,7 @@ private const val RUN_ID = "$SESSION:$RUN_CODE_CALL_ID"
 
 /** One execution of `charge`: in which attempt, and what the ledger did. */
 private data class Execution(
-    val attempt: Long?,
+    val attempt: Int?,
     val outcome: ChargeOutcome,
 )
 
@@ -53,7 +53,7 @@ private class Process(
             programRuns = { reports += it },
         )
 
-    fun customers(attempt: Long): List<String> =
+    fun customers(attempt: Int): List<String> =
         executions.filter { it.attempt == attempt }.map { it.outcome.charge.customer }
 }
 
@@ -93,7 +93,7 @@ class BillingAgentTest {
             assertEquals(ProgramRunReport(RUN_ID, 2, snapshot, (3 - snapshot).toInt(), 2, false, null), recovered)
             val journal = checkNotNull(process.durability.journal.read(RUN_ID))
             assertEquals(2, journal.epoch)
-            assertEquals(5, journal.records.size)
+            assertEquals(5, journal.calls.size)
         }
 
     @Test

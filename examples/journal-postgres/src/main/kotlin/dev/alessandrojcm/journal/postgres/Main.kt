@@ -124,8 +124,8 @@ private suspend fun runNode(
 private fun describe(journal: Journal?): String =
     when {
         journal == null -> "none"
-        journal.output != null -> "epoch ${journal.epoch}, ${journal.records.size} records, finished"
-        else -> "epoch ${journal.epoch}, ${journal.records.size} records, unfinished"
+        journal.programResultJson != null -> "epoch ${journal.epoch}, ${journal.calls.size} records, finished"
+        else -> "epoch ${journal.epoch}, ${journal.calls.size} records, unfinished"
     }
 
 private fun describe(report: ProgramRunReport): String =

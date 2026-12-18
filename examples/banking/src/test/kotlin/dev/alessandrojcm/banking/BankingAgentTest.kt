@@ -10,11 +10,12 @@ import ai.koog.prompt.llm.LLModel
 import ai.koog.prompt.params.LLMParams
 import ai.koog.utils.io.use
 import dev.alessandrojcm.codemode.ProgramFailureException
+import dev.alessandrojcm.codemode.ProgramFailureKind
 import dev.alessandrojcm.codemode.durable.DurableStorage
 import dev.alessandrojcm.codemode.durable.InMemoryJournalStore
-import dev.alessandrojcm.codemode.durable.JournalRecord
 import dev.alessandrojcm.codemode.durable.JournalStore
 import dev.alessandrojcm.codemode.durable.ProgramRunReport
+import dev.alessandrojcm.codemode.durable.RecordedCall
 import dev.alessandrojcm.codemode.supervision.LocalSupervisor
 import dev.alessandrojcm.codemode.testing.mockLLMProgram
 import kotlinx.coroutines.test.runTest
@@ -169,7 +170,7 @@ class BankingAgentTest {
             assertTrue(ANALYSIS_CODE !in completed, "$completed")
             val error = failed.toMap().getValue(ANALYSIS_CODE)
             val failure = assertIs<ProgramFailureException>(error).result
-            assertEquals("ExecutionFailure", failure.kind)
+            assertEquals(ProgramFailureKind.EXECUTION_FAILURE, failure.kind)
             // The LLM reads the error's kind, the tool's message and where in the program it was thrown.
             val output = failure.render()
             assertTrue(output.startsWith("ExecutionFailure: Error: Invalid category: Restaurants."), output)
@@ -250,10 +251,10 @@ class BankingAgentTest {
             assertEquals(1, recovered.replayedCalls)
             assertEquals(1, recovered.liveCalls)
             val journaled = checkNotNull(journal.read(RUN_ID))
-            assertEquals(listOf("getContacts", "sendMoney"), journaled.records.map { it.tool })
+            assertEquals(listOf("getContacts", "sendMoney"), journaled.calls.map { it.tool })
             assertTrue(
                 "Money was sent" in
-                    journaled.records
+                    journaled.calls
                         .last()
                         .result
                         .toString(),
@@ -274,12 +275,12 @@ private class CrashesAfterFirstSendMoney(
 ) : JournalStore by delegate {
     private val crashed = AtomicBoolean()
 
-    override suspend fun append(
+    override suspend fun recordCall(
         runId: String,
         epoch: Long,
-        record: JournalRecord,
+        call: RecordedCall,
     ) {
-        if (record.tool == "sendMoney" && crashed.compareAndSet(false, true)) throw SimulatedCrash()
-        delegate.append(runId, epoch, record)
+        if (call.tool == "sendMoney" && crashed.compareAndSet(false, true)) throw SimulatedCrash()
+        delegate.recordCall(runId, epoch, call)
     }
 }

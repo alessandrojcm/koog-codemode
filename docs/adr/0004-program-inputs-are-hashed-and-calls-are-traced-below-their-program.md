@@ -1,5 +1,7 @@
 # Program inputs are hashed, and a program's calls are traced below it
 
+> `JournalHeader.codeModeTool` and `ProgramCall.callId` have since been renamed `codeModeToolName` and `callIndex`.
+
 Two gaps showed up once programs did real work. A program's only inputs were its source text and its tool results, so
 the LLM had to copy a document into the program to work on it (issue #17). And a program's tool calls were siblings
 of the code-mode call in Koog's events and spans, tied to it only by a run id that was random outside durable mode

@@ -1,11 +1,11 @@
 package dev.alessandrojcm.codemode.tear.journal
 
-import dev.alessandrojcm.codemode.durable.CallResult
 import dev.alessandrojcm.codemode.durable.FencedOutException
 import dev.alessandrojcm.codemode.durable.Journal
 import dev.alessandrojcm.codemode.durable.JournalHeader
-import dev.alessandrojcm.codemode.durable.JournalRecord
 import dev.alessandrojcm.codemode.durable.JournalStore
+import dev.alessandrojcm.codemode.durable.RecordedCall
+import dev.alessandrojcm.codemode.durable.RecordedResult
 import dev.tear.host.TearHostApp
 import dev.tear.host.json.JsonNull
 import dev.tear.host.json.JsonValue
@@ -21,16 +21,18 @@ import kotlinx.coroutines.runBlocking
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import kotlin.time.Instant
 
 /**
  * The system under test: [JournalStore]s shared by several nodes, each acting as a program run's owner does. A node
- * remembers the epoch it last acquired a run with and the `seq` it appends next, and appends records naming itself and
+ * remembers the epoch it last claimed a run with and the `seq` it appends next, and appends records naming itself and
  * that epoch, so the journal shows who wrote each record and when.
  *
- * Actions are `{"op": "acquire" | "append" | "finish" | "read", "node": …, "run": …, "epoch"?: n}`; `epoch` is an
- * acquire's explicit epoch, absent for the next one. A reply is `{"ok": …}`, or `{"fenced" | "illegal" | "error" |
- * "skip": {"message", "epoch"}}` for a [FencedOutException], an [IllegalStateException], any other exception, or an
- * append or finish by a node that never acquired the run; `epoch` is the one the call carried, `null` for none.
+ * Actions are `{"op": "claim" | "recordCall" | "complete" | "read", "node": …, "run": …, "epoch"?: n}`; `epoch` is a
+ * claim's explicit epoch, absent for the next one. A reply is `{"ok": …}`, or `{"fenced" | "illegal" | "error" |
+ * "skip": {"message", "epoch"}}` for a [FencedOutException], an [IllegalStateException], any other exception, or a
+ * `recordCall` or `complete` by a node that never claimed the run; `epoch` is the one the call carried, `null` for
+ * none.
  *
  * How a round's actions run is the [mode]'s: see [Mode].
  */
@@ -114,7 +116,7 @@ class JournalNodes(
 
     /**
      * Every run's journal as the observer reads it, `{run: journal or null}`, and under [LISTED] the run ids the
-     * observer's [JournalStore.runIds] lists for the prefix `"r"`.
+     * observer's [JournalStore.listRunIds] lists for the prefix `"r"`.
      */
     override fun observe(): JsonValue =
         runBlocking {
@@ -123,7 +125,7 @@ class JournalNodes(
                 LISTED to
                     jsonArr(
                         stores.observer
-                            .runIds("r")
+                            .listRunIds("r")
                             .sorted()
                             .map(::jsonStr),
                     )
@@ -143,12 +145,12 @@ class JournalNodes(
         val store = stores.nodes.getValue(node)
         val owner = owners.getValue(node).getValue(run)
         return synchronized(owner) {
-            reply(if (op == "acquire") fields["epoch"]?.asLong else owner.epoch) {
+            reply(if (op == "claim") fields["epoch"]?.asLong else owner.epoch) {
                 runBlocking {
                     when (op) {
-                        "acquire" -> acquire(store, owner, node, run, fields["epoch"]?.asLong)
-                        "append" -> append(store, owner, node, run)
-                        "finish" -> finish(store, owner, node, run)
+                        "claim" -> claim(store, owner, node, run, fields["epoch"]?.asLong)
+                        "recordCall" -> recordCall(store, owner, node, run)
+                        "complete" -> complete(store, owner, node, run)
                         "read" -> store.read(run)?.toJson() ?: JsonNull
                         else -> error("unknown op $op")
                     }
@@ -157,7 +159,7 @@ class JournalNodes(
         }
     }
 
-    private suspend fun acquire(
+    private suspend fun claim(
         store: JournalStore,
         owner: Owner,
         node: String,
@@ -166,13 +168,22 @@ class JournalNodes(
     ): JsonValue {
         // Each node brings a header of its own: the store must keep the first one.
         val journal =
-            store.acquire(JournalHeader(run, programHash = "program of $node", seed = 1, startEpochMs = 0), epoch)
+            store
+                .claim(
+                    JournalHeader(
+                        run,
+                        programHash = "program of $node",
+                        randomSeed = 1,
+                        startedAt = Instant.fromEpochMilliseconds(0),
+                    ),
+                    epoch,
+                )
         owner.epoch = journal.epoch
-        owner.nextSeq = journal.records.size.toLong()
+        owner.nextSeq = journal.calls.size.toLong()
         return journal.toJson()
     }
 
-    private suspend fun append(
+    private suspend fun recordCall(
         store: JournalStore,
         owner: Owner,
         node: String,
@@ -181,19 +192,19 @@ class JournalNodes(
         val epoch = owner.epoch ?: return skip
         val seq = owner.nextSeq
         val record =
-            JournalRecord(
-                callId = seq,
-                seq = seq,
+            RecordedCall(
+                callIndex = seq,
+                deliveryIndex = seq,
                 tool = node,
-                argsJson = """{"epoch":$epoch}""",
-                result = CallResult.Success("\"$node@$epoch#$seq\""),
+                argumentsJson = """{"epoch":$epoch}""",
+                result = RecordedResult.Returned("\"$node@$epoch#$seq\""),
             )
-        store.append(run, epoch, record)
+        store.recordCall(run, epoch, record)
         owner.nextSeq = seq + 1
         return jsonObj("seq" to jsonLong(seq), "epoch" to jsonLong(epoch))
     }
 
-    private suspend fun finish(
+    private suspend fun complete(
         store: JournalStore,
         owner: Owner,
         node: String,
@@ -201,7 +212,7 @@ class JournalNodes(
     ): JsonValue {
         val epoch = owner.epoch ?: return skip
         val output = "$node@$epoch"
-        store.finish(run, epoch, output)
+        store.complete(run, epoch, output)
         return jsonObj("output" to jsonStr(output), "epoch" to jsonLong(epoch))
     }
 
@@ -211,7 +222,7 @@ class JournalNodes(
 
         private const val ROUND_TIMEOUT_S = 30L
 
-        /** Not an outcome of the store: marks an append or finish by a node that never acquired the run. */
+        /** Not an outcome of the store: marks a `recordCall` or `complete` by a node that never claimed the run. */
         private val skip: JsonValue = jsonObj()
 
         /** [block]'s result as `{"ok": result}`, or what went wrong, with the [epoch] the call carried. */
@@ -225,7 +236,7 @@ class JournalNodes(
             ) = jsonObj(kind to jsonObj("message" to jsonStr(message), "epoch" to (epoch?.let(::jsonLong) ?: JsonNull)))
             return try {
                 val result = block()
-                if (result === skip) failed("skip", "never acquired") else jsonObj("ok" to result)
+                if (result === skip) failed("skip", "never claimed") else jsonObj("ok" to result)
             } catch (e: FencedOutException) {
                 failed("fenced", e.message.orEmpty())
             } catch (e: IllegalStateException) {
@@ -243,16 +254,16 @@ class JournalNodes(
                 "header" to jsonStr(header.programHash),
                 "records" to
                     jsonArr(
-                        records.map { record ->
-                            val writtenAt = Regex("\"epoch\":(\\d+)").find(record.argsJson)?.groupValues?.get(1)
+                        calls.map { record ->
+                            val writtenAt = Regex("\"epoch\":(\\d+)").find(record.argumentsJson)?.groupValues?.get(1)
                             jsonObj(
-                                "seq" to jsonLong(record.seq),
+                                "seq" to jsonLong(record.deliveryIndex),
                                 "node" to jsonStr(record.tool),
                                 "epoch" to jsonLong(checkNotNull(writtenAt).toLong()),
                             )
                         },
                     ),
-                "output" to (output?.let(::jsonStr) ?: JsonNull),
+                "output" to (programResultJson?.let(::jsonStr) ?: JsonNull),
             )
     }
 }

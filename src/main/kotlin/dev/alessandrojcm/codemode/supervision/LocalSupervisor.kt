@@ -48,7 +48,7 @@ import kotlin.coroutines.cancellation.CancellationException
  * @param scope where sessions run; by default, a scope of this supervisor's own on [Dispatchers.Default].
  */
 public class LocalSupervisor(
-    private val maxAttempts: Long = DEFAULT_MAX_ATTEMPTS,
+    private val maxAttempts: Int = DEFAULT_MAX_ATTEMPTS,
     private val retryOn: (Throwable) -> Boolean = ::isRetryable,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
 ) : Supervisor {
@@ -63,7 +63,7 @@ public class LocalSupervisor(
 
     private val lock = Any()
     private val sessions = mutableMapOf<String, Session>()
-    private val lastAttempts = mutableMapOf<String, Long>()
+    private val lastAttempts = mutableMapOf<String, Int>()
 
     override suspend fun <I, O> run(
         agent: SupervisedAgent<I, O>,
@@ -114,10 +114,10 @@ public class LocalSupervisor(
         input: I,
         session: Session,
     ): SupervisedSessionFailedException? {
-        var attempts = 0L
+        var attempts = 0
         while (true) {
             val number =
-                synchronized(lock) { (lastAttempts[sessionId] ?: 0L).inc().also { lastAttempts[sessionId] = it } }
+                synchronized(lock) { (lastAttempts[sessionId] ?: 0).inc().also { lastAttempts[sessionId] = it } }
             attempts++
             val outcome = outcomeOf(Attempt(sessionId, number, epoch = null)) { agent.run(input, sessionId) }
             val failure = outcome.exceptionOrNull()
@@ -133,7 +133,7 @@ public class LocalSupervisor(
 
     public companion object {
         /** [LocalSupervisor]'s default number of attempts per session. */
-        public const val DEFAULT_MAX_ATTEMPTS: Long = 3
+        public const val DEFAULT_MAX_ATTEMPTS: Int = 3
 
         /**
          * [LocalSupervisor]'s default retry predicate: `false` if [failure] or one of its causes is a

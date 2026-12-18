@@ -25,14 +25,14 @@ A tear host, built with tear's Kotlin host helper. tear doesn't publish the help
 `tear:journal` runs first, downloads tear 0.4.0's source archive, checks its SHA-256 and unpacks `hosts/kotlin` into
 `tear/build/`.
 
-Three nodes acquire, append to, finish and read two runs' journals, each through a store of its own (its own
+Three nodes claim, record calls in, complete and read two runs' journals, each through a store of its own (its own
 connection pool, for JDBC), in rounds of up to three actions at once. After every round the test checks the replies and
-the journals against what earlier rounds established: one owner per epoch, epochs rise, a fenced or finished owner
-can't write, journals hold exactly the acknowledged appends in contiguous `seq` order, the first header and the
-finish's output stick, reads are prefixes that include every earlier append, and `runIds` lists exactly the runs that
+the journals against what earlier rounds established: one owner per epoch, epochs rise, a fenced or finished owner can't
+write, journals hold exactly the acknowledged appends in contiguous `seq` order, the first header and the recorded
+program result stick, reads are prefixes that include every earlier append, and `listRunIds` lists exactly the runs that
 have a journal. Deleting runs isn't modelled, since the model's facts assume each run has one journal for the whole
-trial: the contract suites (`JournalStoreContract`, `JournalStoreNodesContract`) cover `delete` and `deleteFinished`,
-including deletes racing acquires, appends and finishes.
+trial: the contract suites (`JournalStoreContract`, `JournalStoreNodesContract`) cover `delete` and
+`deleteFinishedBefore`, including deletes racing `claim`, `recordCall` and `complete`.
 
 ```sh
 mise run tear:journal                      # in-memory store, gated mode, 200 trials, --schedule random
@@ -82,5 +82,5 @@ A store that needs a server should start it in the factory if it can (as the JDB
 otherwise read its address from the environment and fail `open` with a message saying what to start.
 
 Planted bugs are a quick way to check that the test catches a store's mistakes: make the store accept a stale epoch
-for a moment (in Redis, skip `append.lua`'s `current ~= epoch` check) and a run should fail with
+for a moment (in Redis, skip `record-call.lua`'s `current ~= epoch` check) and a run should fail with
 `no-write-after-fence` within a few trials.

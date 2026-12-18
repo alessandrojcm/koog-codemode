@@ -9,15 +9,15 @@ import ai.koog.agents.core.tools.ToolRegistry
 import ai.koog.prompt.message.MessagePart
 import ai.koog.serialization.kotlinx.KotlinxSerializer
 import ai.koog.serialization.typeToken
-import dev.alessandrojcm.codemode.durable.CallResult
 import dev.alessandrojcm.codemode.durable.DurableProgramRun
 import dev.alessandrojcm.codemode.durable.DurableRuns
 import dev.alessandrojcm.codemode.durable.FencedOutException
 import dev.alessandrojcm.codemode.durable.InMemoryJournalStore
 import dev.alessandrojcm.codemode.durable.JournalHeader
-import dev.alessandrojcm.codemode.durable.JournalRecord
 import dev.alessandrojcm.codemode.durable.JournalStore
 import dev.alessandrojcm.codemode.durable.ProgramMismatchException
+import dev.alessandrojcm.codemode.durable.RecordedCall
+import dev.alessandrojcm.codemode.durable.RecordedResult
 import dev.alessandrojcm.codemode.durable.ReplayDivergedException
 import dev.alessandrojcm.codemode.durable.programHash
 import io.github.oshai.kotlinlogging.KotlinLogging
@@ -44,6 +44,7 @@ import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.Instant
 
 /**
  * One tool, `step`, that returns the name it is given, after waiting for that name's gate when one is set. It records
@@ -67,7 +68,7 @@ private class Steps(
         metadata: ToolCallMetadata,
     ): String {
         started.update { it + args.name }
-        keys += (metadata[CodeModeTool.CALL_KEY] as? String).orEmpty()
+        keys += CodeModeTool.callKeyOf(metadata).orEmpty()
         gates[args.name]?.await()
         return args.name
     }
@@ -113,28 +114,28 @@ private class ObservedStore(
     var crashOnFinish = false
     var unrecordedOutput: String? = null
 
-    override suspend fun append(
+    override suspend fun recordCall(
         runId: String,
         epoch: Long,
-        record: JournalRecord,
+        call: RecordedCall,
     ) {
-        store.append(runId, epoch, record)
+        store.recordCall(runId, epoch, call)
         appends.update { it + 1 }
     }
 
-    override suspend fun finish(
+    override suspend fun complete(
         runId: String,
         epoch: Long,
-        output: String,
+        programResultJson: String,
     ) {
         if (crashOnFinish) {
-            unrecordedOutput = output
+            unrecordedOutput = programResultJson
             throw SimulatedCrash()
         }
-        store.finish(runId, epoch, output)
+        store.complete(runId, epoch, programResultJson)
     }
 
-    suspend fun records(runId: String = RUN_ID): List<JournalRecord> = checkNotNull(read(runId)).records
+    suspend fun records(runId: String = RUN_ID): List<RecordedCall> = checkNotNull(read(runId)).calls
 }
 
 private const val RUN_ID = "run-1"
@@ -184,6 +185,7 @@ class DurableCodeModeTest {
             val first = Steps("c")
             val crashed = launch { val _ = runDurably(parallelProgram, first, store) }
             val _ = store.appends.first { it == 2 }
+            val _ = first.started.first { "c" in it }
             crashed.cancel()
             crashed.join()
             assertEquals(listOf("a", "b"), store.records().map { it.result.json() }.sorted())
@@ -199,9 +201,9 @@ class DurableCodeModeTest {
             assertEquals(listOf("c", "abc"), second.calls, "only c, in flight at the crash, and d run again")
             val journal = checkNotNull(store.read(RUN_ID))
             assertEquals(2, journal.epoch)
-            assertEquals(resumed, rendered(checkNotNull(journal.output)))
-            assertEquals(listOf(0L, 1L, 2L, 3L), journal.records.map { it.seq })
-            assertEquals(listOf(0L, 1L, 2L, 3L), journal.records.map { it.callId }.sorted())
+            assertEquals(resumed, rendered(checkNotNull(journal.programResultJson)))
+            assertEquals(listOf(0L, 1L, 2L, 3L), journal.calls.map { it.deliveryIndex })
+            assertEquals(listOf(0L, 1L, 2L, 3L), journal.calls.map { it.callIndex }.sorted())
         }
 
     @Test
@@ -228,6 +230,7 @@ class DurableCodeModeTest {
             val first = Steps("c")
             val crashed = launch { val _ = run(first, CodeModeLimits(maxToolCalls = 3)) }
             val _ = store.appends.first { it == 2 }
+            val _ = first.started.first { "c" in it }
             crashed.cancel()
             crashed.join()
 
@@ -325,6 +328,7 @@ class DurableCodeModeTest {
             val first = Steps("slow")
             val crashed = launch { val _ = runDurably(raceProgram, first, store) }
             val _ = store.appends.first { it == 1 }
+            val _ = first.started.first { "slow" in it }
             crashed.cancel()
             crashed.join()
 
@@ -354,9 +358,9 @@ class DurableCodeModeTest {
 
             assertEquals(rendered(checkNotNull(store.unrecordedOutput)), replayed)
             val values = Json.parseToJsonElement(replayed).jsonArray
-            val startEpochMs = checkNotNull(store.read(RUN_ID)).header.startEpochMs
-            assertEquals(startEpochMs, values[1].jsonPrimitive.long)
-            assertEquals(startEpochMs, values[4].jsonPrimitive.long, "Date.now does not advance within a run")
+            val startedAt = checkNotNull(store.read(RUN_ID)).header.startedAt.toEpochMilliseconds()
+            assertEquals(startedAt, values[1].jsonPrimitive.long)
+            assertEquals(startedAt, values[4].jsonPrimitive.long, "Date.now does not advance within a run")
             assertNotEquals(values[0], values[3])
             val otherRun = runDurably(program, Steps(), InMemoryJournalStore(), "another-run")
             assertNotEquals(replayed, otherRun, "each run gets a seed of its own")
@@ -389,13 +393,13 @@ class DurableCodeModeTest {
                 }
             // Another owner takes the run over while a is running.
             val _ = steps.started.first { "a" in it }
-            val takeover = store.acquire(checkNotNull(store.read(RUN_ID)).header, epoch = null)
+            val takeover = store.claim(checkNotNull(store.read(RUN_ID)).header, epoch = null)
             val _ = steps.gates.getValue("a").complete(Unit)
             stale.join()
 
             assertEquals(2, takeover.epoch)
             assertEquals(emptyList(), store.records())
-            assertNull(store.read(RUN_ID)?.output)
+            assertNull(store.read(RUN_ID)?.programResultJson)
         }
 
     @Test
@@ -425,9 +429,21 @@ class DurableCodeModeTest {
             val store = InMemoryJournalStore()
             val tools = listOf(Steps().descriptor)
             // An earlier execution journaled the first call, then died.
-            val header = JournalHeader(RUN_ID, programHash(program, tools, inputs), 1, 0, codeModeTool = "run_code")
-            val epoch = store.acquire(header, epoch = null).epoch
-            store.append(RUN_ID, epoch, JournalRecord(0, 0, "step", """{"name":"a"}""", CallResult.Success("\"a\"")))
+            val header =
+                JournalHeader(
+                    RUN_ID,
+                    programHash(program, tools, inputs),
+                    1,
+                    Instant.fromEpochMilliseconds(0),
+                    codeModeToolName = "run_code",
+                )
+            val epoch = store.claim(header, epoch = null).epoch
+            store
+                .recordCall(
+                    RUN_ID,
+                    epoch,
+                    RecordedCall(0, 0, "step", """{"name":"a"}""", RecordedResult.Returned("\"a\"")),
+                )
             val steps = Steps()
             val codeMode = CodeModeTool(listOf(steps))
 
@@ -442,7 +458,7 @@ class DurableCodeModeTest {
 
             assertEquals("""["a","b"]""", replayed.render())
             assertEquals(listOf("b"), steps.calls, "a was replayed from the journal")
-            assertEquals("run_code", store.read(RUN_ID)?.header?.codeModeTool)
+            assertEquals("run_code", store.read(RUN_ID)?.header?.codeModeToolName)
         }
 
     @Test
@@ -459,7 +475,7 @@ class DurableCodeModeTest {
                     DurableProgramRun(store, RUN_ID),
                 )
 
-            assertEquals("run_steps", store.read(RUN_ID)?.header?.codeModeTool)
+            assertEquals("run_steps", store.read(RUN_ID)?.header?.codeModeToolName)
         }
 
     @Test
@@ -467,9 +483,20 @@ class DurableCodeModeTest {
         runTest {
             val program = """return tools.step({ name: "a" })"""
             val store = InMemoryJournalStore()
-            val header = JournalHeader(RUN_ID, programHash(program, listOf(Steps().descriptor)), 1, 0)
-            val epoch = store.acquire(header, epoch = null).epoch
-            store.append(RUN_ID, epoch, JournalRecord(0, 0, "step", """{"name":"b"}""", CallResult.Success("\"b\"")))
+            val header =
+                JournalHeader(
+                    RUN_ID,
+                    programHash(program, listOf(Steps().descriptor)),
+                    1,
+                    Instant.fromEpochMilliseconds(0),
+                )
+            val epoch = store.claim(header, epoch = null).epoch
+            store
+                .recordCall(
+                    RUN_ID,
+                    epoch,
+                    RecordedCall(0, 0, "step", """{"name":"b"}""", RecordedResult.Returned("\"b\"")),
+                )
 
             val _ = assertFailsWith<ReplayDivergedException> { runDurably(program, Steps(), store) }
         }
@@ -496,8 +523,8 @@ class DurableCodeModeTest {
         }
 }
 
-private fun CallResult.json(): String =
+private fun RecordedResult.json(): String =
     when (this) {
-        is CallResult.Success -> Json.parseToJsonElement(json).jsonPrimitive.content
-        is CallResult.Failure -> message
+        is RecordedResult.Returned -> Json.parseToJsonElement(json).jsonPrimitive.content
+        is RecordedResult.Threw -> message
     }

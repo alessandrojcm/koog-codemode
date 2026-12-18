@@ -28,10 +28,10 @@ import kotlin.time.Duration.Companion.seconds
  * - [maxConcurrentToolCalls] is the most tool calls that run at once; a program's further calls wait for one to
  *   finish. Waiting counts against [timeout] like any other wait on a tool.
  *
- * In a durable program run ([dev.alessandrojcm.codemode.durable.DurableProgramRun]) limits are not part of the
- * program hash: they change when a program is stopped, not what it does. [maxToolCalls] counts every call the run
- * makes, including those it replays from its journal, so a resumed run can't go past it. [maxSteps] is kept across a
- * snapshot. A replay under limits lower than those the run was journaled with may stop earlier than the original, or
+ * In a durable program run ([DurableCodeMode][dev.alessandrojcm.codemode.durable.DurableCodeMode]) limits are not part
+ * of the program hash: they change when a program is stopped, not what it does. [maxToolCalls] counts every call the
+ * run makes, including those it replays from its journal, so a resumed run can't go past it. [maxSteps] is kept across
+ * a snapshot. A replay under limits lower than those the run was journaled with may stop earlier than the original, or
  * diverge from its journal.
  */
 public data class CodeModeLimits(
@@ -53,14 +53,16 @@ public data class CodeModeLimits(
     }
 
     /** What the limit behind diagnostic [kind] is set to, for the LLM to read after the error; `null` if none. */
-    internal fun describe(kind: String): String? =
-        when (kind) {
-            "TimeoutExceeded" -> timeout?.let { "timeout = $it, ${clock.counts}" }
-            "SliceExceeded" -> slice?.let { "slice = $it of computing between two tool results, ${clock.counts}" }
-            "StepExceeded" -> maxSteps?.let { "maxSteps = $it" }
-            "MemoryLimitExceeded" -> maxHeapBytes?.let { "maxHeapBytes = $it" }
-            "ToolCallLimitExceeded" -> maxToolCalls?.let { "maxToolCalls = $it per program" }
-            else -> null
+    internal fun describe(kind: ProgramFailureKind): String? =
+        with(ProgramFailureKind) {
+            when (kind) {
+                TIMEOUT_EXCEEDED -> timeout?.let { "timeout = $it, ${clock.counts}" }
+                SLICE_EXCEEDED -> slice?.let { "slice = $it of computing between two tool results, ${clock.counts}" }
+                STEP_EXCEEDED -> maxSteps?.let { "maxSteps = $it" }
+                MEMORY_LIMIT_EXCEEDED -> maxHeapBytes?.let { "maxHeapBytes = $it" }
+                TOOL_CALL_LIMIT_EXCEEDED -> maxToolCalls?.let { "maxToolCalls = $it per program" }
+                else -> null
+            }
         }
 
     internal fun runtimeLimits(): RuntimeLimits =

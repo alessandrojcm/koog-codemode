@@ -8,8 +8,8 @@ import ai.koog.agents.core.tools.reflect.ToolSet
 import ai.koog.agents.core.tools.validateNotNull
 import ai.koog.serialization.typeToken
 import dev.alessandrojcm.codemode.CodeModeTool
-import dev.alessandrojcm.codemode.durable.CallKeyLedger
-import dev.alessandrojcm.codemode.durable.InMemoryCallKeyLedger
+import dev.alessandrojcm.codemode.durable.IdempotencyStore
+import dev.alessandrojcm.codemode.durable.InMemoryIdempotencyStore
 import dev.alessandrojcm.codemode.durable.once
 import kotlinx.serialization.Serializable
 import java.util.Locale
@@ -107,13 +107,13 @@ data class Transfer(
 
 /**
  * The payment system behind [SendMoneyTool]: it sends a transfer at most once per call key, through [calls], the
- * library's [CallKeyLedger], so that a repeated call key gets the reply the first call got and a program that makes the
- * call again after a crash sees the same result. In a real system the ledger is a table keyed by the call key, written
- * in the same transaction as the payment; here both are in process, shared by every agent instance of a session, as
- * they share the journal store.
+ * library's [IdempotencyStore], so that a repeated call key gets the reply the first call got and a program that makes
+ * the call again after a crash sees the same result. In a real system the store is a table keyed by the call key,
+ * written in the same transaction as the payment; here both are in process, shared by every agent instance of a
+ * session, as they share the journal store.
  */
 class Payments(
-    private val calls: CallKeyLedger = InMemoryCallKeyLedger(),
+    private val calls: IdempotencyStore = InMemoryIdempotencyStore(),
 ) {
     private val sent = ConcurrentLinkedQueue<Transfer>()
 
@@ -132,7 +132,7 @@ class Payments(
 }
 
 /**
- * The one effectful transfer tool. It reads its call key from [ToolCallMetadata] under [CodeModeTool.CALL_KEY] and
+ * The one effectful transfer tool. It reads its call key from [ToolCallMetadata] with [CodeModeTool.callKeyOf] and
  * sends the transfer through [payments] at most once per key, so that a durable program run that repeats the call
  * after a crash does not send the money twice.
  *

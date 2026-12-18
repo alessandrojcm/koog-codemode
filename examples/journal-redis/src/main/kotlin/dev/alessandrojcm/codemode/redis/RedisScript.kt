@@ -39,10 +39,10 @@ internal class RedisScript(
         }
 
     companion object {
-        val ACQUIRE = RedisScript("acquire")
+        val CLAIM = RedisScript("claim")
         val READ = RedisScript("read")
-        val APPEND = RedisScript("append")
-        val FINISH = RedisScript("finish")
+        val RECORD_CALL = RedisScript("record-call")
+        val COMPLETE = RedisScript("complete")
         val DELETE = RedisScript("delete")
         val SNAPSHOT_PUT = RedisScript("snapshot-put")
     }

@@ -37,6 +37,9 @@ the agent's environment. The pieces `codeModeStrategy` is made of also build you
 - `subgraphWithCodeMode(codeMode, name)`: a subgraph that asks the LLM, runs its `run_code` calls with
   `nodeExecuteTools(parallel = true)`, sends the results back, and ends with the LLM's text answer. `name` prefixes its
   node names, so one strategy can hold several.
+- `subgraphWithCodeMode<In, Out>(codeMode, name) { input -> task }`: the same loop, ending instead with the value of
+  the first program that decodes as `Out`, without asking the LLM again. A program that fails or returns something
+  else goes back to the LLM to fix.
 - `codeModeToolSelection(codeMode, ...)`: a subgraph's `toolSelectionStrategy` that shows the LLM only `run_code`, and
   any other descriptors you pass, such as a finish tool.
 - Koog's `subgraphWithTask(tools = listOf(codeMode)) { task }`: the LLM does the task in programs, then calls Koog's
@@ -132,9 +135,9 @@ is rewritten. A tool's own failure keeps its message. A program that calls a too
 ### Program results
 
 `run_code`'s result is a `ProgramResult`: `ProgramResult.Success` with the program's value as a `JsonElement`, or
-`ProgramResult.Failure` with the error's `kind` (such as `ParseError`, `ExecutionFailure` or `TimeoutExceeded`), its
-`message`, for a limit, the `limit` it went over, and the `calls` that completed before it failed; both carry the
-`logs`. The LLM reads it as text:
+`ProgramResult.Failure` with the error's `kind` (a `ProgramFailureKind`, such as `PARSE_ERROR`, `EXECUTION_FAILURE` or
+`TIMEOUT_EXCEEDED`), its `message`, for a limit, the `limit` it went over, and the `calls` that completed before it
+failed; both carry the `logs`. The LLM reads it as text:
 
 | Program | What the LLM reads | `isError` | Koog event |
 |---|---|---|---|
@@ -178,8 +181,8 @@ edge(executeTools forwardTo accept onCondition { it.programResults().singleOrNul
 `ReceivedToolResult.programResult()` gives one call's result, failed or not, for any code-mode tool. A failed program's
 result is read from the call's `ProgramFailureException`, which a checkpoint doesn't keep: after `Persistence` restores
 a node's output, `programResult()` finds only successes. And `ProgramResult.of(event.toolResult)`
-decodes the result an `onToolCallCompleted` event carries. The custom-subgraph example ends its research subgraph with
-the program's value this way.
+decodes the result an `onToolCallCompleted` event carries. The typed `subgraphWithCodeMode<In, Out>` ends a subgraph
+with the program's value this way, as the custom-subgraph example's research subgraph does.
 
 ### Program limits
 
@@ -201,8 +204,7 @@ Under the default `Wall` clock the timeout counts **time spent waiting for tools
 as a person answering, gets 10 seconds in total. To bound only the program's own computing, use
 `CodeModeClock.ThreadCpu`, under which waits count on the wall clock up to ten times the timeout (a 10-second timeout
 allows about 100 seconds of waiting), or set `slice` with a larger or `null` timeout. `slice` stops `while (true) {}`
-quickly, but not a loop that keeps calling tools; `maxToolCalls` bounds that. `CodeModeTool(tools, timeout)` is short
-for `CodeModeTool(tools, CodeModeLimits(timeout = timeout))`.
+quickly, but not a loop that keeps calling tools; `maxToolCalls` bounds that.
 
 ### Prompting for one program
 
@@ -264,7 +266,7 @@ With it:
 - **Spans.** A program's `execute_tool` spans are children of its `execute_tool run_code` span, so two programs run in
   parallel from one LLM response show as two trees.
 - **Events.** A program call's `executionInfo` is the code-mode call's, one step down: its `partName` is the code-mode
-  call's `eventId`. And its tool-call id, the call key `<runId>:<generation>:<callId>`, starts with the run id, which
+  call's `eventId`. And its tool-call id, the call key `<runId>:<generation>:<callIndex>`, starts with the run id, which
   comes from the code-mode call's tool-call id (`DurableRuns.runId(sessionId, toolCallId)`, as in durable mode).
 - **Metadata.** A tool reads where its call came from with `CodeModeTool.programCallOf(metadata)`: a `ProgramCall` with
   the code-mode tool's name, its call's tool-call id, the run id, the call key and the call id.
@@ -291,18 +293,18 @@ Durable code mode makes a program run recoverable instead.
   `ProgramMismatchException`; a replay that departs from the journal fails with `ReplayDivergedException`. The inputs
   are part of the program hash rather than journaled, so a recovery must compute the same values, as an input taken
   from the agent's input or a checkpointed node's output does. The journal's header also names the code-mode tool that
-  ran the program (`JournalHeader.codeModeTool`).
+  ran the program (`JournalHeader.codeModeToolName`).
 - **At least once for the call in flight.** A call that was running when the node died runs again on recovery. Each
-  call has a stable call key, `<runId>:<generation>:<callId>`, the same in every attempt, which a tool reads from its
+  call has a stable call key, `<runId>:<generation>:<callIndex>`, the same in every attempt, which a tool reads from its
   `ToolCallMetadata` with `CodeModeTool.callKeyOf` to apply its effect once (see
   [Tools with side effects](#tools-with-side-effects)). The generation is drawn when the run's journal is created, so a
   run deleted and run again gets new call keys.
-- **Fencing.** Each attempt acquires the run's journal with a higher epoch. A node that was presumed dead and is still
+- **Fencing.** Each attempt claims the run's journal with a higher epoch. A node that was presumed dead and is still
   running can't append any more: it fails with `FencedOutException`, and no call of its runs after that.
 - **Snapshots are an accelerator.** With a snapshot store, a run saves its VM about every `snapshotEvery` results (32
-  by default), and a recovery resumes from the latest snapshot and replays only the journal after it. A snapshot is
-  used only on the psychoscript build that wrote it; otherwise, or if the store fails, recovery replays the whole
-  journal with the same result.
+  by default; set it with `installDurableCodeMode(storage) { snapshotEvery = … }`), and a recovery resumes from the
+  latest snapshot and replays only the journal after it. A snapshot is used only on the psychoscript build that wrote
+  it; otherwise, or if the store fails, recovery replays the whole journal with the same result.
 
 Snapshots aren't taken at fixed counts. Once `snapshotEvery` more results have been delivered, the run asks
 psychoscript to stop at its next step boundary. More results can arrive before it stops, so a snapshot may cover more
@@ -311,14 +313,13 @@ there, the run skips that snapshot and asks again after another `snapshotEvery` 
 snapshot at a particular count. Wait for the store to hold one covering at least the count you need, as
 `examples/journal-memory` and `examples/journal-postgres` do before they crash.
 
-`FencedOutException`, `ProgramMismatchException`, `ReplayDivergedException` and `DurableCodeModeSetupException` stop
-the agent run instead of reaching the LLM, and the supervisors don't retry them; a journal store's own errors also stop
-it, and are retried. See
-[After a supervisor gives up](#after-a-supervisor-gives-up) for what to do with such a session. Each
-execution of a durable run reports what it replayed, ran live, or resumed from a snapshot as a `ProgramRunReport`,
-through `DurableCodeMode`'s `onProgramRun`; `ProgramRunSpanAdapter` puts it on the `run_code` span. Its
-`unjournaledCalls` counts the calls that started but whose results never reached the journal, such as the call in
-flight at a crash: their effects may have happened, and a recovery runs them again.
+`FencedOutException`, `ProgramMismatchException`, `ReplayDivergedException` and `DurableCodeModeSetupException` stop the
+agent run instead of reaching the LLM, and the supervisors don't retry them; a journal store's own errors also stop it,
+and are retried. See [After a supervisor gives up](#after-a-supervisor-gives-up) for what to do with such a session.
+Each execution of a durable run reports what it replayed, ran live, or resumed from a snapshot as a `ProgramRunReport`,
+through `DurableCodeMode`'s `onProgramRun`. `ProgramRunSpanAdapter`, in the `koog-codemode-opentelemetry` module, puts
+it on the `run_code` span. Its `unjournaledCalls` counts the calls that started but whose results never reached the
+journal, such as the call in flight at a crash: their effects may have happened, and a recovery runs them again.
 
 ### Tools with side effects
 
@@ -334,21 +335,21 @@ A tool that changes the world must make the call in flight at a crash safe to ru
   that made the `run_code` call, and the same session id. Without `DurableCodeMode` each execution draws a new
   generation, so no key repeats.
 
-`CallKeyLedger` stores a result by call key, and `once` applies an effect once per key, returning the recorded result
+`IdempotencyStore` stores a result by call key, and `once` applies an effect once per key, returning the recorded result
 on a repeat:
 
 ```kotlin
-class SendMoney(private val ledger: CallKeyLedger) : ToolBase<SendMoney.Args, Receipt>(…) {
+class SendMoney(private val idempotency: IdempotencyStore) : ToolBase<SendMoney.Args, Receipt>(…) {
     override suspend fun execute(args: Args, metadata: ToolCallMetadata): Receipt {
         val callKey = checkNotNull(CodeModeTool.callKeyOf(metadata)) { "sendMoney runs only in code mode" }
-        return ledger.once(callKey) { payments.send(args) }
+        return idempotency.once(callKey) { payments.send(args) }
     }
 }
 ```
 
-`InMemoryCallKeyLedger` keeps the results in the process, as `InMemoryJournalStore` keeps journals; across nodes,
-implement `CallKeyLedger` on storage they share, ideally the storage the effect writes to. An effect that throws records
-nothing and runs again on recovery, so record a failure the program should see the same way as a result.
+`InMemoryIdempotencyStore` keeps the results in the process, as `InMemoryJournalStore` keeps journals; across nodes,
+implement `IdempotencyStore` on storage they share, ideally the storage the effect writes to. An effect that throws
+records nothing and runs again on recovery, so record a failure the program should see the same way as a result.
 `examples/banking` and `examples/projectgen` use it.
 
 ### Wiring
@@ -435,23 +436,24 @@ were. `DurableRuns(journal, snapshots)`, given the stores the agents use, inspec
 
 ```kotlin
 val runs = DurableRuns(journals, snapshotStore)
-runs.runsOf("order-42").forEach { run -> println("${run.runId}: ${run.journal.records.size} calls, ${run.result}") }
+runs.runsOf("order-42").forEach { run -> println("${run.runId}: ${run.journal.calls.size} calls, ${run.result}") }
 runs.abandon("order-42:call-1", "The order system is down; tell the user.")
 runs.delete("order-42:call-1") // a finished or abandoned run only, once the supervisor has stopped
-runs.deleteFinished(startedBefore = Clock.System.now() - 30.days) // retention
+runs.deleteFinishedBefore(Clock.System.now() - 30.days) // retention
 ```
 
 - `runsOf(sessionId)` lists the session's runs, and no other session's: each `DurableRun` has the `journal` (epoch,
   records, header) and, once finished, the `result`.
 - `abandon(runId, reason)` ends an unfinished run. It takes the run's next epoch, which fences out an owner still
-  running it, and records a `ProgramResult.Failure` of kind `Abandoned` with `reason` and the journal's calls. Running
-  the session again then gives the LLM that failure for the program, instead of replaying it, and the LLM can write a
-  new program for what is left. It also deletes the run's snapshots.
+  running it, and records a `ProgramResult.Failure` of kind `ProgramFailureKind.ABANDONED` with `reason` and the
+  journal's calls. Running the session again then gives the LLM that failure for the program, instead of replaying it,
+  and the LLM can write a new program for what is left. It also deletes the run's snapshots.
 - `delete(runId)` deletes a finished or abandoned run's journal and snapshots. Running the session again then runs that
   program from the start, at epoch 1, making its calls again under call keys of a new generation, so tools that dedupe
   on the key run them. A run that hasn't finished can't be deleted: abandon it first.
-- `deleteFinished(startedBefore, sessionId)` deletes the finished runs that started before a time, of one session or
-  all, through `JournalStore.deleteFinished` (one `DELETE` in PostgreSQL). Nothing else removes journals:
+- `deleteFinishedBefore(startedBefore, sessionId)` deletes the finished runs that started before a time, of one session
+  or all, and returns their ids. It goes through `JournalStore.deleteFinishedBefore` (one `DELETE` in PostgreSQL).
+  Nothing else removes journals:
   `InMemoryJournalStore` keeps them for as long as the process lives, and the JDBC and Redis stores keep them for good.
 
 What to do depends on why the last attempt failed:
@@ -471,12 +473,11 @@ run could write to a new run under the same id once that reaches its epoch.
 
 ### Extension points
 
-- `JournalStore`: `acquire`, `append`, `finish` and `read`, plus `runIds`, `delete` and `deleteFinished` for
-  `DurableRuns`. It needs one capability, a conditional write that rejects an append at an old epoch.
-  `InMemoryJournalStore` and `JdbcJournalStore` implement it, and [`examples/journal-redis`](examples/journal-redis)
-  shows how to write one, on Redis. `runIds` and `delete` default to throwing `UnsupportedOperationException`, so a
-  store written before them still compiles, but can't be cleaned up; `deleteFinished` defaults to reading each run,
-  which a store should replace with a bulk delete if it can.
+- `JournalStore`: `claim`, `recordCall`, `complete` and `read`, plus `listRunIds`, `delete` and
+  `deleteFinishedBefore` for `DurableRuns`. It needs one capability, a conditional write that rejects a call recorded
+  at an old epoch. `InMemoryJournalStore` and `JdbcJournalStore` implement it, and
+  [`examples/journal-redis`](examples/journal-redis) shows how to write one, on Redis. `deleteFinishedBefore` defaults
+  to reading each run, which a store should replace with a bulk delete if it can.
 - `SnapshotStore`: `put`, `latest` and `delete`, with no fencing. `InMemorySnapshotStore` and `JdbcSnapshotStore`
   implement it. The library saves and asks for snapshots of build `ProgramSnapshot.currentBuild`.
 - `Supervisor`: runs a session's attempts until one completes, each with an `Attempt(sessionId, number, epoch)` in its
@@ -593,9 +594,11 @@ and add the dependency:
 ```kotlin
 dependencies {
     implementation("dev.alessandrojcm:koog-codemode:0.1.0")
-    // Optional: the JDBC journal and snapshot stores, and the Temporal supervisor.
+    // Optional: the JDBC journal and snapshot stores, the Temporal supervisor, and program run reports on
+    // OpenTelemetry spans.
     implementation("dev.alessandrojcm:koog-codemode-jdbc:0.1.0")
     implementation("dev.alessandrojcm:koog-codemode-temporal:0.1.0")
+    implementation("dev.alessandrojcm:koog-codemode-opentelemetry:0.1.0")
 }
 ```
 
@@ -612,6 +615,8 @@ system property `koog.codemode.library` at a `koog_codemode` library built for t
   contract suites, and `mockLLMProgram` for tests with Koog's mock executor.
 - `jdbc/`: `koog-codemode-jdbc`, the PostgreSQL journal and snapshot stores.
 - `temporal/`: `koog-codemode-temporal`, the Temporal supervisor.
+- `opentelemetry/`: `koog-codemode-opentelemetry`, `ProgramRunSpanAdapter`, which puts durable program run reports on
+  OpenTelemetry spans.
 - `examples/calculator`: the calculator example.
 - `examples/tone`: Koog's Tone notebook, with one program that fans out to every tone tool for every sentence.
 - `examples/guesser`: Koog's Guesser notebook, with the whole binary search as one program.

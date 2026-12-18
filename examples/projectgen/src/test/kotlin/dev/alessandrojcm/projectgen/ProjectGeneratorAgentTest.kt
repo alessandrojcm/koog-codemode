@@ -9,7 +9,7 @@ import ai.koog.prompt.llm.LLMProvider
 import ai.koog.prompt.llm.LLModel
 import ai.koog.prompt.params.LLMParams
 import ai.koog.utils.io.use
-import dev.alessandrojcm.codemode.durable.InMemoryCallKeyLedger
+import dev.alessandrojcm.codemode.durable.InMemoryIdempotencyStore
 import dev.alessandrojcm.codemode.durable.ProgramRunReport
 import dev.alessandrojcm.codemode.supervision.Attempt
 import dev.alessandrojcm.codemode.supervision.LocalSupervisor
@@ -84,7 +84,7 @@ private val model =
 
 /** An effect, and the attempt that applied it. */
 private data class Applied(
-    val attempt: Long?,
+    val attempt: Int?,
     val effect: Effect,
 )
 
@@ -155,7 +155,7 @@ class ProjectGeneratorAgentTest {
             val crashed = AtomicBoolean()
             val llmCalls = AtomicInteger()
             val reports = ConcurrentLinkedQueue<ProgramRunReport>()
-            val ledger = InMemoryCallKeyLedger()
+            val idempotency = InMemoryIdempotencyStore()
             // The node dies once build.gradle.kts is written and recorded, before create_file answers: the call is in
             // flight, its result not journaled.
             val onEffect: suspend (Effect) -> Unit = { effect ->
@@ -166,7 +166,7 @@ class ProjectGeneratorAgentTest {
                 ProjectGeneratorAgent(
                     Llm(projectLLM(), model, LLMParams()),
                     root,
-                    ProjectStorage(effects = ledger),
+                    ProjectStorage(effects = idempotency),
                     onEffect = onEffect,
                     installFeatures = { handleEvents { onLLMCallStarting { val _ = llmCalls.incrementAndGet() } } },
                     programRuns = { reports += it },
@@ -179,8 +179,8 @@ class ProjectGeneratorAgentTest {
             // build.gradle.kts again, although its create_file call, in flight at the crash, ran again.
             assertEquals(EFFECTS, applied.map { it.effect.tool to it.effect.target })
             assertEquals(EFFECTS.size, applied.map { it.effect.callKey }.toSet().size)
-            assertEquals(listOf(1L, 1L, 1L, 2L, 2L), applied.map { it.attempt })
-            assertEquals(EFFECTS.size, ledger.size)
+            assertEquals(listOf(1, 1, 1, 2, 2), applied.map { it.attempt })
+            assertEquals(EFFECTS.size, idempotency.size)
             // Attempt 2 resumed the graph from its checkpoint: no LLM call was repeated, the program wasn't asked for
             // again.
             assertEquals(LLM_CALLS, llmCalls.get())
@@ -191,7 +191,7 @@ class ProjectGeneratorAgentTest {
             // create_file(build.gradle.kts) ran but was cut off before its result reached the journal.
             assertEquals(ProgramRunReport(runId, 1, null, 0, 2, false, died.failure, unjournaledCalls = 1), died)
             // The journal answered the first two calls; create_file(build.gradle.kts) ran again, answered by the
-            // ledger with its first result, and the last call ran for the first time.
+            // idempotency store with its first result, and the last call ran for the first time.
             assertEquals(ProgramRunReport(runId, 2, null, 2, 2, false, null), resumed)
         }
 

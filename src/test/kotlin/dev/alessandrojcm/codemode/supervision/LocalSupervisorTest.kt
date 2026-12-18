@@ -37,7 +37,7 @@ private class Recorder(
             input.uppercase()
         }
 
-    val numbers: List<Long?> get() = attempts.value.map { it?.number }
+    val numbers: List<Int?> get() = attempts.value.map { it?.number }
 }
 
 /** What [LocalSupervisor] does beyond the [Supervisor] contract, which [LocalSupervisorContractTest] checks. */
@@ -51,7 +51,7 @@ class LocalSupervisorTest {
             val output = supervisor.run(recorder.agent, "s", "hello")
 
             assertEquals("HELLO", output)
-            assertEquals(listOf(1L, 2L, 3L), recorder.numbers)
+            assertEquals(listOf(1, 2, 3), recorder.numbers)
             assertEquals(listOf(null, null, null), recorder.attempts.value.map { it?.epoch })
         }
 
@@ -98,7 +98,7 @@ class LocalSupervisorTest {
             val output = supervisor.run(recorder.agent, "s", "x")
 
             assertEquals("X", output)
-            assertEquals(listOf(1L, 2L, 3L), recorder.numbers)
+            assertEquals(listOf(1, 2, 3), recorder.numbers)
         }
 
     @Test

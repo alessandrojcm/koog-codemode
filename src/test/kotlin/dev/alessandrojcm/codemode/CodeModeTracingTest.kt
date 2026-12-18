@@ -165,9 +165,9 @@ class CodeModeTracingTest {
                     setOf(ProgramCallOrigin(CodeModeTool.DEFAULT_NAME, callId, runId)),
                     origins.map { it.origin() }.toSet(),
                 )
-                assertEquals(setOf(0L, 1L, 2L), origins.map { it.callId }.toSet())
+                assertEquals(setOf(0L, 1L, 2L), origins.map { it.callIndex }.toSet())
                 origins.forEach {
-                    assertTrue(it.callKey.startsWith("$runId:") && it.callKey.endsWith(":${it.callId}"), it.callKey)
+                    assertTrue(it.callKey.startsWith("$runId:") && it.callKey.endsWith(":${it.callIndex}"), it.callKey)
                 }
             }
         }
@@ -195,9 +195,9 @@ class CodeModeTracingTest {
             val runId = origins.map { it.runId }.distinct().single()
             assertTrue(Regex("[0-9a-f]{32}").matches(runId), runId)
             origins.forEach { origin ->
-                assertEquals("run_tags", origin.codeModeTool)
+                assertEquals("run_tags", origin.codeModeToolName)
                 assertNull(origin.codeModeCallId)
-                assertTrue(Regex("""$runId:[0-9a-f]{16}:${origin.callId}""").matches(origin.callKey), origin.callKey)
+                assertTrue(Regex("""$runId:[0-9a-f]{16}:${origin.callIndex}""").matches(origin.callKey), origin.callKey)
             }
         }
 
@@ -263,4 +263,4 @@ private data class ProgramCallOrigin(
     val runId: String,
 )
 
-private fun ProgramCall.origin() = ProgramCallOrigin(codeModeTool, codeModeCallId, runId)
+private fun ProgramCall.origin() = ProgramCallOrigin(codeModeToolName, codeModeCallId, runId)

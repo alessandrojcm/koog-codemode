@@ -114,7 +114,7 @@ class TemporalSupervisorTest {
                 Greeting("hello ada"),
                 supervisor.run(agent { _, _ -> error("not called") }, "s1", Request("ada")),
             )
-            assertEquals((1L..3L).map { Attempt("s1", it, it) }, attempts)
+            assertEquals((1..3).map { Attempt("s1", it, it.toLong()) }, attempts)
         }
 
     @Test
@@ -129,10 +129,10 @@ class TemporalSupervisorTest {
                 assertFailsWith<SupervisedSessionFailedException> { supervisor.run(failing, "s1", Request("ada")) }
 
             assertEquals("s1", failure.sessionId)
-            assertEquals(options.retry.maxAttempts.toLong(), failure.attempts)
+            assertEquals(options.retry.maxAttempts, failure.attempts)
             assertEquals(IllegalStateException::class.java.name, assertIs<ApplicationFailure>(failure.cause).type)
             assertEquals(failure.attempts, again.attempts)
-            assertEquals((1L..options.retry.maxAttempts).map { Attempt("s1", it, it) }, attempts)
+            assertEquals((1..options.retry.maxAttempts).map { Attempt("s1", it, it.toLong()) }, attempts)
         }
 
     @Test
@@ -216,7 +216,7 @@ class TemporalSupervisorTest {
         /** Another agent on the same workers, to show agents are found by name. */
         val unrelatedAgent = SupervisedAgent("echo", String.serializer(), String.serializer()) { input, _ -> input }
 
-        suspend fun currentAttempt(): Long = checkNotNull(currentCoroutineContext()[Attempt]).number
+        suspend fun currentAttempt(): Int = checkNotNull(currentCoroutineContext()[Attempt]).number
     }
 }
 

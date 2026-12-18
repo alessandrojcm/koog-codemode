@@ -646,7 +646,7 @@ impl Process {
         }
     }
 
-    /// Options for a run that acquired the journal as it is now.
+    /// Options for a run that claimed the journal as it is now.
     pub fn options(&self, snapshot_every: Option<u64>, resume: Option<ResumePoint>) -> DurableOptions {
         DurableOptions {
             journaled: lock(&self.host.journal).len() as u64,

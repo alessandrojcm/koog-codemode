@@ -39,14 +39,14 @@ private val FIRST_QUERIES = listOf("history of AI", "AI winter", "deep learning"
 
 private val FIRST_QUERIES_JS = FIRST_QUERIES.joinToString(prefix = "[", postfix = "]") { "\"$it\"" }
 
-/** Three searches at once, then a follow-up search once they are in, returning all four results. */
+/** Three searches at once, then a follow-up search once they are in, returning all four results as `Research`. */
 private val PROGRAM =
     """
     const first = await Promise.all(
       $FIRST_QUERIES_JS.map((query) => tools.web_search({ query })),
     )
     const followUp = await tools.web_search({ query: "$FOLLOW_UP" })
-    return [...first, followUp]
+    return { findings: [...first, followUp] }
     """.trimIndent()
 
 private val OUTLINE = Outline("Booms and winters", listOf("Dartmouth", "Two winters", "Deep learning"))

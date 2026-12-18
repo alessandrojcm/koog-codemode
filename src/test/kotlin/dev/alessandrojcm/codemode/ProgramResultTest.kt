@@ -22,13 +22,13 @@ import ai.koog.prompt.llm.LLMProvider
 import ai.koog.prompt.llm.LLModel
 import ai.koog.prompt.message.MessagePart
 import ai.koog.utils.io.use
-import dev.alessandrojcm.codemode.durable.CallResult
 import dev.alessandrojcm.codemode.durable.DurableCodeMode
 import dev.alessandrojcm.codemode.durable.DurableProgramRun
 import dev.alessandrojcm.codemode.durable.InMemoryJournalStore
 import dev.alessandrojcm.codemode.durable.JournalHeader
-import dev.alessandrojcm.codemode.durable.JournalRecord
 import dev.alessandrojcm.codemode.durable.ProgramRunReport
+import dev.alessandrojcm.codemode.durable.RecordedCall
+import dev.alessandrojcm.codemode.durable.RecordedResult
 import dev.alessandrojcm.codemode.durable.programHash
 import dev.alessandrojcm.codemode.testing.mockLLMProgram
 import kotlinx.coroutines.test.runTest
@@ -46,6 +46,7 @@ import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Instant
 
 private const val QUESTION = "Run it"
 private const val SESSION = "session-1"
@@ -164,7 +165,7 @@ private suspend fun observe(
 /** Checks that [observed] shows a `run_code` call that failed with [kind], as the LLM, Koog and a strategy see it. */
 private fun assertFailed(
     observed: Observed,
-    kind: String,
+    kind: ProgramFailureKind,
 ): ProgramResult.Failure {
     val sent = observed.sent.single()
     assertTrue(sent.isError, "the LLM reads a failed program as an error")
@@ -181,7 +182,7 @@ class ProgramResultTest {
     @Test
     fun `a program that fails to parse is a failed tool call`() =
         runTest {
-            val failure = assertFailed(observe("return ("), "ParseError")
+            val failure = assertFailed(observe("return ("), ProgramFailureKind.PARSE_ERROR)
 
             assertNull(failure.limit)
         }
@@ -191,7 +192,7 @@ class ProgramResultTest {
         runTest {
             val observed = observe("console.log('about to fail'); throw new Error('boom')")
 
-            val failure = assertFailed(observed, "ExecutionFailure")
+            val failure = assertFailed(observed, ProgramFailureKind.EXECUTION_FAILURE)
             assertEquals(listOf("about to fail"), failure.logs)
             assertTrue(failure.message.startsWith("Error: boom"), failure.message)
             val logged =
@@ -209,7 +210,7 @@ class ProgramResultTest {
         runTest {
             val observed = observe("while (true) {}", CodeModeLimits(timeout = 200.milliseconds))
 
-            val failure = assertFailed(observed, "TimeoutExceeded")
+            val failure = assertFailed(observed, ProgramFailureKind.TIMEOUT_EXCEEDED)
             assertEquals("timeout = 200ms, wall-clock time with tool waits included", failure.limit)
             assertTrue("\nLimit: ${checkNotNull(failure.limit)}." in observed.text, observed.text)
         }
@@ -220,7 +221,7 @@ class ProgramResultTest {
             val program = "await tools.plus({ a: 1, b: 1 })\nawait tools.plus({ a: 2, b: 2 })\nreturn 1"
             val observed = observe(program, CodeModeLimits(maxToolCalls = 1))
 
-            val failure = assertFailed(observed, "ToolCallLimitExceeded")
+            val failure = assertFailed(observed, ProgramFailureKind.TOOL_CALL_LIMIT_EXCEEDED)
             assertEquals("maxToolCalls = 1 per program", failure.limit)
         }
 
@@ -236,7 +237,7 @@ class ProgramResultTest {
                 """.trimIndent()
             val observed = observe(program)
 
-            val failure = assertFailed(observed, "ExecutionFailure")
+            val failure = assertFailed(observed, ProgramFailureKind.EXECUTION_FAILURE)
             val (plus, divide) = failure.calls
             assertEquals(ProgramResult.Call("plus", Json.parseToJsonElement("""{"a":1,"b":2}"""), json("3.0")), plus)
             assertEquals("divide", divide.tool)
@@ -260,7 +261,7 @@ class ProgramResultTest {
             List(200) { i ->
                 ProgramResult.Call("fetch", json("""{"page":$i}"""), result = JsonPrimitive("x".repeat(i * 10)))
             }
-        val text = ProgramResult.Failure("ExecutionFailure", "Error: boom", calls = calls).render()
+        val text = ProgramResult.Failure(ProgramFailureKind.EXECUTION_FAILURE, "Error: boom", calls = calls).render()
 
         val lines = text.lines()
         assertTrue(lines[2].startsWith("200 tool calls completed"), lines[2])
@@ -304,9 +305,9 @@ class ProgramResultTest {
             val observed =
                 observe("throw new Error('boom')", durable = { this.journal = journal })
 
-            val failure = assertFailed(observed, "ExecutionFailure")
+            val failure = assertFailed(observed, ProgramFailureKind.EXECUTION_FAILURE)
             assertNull(observed.reports.single().failure, "a failed program doesn't stop the agent run")
-            val output = checkNotNull(journal.read("$SESSION:$CALL_ID")?.output)
+            val output = checkNotNull(journal.read("$SESSION:$CALL_ID")?.programResultJson)
             assertEquals(failure, programResultJson.decodeFromString(ProgramResult.serializer(), output))
         }
 
@@ -340,9 +341,19 @@ class ProgramResultTest {
             val program = "await tools.plus({ a: 1, b: 2 })\nawait tools.plus({ a: 2, b: 2 })\nthrow new Error('boom')"
             // The journal of an execution that died after the first call.
             val header =
-                JournalHeader("run", programHash(program, tools.map { it.descriptor }), seed = 1, startEpochMs = 0)
-            val epoch = store.acquire(header, epoch = null).epoch
-            store.append("run", epoch, JournalRecord(0, 0, "plus", """{"a":1,"b":2}""", CallResult.Success("3.0")))
+                JournalHeader(
+                    "run",
+                    programHash(program, tools.map { it.descriptor }),
+                    randomSeed = 1,
+                    startedAt = Instant.fromEpochMilliseconds(0),
+                )
+            val epoch = store.claim(header, epoch = null).epoch
+            store
+                .recordCall(
+                    "run",
+                    epoch,
+                    RecordedCall(0, 0, "plus", """{"a":1,"b":2}""", RecordedResult.Returned("3.0")),
+                )
 
             val failure =
                 withContext(DurableProgramRun(store, "run")) {
@@ -356,7 +367,7 @@ class ProgramResultTest {
     @Test
     fun `decoding a program's value`() {
         val success = ProgramResult.Success(Json.parseToJsonElement("""{"n":3}"""))
-        val failure = ProgramResult.Failure("ExecutionFailure", "Error: boom")
+        val failure = ProgramResult.Failure(ProgramFailureKind.EXECUTION_FAILURE, "Error: boom")
 
         assertEquals(Count(3), success.decodeValue<Count>())
         assertEquals(Count(3), success.decodeValueOrNull<Count>())

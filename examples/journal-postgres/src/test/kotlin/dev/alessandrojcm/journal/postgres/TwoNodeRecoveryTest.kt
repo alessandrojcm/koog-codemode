@@ -66,8 +66,8 @@ class TwoNodeRecoveryTest {
                 assertEquals(INVOICES.take(4), ledger.map { it.customer to it.cents })
                 val journal = checkNotNull(JdbcJournalStore(pool).read(RUN_ID))
                 assertEquals(1, journal.epoch)
-                assertEquals(3, journal.records.size)
-                assertEquals(null, journal.output)
+                assertEquals(3, journal.calls.size)
+                assertEquals(null, journal.programResultJson)
             }
 
             val b = node(NODE_B, jdbcUrl)
@@ -95,10 +95,10 @@ class TwoNodeRecoveryTest {
                 assertEquals(listOf("A", "A", "A", "A", "B"), ledger.map { it.chargedBy })
                 val journal = checkNotNull(JdbcJournalStore(pool).read(RUN_ID))
                 assertEquals(2, journal.epoch)
-                assertEquals(5, journal.records.size)
+                assertEquals(5, journal.calls.size)
                 assertEquals(
                     """{"type":"success","value":["rcpt-1","rcpt-2","rcpt-3","rcpt-4","rcpt-5"]}""",
-                    journal.output,
+                    journal.programResultJson,
                 )
             }
         }

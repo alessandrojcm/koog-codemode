@@ -8,7 +8,7 @@ for what the journal guarantees and how to wire it.
 
 - `BillingAgent`: the code-mode agent with both features installed, and the `SupervisedAgent` the supervisor runs. Each
   attempt builds a fresh agent instance on the same `InMemoryDurability` stores.
-- `ChargeTool` and `Ledger`: the `charge` tool passes each call's call key (`CodeModeTool.CALL_KEY`) to the ledger as
+- `ChargeTool` and `Ledger`: the `charge` tool passes each call's call key (`CodeModeTool.callKeyOf`) to the ledger as
   its idempotency key, as you would to a payment provider.
 - `Scenario.kt`: the invoices, the mock LLM's program, and the crash, an `Error` thrown from the tool (Koog turns a
   tool's `Exception` into a result for the LLM instead of failing the run).

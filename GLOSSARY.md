@@ -13,7 +13,7 @@ How a **program run** ended, as `run_code`'s result: its value as JSON, or its e
 _Avoid_: output (for the result itself), outcome
 
 **Completed call**:
-A tool call of a **program run** whose tool returned before the run ended, with its arguments and result or error; a failed **program result** lists them, since their effects took place. For a durable run, its **journal**'s records.
+A tool call of a **program run** whose tool returned before the run ended, with its arguments and result or error; a failed **program result** lists them, since their effects took place. For a durable run, its **journal**'s recorded calls.
 _Avoid_: partial result
 
 **Run id**:
@@ -25,7 +25,7 @@ A named value a code-mode tool computes from the agent's context for each **prog
 _Avoid_: binding (psychoscript's mechanism underneath), argument, parameter
 
 **Program call**:
-Where one tool call of a **program run** came from, as the tool reads it from its metadata: the code-mode tool and its call's tool-call id, the **run id**, the **call key** and the call id (`ProgramCall`).
+Where one tool call of a **program run** came from, as the tool reads it from its metadata: the code-mode tool and its call's tool-call id, the **run id**, the **call key** and the call index (`ProgramCall`).
 _Avoid_: parent call, origin
 
 **Generation**:
@@ -33,19 +33,19 @@ Which of the **journals** a **run id** has had: drawn at random when the journal
 _Avoid_: version, incarnation
 
 **Call key**:
-`<runId>:<generation>:<callId>`, the identity of one tool call of a **program run**, and its tool-call id in Koog's events; stable across attempts only in a durable run, where it is also the idempotency key a **call-key ledger** dedupes on.
+`<runId>:<generation>:<callIndex>`, the identity of one tool call of a **program run**, and its tool-call id in Koog's events; stable across attempts only in a durable run, where it is also the idempotency key an **idempotency store** dedupes on.
 _Avoid_: tool call id, request id
 
-**Call-key ledger**:
-Where a tool with side effects records each call's result by **call key**, so that a call made again on recovery gets the first result instead of repeating the effect.
-_Avoid_: idempotency cache, effect log
+**Idempotency store**:
+Where a tool with side effects records each call's result by **call key**, so that a call made again on recovery gets the first result instead of repeating the effect (`IdempotencyStore`).
+_Avoid_: call-key ledger, effect log
 
 **Journal**:
 The append-only record of a **program run**'s delivered tool results, in **delivery order**; the run's source of truth.
 _Avoid_: log, history, event store
 
 **Delivery order**:
-The order in which tool results were released to the program, recorded as `seq`, one per call; distinct from call order (`callId`).
+The order in which tool results were released to the program, recorded as each call's `deliveryIndex`; distinct from call order (`callIndex`).
 _Avoid_: completion order
 
 **Replay**:
@@ -61,11 +61,11 @@ Whatever notices that a node died and runs the agent again with the same **run i
 _Avoid_: watcher, orchestrator
 
 **Attempt**:
-One run of a supervised session by the **supervisor**, numbered from 1, carrying the **epoch** its **program runs** acquire their journals with, or none for each journal's next epoch.
+One run of a supervised session by the **supervisor**, numbered from 1, carrying the **epoch** its **program runs** claim their journals with, or none for each journal's next epoch.
 _Avoid_: retry, try
 
 **Abandoned run**:
-A **program run** an operator ended without finishing it: fenced out at a new **epoch** and recorded as failed with kind `Abandoned`, so its **replay** returns that failure instead of running the program.
+A **program run** an operator ended without finishing it: fenced out at a new **epoch** and recorded as failed with kind `ProgramFailureKind.ABANDONED`, so its **replay** returns that failure instead of running the program.
 _Avoid_: cancelled run, killed run
 
 **Snapshot**:

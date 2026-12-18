@@ -296,7 +296,17 @@ val total by node<ReceivedToolResults, Int> { results ->
 ```
 
 `decodeValue` throws if the program failed, and `decodeValueOrNull` returns `null` instead.
-[`examples/custom-subgraph`](../examples/custom-subgraph) uses this to hand search results to the next subgraph.
+
+When a subgraph's whole job is to produce that value, the typed `subgraphWithCodeMode` does this for you. It turns the
+subgraph's input into a task for the LLM, and ends with the value of the first program that decodes as its output type:
+
+```kotlin
+val research by subgraphWithCodeMode<String, Research>(codeMode, "research") { topic -> researchTask(topic) }
+```
+
+The task should say what the program must return. A program that fails, or returns a value of the wrong shape, goes
+back to the LLM to fix. [`examples/custom-subgraph`](../examples/custom-subgraph) uses it to hand search results to
+the next subgraph.
 
 ## Surviving a crash: durable code mode
 
@@ -409,12 +419,12 @@ charge and recovers. In-memory stores are lost when the process exits.
 Look again at the recovery: edsger's charge runs twice. The first attempt crashed after the tool started but before
 its result reached the journal, so the second attempt can't tell whether the charge happened. The tool has to tell.
 
-Every call in a program has a call key, which is the same on every attempt. A tool reads the key and uses a
-`CallKeyLedger` to do its work once per key:
+Every call in a program has a call key, which is the same on every attempt. A tool reads the key and uses an
+`IdempotencyStore` to do its work once per key:
 
 ```kotlin
 class ChargeCard(
-    private val ledger: CallKeyLedger,
+    private val idempotency: IdempotencyStore,
     private val charge: suspend (Args) -> String,
 ) : ToolBase<ChargeCard.Args, String>(
     typeToken<Args>(), typeToken<String>(), "chargeCard", "Charges a customer's card and returns the receipt id.",
@@ -424,14 +434,14 @@ class ChargeCard(
 
     override suspend fun execute(args: Args, metadata: ToolCallMetadata): String {
         val callKey = checkNotNull(CodeModeTool.callKeyOf(metadata)) { "chargeCard runs only in code mode" }
-        return ledger.once(callKey) { charge(args) }
+        return idempotency.once(callKey) { charge(args) }
     }
 }
 ```
 
 The first time a key is seen, `once` runs `charge` and records its receipt under the key. When the same key comes
-again, `once` returns the recorded receipt and doesn't charge. `InMemoryCallKeyLedger` keeps keys in the process.
-Across machines, implement `CallKeyLedger` on the same database the payment is written to.
+again, `once` returns the recorded receipt and doesn't charge. `InMemoryIdempotencyStore` keeps keys in the process.
+Across machines, implement `IdempotencyStore` on the same database the payment is written to.
 
 A tool must extend `ToolBase` to read the key, because Koog passes the call's metadata only to `ToolBase.execute`.
 [`examples/banking`](../examples/banking) sends money this way.

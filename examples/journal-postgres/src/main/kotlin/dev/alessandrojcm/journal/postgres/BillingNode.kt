@@ -95,8 +95,8 @@ class SharedStorage private constructor(
     /** The payment provider. */
     val ledger: Ledger,
 ) {
-    /** The journals, snapshots and checkpoints, as durable code mode takes them, with a snapshot every two results. */
-    val durable: DurableStorage = DurableStorage(journal, checkpoints, snapshots, SNAPSHOT_EVERY)
+    /** The journals, snapshots and checkpoints, as durable code mode takes them. */
+    val durable: DurableStorage = DurableStorage(journal, checkpoints, snapshots)
 
     companion object {
         /** Opens the storage in [dataSource] for [node], creating any table that is missing. */
@@ -173,7 +173,10 @@ class BillingNode(
             toolRegistry = codeMode.toolRegistry,
             installFeatures = {
                 installFeatures()
-                installDurableCodeMode(storage.durable) { onProgramRun(programRuns) }
+                installDurableCodeMode(storage.durable) {
+                    snapshotEvery = SNAPSHOT_EVERY
+                    onProgramRun(programRuns)
+                }
             },
         )
 

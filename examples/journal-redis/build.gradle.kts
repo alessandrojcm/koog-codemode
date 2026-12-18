@@ -31,10 +31,11 @@ kotlin {
     }
 }
 
-val demo: SourceSet by sourceSets.creating {
-    compileClasspath += sourceSets.main.get().output
-    runtimeClasspath += sourceSets.main.get().output
-}
+val demo: SourceSet =
+    sourceSets.create("demo") {
+        compileClasspath += sourceSets.main.get().output
+        runtimeClasspath += sourceSets.main.get().output
+    }
 
 dependencies {
     // The store interfaces it implements, and the Redis client its constructors take.
@@ -115,7 +116,9 @@ detekt {
     buildUponDefaultConfig = true
     config.setFrom(rootProject.file("config/detekt/detekt.yml"))
     basePath = rootProject.layout.projectDirectory
-    parallel = true
+    // Not in parallel: with type resolution, detekt analyses every file in one Kotlin Analysis API session, which
+    // crashes at random when files are analysed at once (detekt/detekt#9121, KT-88461).
+    parallel = false
 }
 
 tasks.withType<Detekt>().configureEach {

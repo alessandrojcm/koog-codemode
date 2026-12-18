@@ -1,10 +1,14 @@
-package dev.alessandrojcm.codemode.durable
+package dev.alessandrojcm.codemode.opentelemetry
 
 import ai.koog.agents.features.opentelemetry.attribute.CustomAttribute
 import ai.koog.agents.features.opentelemetry.attribute.GenAIAttributes
 import ai.koog.agents.features.opentelemetry.integration.SpanAdapter
 import ai.koog.agents.features.opentelemetry.span.GenAIAgentSpan
 import ai.koog.agents.features.opentelemetry.span.SpanType
+import dev.alessandrojcm.codemode.durable.DurableCodeMode
+import dev.alessandrojcm.codemode.durable.DurableRuns
+import dev.alessandrojcm.codemode.durable.ProgramRunListener
+import dev.alessandrojcm.codemode.durable.ProgramRunReport
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -20,7 +24,7 @@ import java.util.concurrent.ConcurrentHashMap
  *
  * The span gets these attributes:
  * - [RUN_ID]: the program run's run id;
- * - [EPOCH]: the epoch the execution acquired the run with, if it got that far;
+ * - [EPOCH]: the epoch the execution claimed the run with, if it got that far;
  * - [RESUMED_FROM_SNAPSHOT]: how many results the snapshot it resumed from had delivered, if it resumed from one;
  * - [REPLAYED_CALLS] and [LIVE_CALLS]: how many calls the journal answered, and how many ran live;
  * - [RECORDED_OUTPUT]: whether the run had already finished, so its recorded output was returned.
@@ -28,8 +32,6 @@ import java.util.concurrent.ConcurrentHashMap
  * OpenTelemetry takes a single span adapter; give this one any other adapter (Langfuse's, Weave's) as [delegate], and
  * it passes every span on to it. Reports wait for their span in memory, so register this adapter with
  * [DurableCodeMode] only in agents that also install OpenTelemetry with it.
- *
- * This class needs Koog's `agents-features-opentelemetry` on the classpath, which the library does not bring.
  */
 public class ProgramRunSpanAdapter(
     private val delegate: SpanAdapter? = null,
@@ -73,7 +75,7 @@ public class ProgramRunSpanAdapter(
         /** The program run's run id. */
         public const val RUN_ID: String = "koog.codemode.run.id"
 
-        /** The epoch the execution acquired the run with; absent if it stopped before acquiring it. */
+        /** The epoch the execution claimed the run with; absent if it stopped before claiming it. */
         public const val EPOCH: String = "koog.codemode.run.epoch"
 
         /** How many results the snapshot the execution resumed from had delivered; absent if it resumed from none. */

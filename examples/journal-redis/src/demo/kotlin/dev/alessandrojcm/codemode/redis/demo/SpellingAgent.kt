@@ -116,14 +116,14 @@ class WatchedSnapshotStore(
 }
 
 /**
- * The demo's durable storage: journals in [journal], snapshots in [snapshots], one after every result so that the
- * demo's short program shows one being used, and graph checkpoints in [checkpoints].
+ * The demo's durable storage: journals in [journal], snapshots in [snapshots], and graph checkpoints in
+ * [checkpoints].
  */
 fun spellingStorage(
     journal: JournalStore,
     snapshots: SnapshotStore,
     checkpoints: PersistenceStorageProvider<*>,
-): DurableStorage = DurableStorage(journal, checkpoints, snapshots, snapshotEvery = 1)
+): DurableStorage = DurableStorage(journal, checkpoints, snapshots)
 
 /**
  * A code-mode agent whose program runs are durable, with their journals and snapshots in [storage] (Redis, in the
@@ -161,7 +161,13 @@ class SpellingAgent(
             agentConfig = AIAgentConfig(prompt("speller") {}, model, MAX_AGENT_ITERATIONS),
             strategy = strategy(),
             toolRegistry = codeMode.toolRegistry,
-            installFeatures = { installDurableCodeMode(storage) { onProgramRun(programRuns) } },
+            installFeatures = {
+                installDurableCodeMode(storage) {
+                    // A snapshot after every result, so that the demo's short program shows one being used.
+                    snapshotEvery = 1
+                    onProgramRun(programRuns)
+                }
+            },
         )
 
     private fun strategy() = codeModeStrategy(codeMode, "durable-spelling")

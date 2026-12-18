@@ -15,7 +15,6 @@ import ai.koog.serialization.JSONSerializer
 import ai.koog.serialization.kotlinx.toKoogJSONElement
 import ai.koog.serialization.kotlinx.toKotlinxJsonElement
 import ai.koog.serialization.typeToken
-import dev.alessandrojcm.codemode.durable.CallResult
 import dev.alessandrojcm.codemode.durable.DurableCodeMode
 import dev.alessandrojcm.codemode.durable.DurableProgramRun
 import dev.alessandrojcm.codemode.durable.DurableRuns
@@ -23,6 +22,7 @@ import dev.alessandrojcm.codemode.durable.JournaledRun
 import dev.alessandrojcm.codemode.durable.ProgramRunReport
 import dev.alessandrojcm.codemode.durable.ProgramRunReporter
 import dev.alessandrojcm.codemode.durable.ProgramRunTally
+import dev.alessandrojcm.codemode.durable.RecordedResult
 import dev.alessandrojcm.codemode.durable.randomGeneration
 import dev.alessandrojcm.codemode.durable.toOutcome
 import dev.alessandrojcm.codemode.ffi.CodeModeRuntime
@@ -46,7 +46,6 @@ import kotlinx.serialization.json.JsonObject
 import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.random.Random
-import kotlin.time.Duration
 
 /**
  * A code-mode tool, `run_code` unless [name] says otherwise: its argument is a JavaScript program that calls the
@@ -87,13 +86,12 @@ import kotlin.time.Duration
  * result, failed or not, with [programResult] on the node's results, and the value with [decodeValue], without asking
  * the LLM.
  *
- * Calls run as children of the coroutine running this tool, so they keep the agent's context and are cancelled with
- * it; cancelling it also ends the program. Calls the program never awaited are cancelled when it ends. Each call's
- * [MessagePart.Tool.Call] id is its call key, `<runId>:<generation>:<callId>`, which the tool also finds in its
- * metadata under [CALL_KEY], with where the call came from as a [ProgramCall] (read it with [programCallOf]). With
- * [CodeModeTracing] or [DurableCodeMode][dev.alessandrojcm.codemode.durable.DurableCodeMode] installed, the run id
- * comes from this call's tool-call id, and the calls' events and OpenTelemetry spans sit below this call's: see
- * [CodeModeTracing].
+ * Calls run as children of the coroutine running this tool, so they keep the agent's context and are cancelled with it;
+ * cancelling it also ends the program. Calls the program never awaited are cancelled when it ends. Each call's
+ * [MessagePart.Tool.Call] id is its call key, `<runId>:<generation>:<callIndex>`, which the tool reads from its
+ * metadata with [callKeyOf], and where the call came from with [programCallOf]. With [CodeModeTracing] or
+ * [DurableCodeMode][dev.alessandrojcm.codemode.durable.DurableCodeMode] installed, the run id comes from this call's
+ * tool-call id, and the calls' events and OpenTelemetry spans sit below this call's: see [CodeModeTracing].
  *
  * [inputs] are values a program reads as `inputs.<name>` instead of the LLM writing them into it, such as a document
  * the agent was given; see [ProgramInput]. The description lists them with their types.
@@ -107,7 +105,9 @@ import kotlin.time.Duration
  *
  * @param tools the tools a program may call. They must have distinct names, and none may be a code-mode tool.
  * @param limits what bounds each program.
- * @param name the tool's name, as the LLM sees it; [DEFAULT_NAME] unless the agent has several code-mode tools.
+ * @param name the tool's name, as the LLM sees it. Only an agent with several code-mode tools needs to change it:
+ *   Koog's tool registry holds one tool per name, so each code-mode tool needs a name of its own, such as
+ *   `run_transfer_code` and `run_analysis_code` for programs that may send money and programs that may only read.
  * @param inputs the values programs read as `inputs.<name>`; they must have distinct names. None by default.
  */
 public class CodeModeTool(
@@ -131,13 +131,6 @@ public class CodeModeTool(
         name: String = DEFAULT_NAME,
         inputs: List<ProgramInput> = emptyList(),
     ) : this(registry.tools.filterNot { it is CodeModeTool }, limits, name, inputs)
-
-    /** Bounds programs only by [timeout], as `CodeModeLimits(timeout = timeout)` does; `null` is no limit at all. */
-    public constructor(
-        tools: List<ToolBase<*, *>>,
-        timeout: Duration?,
-        name: String = DEFAULT_NAME,
-    ) : this(tools, CodeModeLimits(timeout = timeout), name)
 
     /** The tool's argument. */
     @Serializable
@@ -280,16 +273,16 @@ public class CodeModeTool(
         durable: DurableProgramRun,
         tally: ProgramRunTally,
     ): ProgramResult =
-        when (val acquired = JournaledRun.acquire(durable, program.code, tools, program.inputs, name)) {
-            is JournaledRun.Acquired.Finished -> {
-                tally.finishedEpoch = acquired.epoch
-                acquired.result
+        when (val claimed = JournaledRun.claim(durable, program.code, tools, program.inputs, name)) {
+            is JournaledRun.Claimed.Finished -> {
+                tally.finishedEpoch = claimed.epoch
+                claimed.result
             }
 
-            is JournaledRun.Acquired.Running -> {
-                tally.run = acquired.run
-                runProgram(program, environment, acquired.run, RunKeys(acquired.run.runId, acquired.run.generation))
-                    .also { acquired.run.finish(it) }
+            is JournaledRun.Claimed.Running -> {
+                tally.run = claimed.run
+                runProgram(program, environment, claimed.run, RunKeys(claimed.run.runId, claimed.run.generation))
+                    .also { claimed.run.complete(it) }
             }
         }
 
@@ -356,16 +349,22 @@ public class CodeModeTool(
         /** A code-mode tool's name unless it is given another, as the LLM sees it. */
         public const val DEFAULT_NAME: String = "run_code"
 
+        /** The key under which a tool a program calls finds its call key in its [ToolCallMetadata]. */
+        internal const val CALL_KEY: String = "koog.codemode.callKey"
+
+        /** The key under which a tool a program calls finds where the call came from, a [ProgramCall]. */
+        internal const val PROGRAM_CALL: String = "koog.codemode.programCall"
+
         /**
-         * The key under which a tool a program calls finds its call key in its [ToolCallMetadata] (read it with
-         * [callKeyOf]). Koog's [MessagePart.Tool.Call] for the call has it as its id too.
+         * The call key of the call [metadata] belongs to, or `null` if the call didn't come from a code-mode program.
+         * Koog's [MessagePart.Tool.Call] for the call has it as its id too.
          *
-         * The call key is `<runId>:<generation>:<callId>`: the run id, a generation, and the call's place in program
+         * The call key is `<runId>:<generation>:<callIndex>`: the run id, a generation, and the call's place in program
          * order. In a durable program run the generation is its journal's
          * ([JournalHeader.generation][dev.alessandrojcm.codemode.durable.JournalHeader.generation]); otherwise each
          * execution draws one. Recovery runs the call that was in flight when the run died again, with the same call
          * key, so a tool with side effects dedupes on it, with a
-         * [CallKeyLedger][dev.alessandrojcm.codemode.durable.CallKeyLedger] for example. Four rules apply:
+         * [IdempotencyStore][dev.alessandrojcm.codemode.durable.IdempotencyStore] for example. Four rules apply:
          * - **Return the original result.** A call key seen before must get the result the first call returned, not
          *   just skip the effect: otherwise the recovered program may take another path, or diverge from its journal.
          * - **Only a [ai.koog.agents.core.tools.ToolBase] sees the key.** Koog passes the call's metadata to
@@ -379,41 +378,26 @@ public class CodeModeTool(
          *   deleted with [DurableRuns.delete][dev.alessandrojcm.codemode.durable.DurableRuns.delete] and run again
          *   gets a new generation, so its calls run again rather than matching the deleted run's.
          */
-        public const val CALL_KEY: String = "koog.codemode.callKey"
-
-        /**
-         * The call key [metadata] carries under [CALL_KEY], or `null` if it has none: the call didn't come from a
-         * code-mode program.
-         */
         public fun callKeyOf(metadata: ToolCallMetadata): String? = metadata[CALL_KEY] as? String
 
         /**
-         * The key under which a tool a program calls finds where the call came from, a [ProgramCall], in its
-         * [ToolCallMetadata] (read it with [programCallOf]).
-         */
-        public const val PROGRAM_CALL: String = "koog.codemode.programCall"
-
-        /**
          * Where the call [metadata] belongs to came from: the code-mode tool and call that ran its program, the run id,
-         * its call key and call id. `null` if the call didn't come from a code-mode program.
+         * its call key and call index. `null` if the call didn't come from a code-mode program.
          */
         public fun programCallOf(metadata: ToolCallMetadata): ProgramCall? = metadata[PROGRAM_CALL] as? ProgramCall
-
-        /** [CodeModeLimits]' default timeout: wall-clock time from the program's start, tool waits included. */
-        public val DEFAULT_TIMEOUT: Duration = CodeModeLimits.DEFAULT_TIMEOUT
     }
 }
 
 private val logger = KotlinLogging.logger {}
 
 private fun ProgramRunReport.describe(): String {
-    val acquired = epoch?.let { "at epoch $it" }.orEmpty()
+    val claimed = epoch?.let { "at epoch $it" }.orEmpty()
     val failed = failure?.let { ", then failed: $it" }.orEmpty()
     return if (returnedRecordedOutput) {
-        "Program run $runId had finished; returned its recorded output $acquired"
+        "Program run $runId had finished; returned its recorded output $claimed"
     } else {
         val snapshot = resumedFromSnapshot?.let { " from a snapshot after $it results," }.orEmpty()
-        "Program run $runId resumed $acquired:$snapshot replayed $replayedCalls calls from its journal, " +
+        "Program run $runId resumed $claimed:$snapshot replayed $replayedCalls calls from its journal, " +
             "ran $liveCalls live$failed"
     }
 }
@@ -433,7 +417,7 @@ private suspend fun AIAgentEnvironment.callTool(
     origin: ProgramCall,
     tool: ToolDescriptor,
     argsJson: String,
-): CallResult {
+): RecordedResult {
     val call = MessagePart.Tool.Call(id = origin.callKey, tool = tool.name, args = argsJson)
     val metadata = ToolCallMetadata.of(CodeModeTool.CALL_KEY to origin.callKey, CodeModeTool.PROGRAM_CALL to origin)
     val result = executeTool(call, metadata)
@@ -441,9 +425,9 @@ private suspend fun AIAgentEnvironment.callTool(
     if (kind !is ToolResultKind.Success) {
         val failure = (kind as? ToolResultKind.Failure)?.error
         val readable = if (failure != null && isArgumentFailure(failure)) tool.argumentError(argsJson) else null
-        return CallResult.Failure(readable ?: result.output)
+        return RecordedResult.Threw(readable ?: result.output)
     }
-    return CallResult.Success(result.result?.toKotlinxJsonElement()?.toString() ?: "null")
+    return RecordedResult.Returned(result.result?.toKotlinxJsonElement()?.toString() ?: "null")
 }
 
 /**
@@ -502,8 +486,8 @@ private fun ProgramOutcome.toResult(
     return if (failure == null) {
         ProgramResult.Success(Json.parseToJsonElement(valueJson ?: "null"), logs)
     } else {
-        val message = failure.message.listingTools(toolNames)
-        ProgramResult.Failure(failure.kind, message, limits.describe(failure.kind), logs, calls)
+        val kind = ProgramFailureKind(failure.kind)
+        ProgramResult.Failure(kind, failure.message.listingTools(toolNames), limits.describe(kind), logs, calls)
     }
 }
 

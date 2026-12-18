@@ -21,7 +21,7 @@ LLM sees your tools, how a program runs inside a Koog graph, and what the journa
 | Read a program's return value in your own node | [programResults][dev.alessandrojcm.codemode.programResults] and [decodeValue][dev.alessandrojcm.codemode.decodeValue] |
 | See a program's tool calls under its `run_code` call in traces | [CodeModeTracing][dev.alessandrojcm.codemode.CodeModeTracing] |
 | Keep a program's progress when the process crashes | [installDurableCodeMode][dev.alessandrojcm.codemode.durable.installDurableCodeMode] and [LocalSupervisor][dev.alessandrojcm.codemode.supervision.LocalSupervisor] |
-| Stop a tool from charging or writing twice after a crash | [CallKeyLedger][dev.alessandrojcm.codemode.durable.CallKeyLedger] |
+| Stop a tool from charging or writing twice after a crash | [IdempotencyStore][dev.alessandrojcm.codemode.durable.IdempotencyStore] |
 | Store journals somewhere new, such as Redis | [JournalStore][dev.alessandrojcm.codemode.durable.JournalStore] and [SnapshotStore][dev.alessandrojcm.codemode.durable.SnapshotStore] |
 | Clean up after a supervisor gives up on a session | [DurableRuns][dev.alessandrojcm.codemode.durable.DurableRuns] |
 | Test an agent without an LLM | `mockLLMProgram`, in the `dev.alessandrojcm.codemode.testing` package of the test fixtures |
@@ -37,7 +37,8 @@ value comes back as a [ProgramResult][dev.alessandrojcm.codemode.ProgramResult].
 Durable code mode, which lets a program survive a crash. Each tool result is saved in a journal before the program
 receives it. When a supervisor runs the session again, the program runs again, and each call with a saved result gets
 that result instead of running its tool. The in-memory stores here work within one process. The `koog-codemode-jdbc`
-module has PostgreSQL stores for several machines.
+module has PostgreSQL stores for several machines. The `koog-codemode-opentelemetry` module shows what each run
+replayed on its OpenTelemetry span.
 
 The test fixtures add `JournalStoreContract`, `JournalStoreNodesContract` and `SnapshotStoreContract`. Extend them in
 your tests to check a store you write.

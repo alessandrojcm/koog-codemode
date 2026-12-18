@@ -53,3 +53,7 @@ project(":koog-codemode-temporal").projectDir = file("temporal")
 // The JDBC (PostgreSQL) journal and snapshot stores, for durable program runs shared by several nodes.
 include(":koog-codemode-jdbc")
 project(":koog-codemode-jdbc").projectDir = file("jdbc")
+
+// Durable program runs on Koog's OpenTelemetry spans.
+include(":koog-codemode-opentelemetry")
+project(":koog-codemode-opentelemetry").projectDir = file("opentelemetry")

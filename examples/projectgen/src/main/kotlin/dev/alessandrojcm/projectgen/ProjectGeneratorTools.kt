@@ -6,7 +6,7 @@ import ai.koog.agents.core.tools.ToolCallMetadata
 import ai.koog.agents.core.tools.annotations.LLMDescription
 import ai.koog.serialization.typeToken
 import dev.alessandrojcm.codemode.CodeModeTool
-import dev.alessandrojcm.codemode.durable.CallKeyLedger
+import dev.alessandrojcm.codemode.durable.IdempotencyStore
 import dev.alessandrojcm.codemode.durable.once
 import kotlinx.serialization.Serializable
 import java.io.IOException
@@ -54,16 +54,16 @@ data class Effect(
 
 /**
  * The project generator's tools, confined to [root]: Koog's example's tools, adapted to code mode. The ones with side
- * effects are idempotent on the call key through [ledger], the library's [CallKeyLedger]: a call that was in flight
- * when a durable program run died runs again on recovery with the same call key, and gets the result it recorded the
- * first time instead of applying its effect again. The record and the effect are not atomic: a node dying after the
+ * effects are idempotent on the call key through [idempotency], the library's [IdempotencyStore]: a call that was in
+ * flight when a durable program run died runs again on recovery with the same call key, and gets the result it recorded
+ * the first time instead of applying its effect again. The record and the effect are not atomic: a node dying after the
  * effect but before the record applies it again on recovery, which a file system can't prevent. After applying an
- * effect and recording it, they call
- * [onEffect], before answering; the crash test throws from it to kill a run with a call in flight.
+ * effect and recording it, they call [onEffect], before answering; the crash test throws from it to kill a run with a
+ * call in flight.
  */
 class ProjectGeneratorTools(
     root: Path,
-    private val ledger: CallKeyLedger,
+    private val idempotency: IdempotencyStore,
     private val onEffect: suspend (Effect) -> Unit = {},
 ) {
     private val absoluteRoot = root.toAbsolutePath().normalize()
@@ -83,7 +83,7 @@ class ProjectGeneratorTools(
     }
 
     /**
-     * Runs [apply] once per call key, the one in [metadata]: a call key [ledger] has a result for gets that result
+     * Runs [apply] once per call key, the one in [metadata]: a call key [idempotency] has a result for gets that result
      * without [apply] running. Otherwise [apply] runs, its result is recorded (a failure too, so that a recovery
      * answers it the same way), and [onEffect] hears of it.
      */
@@ -99,7 +99,7 @@ class ProjectGeneratorTools(
             }
         var applied = false
         val result =
-            ledger.once(callKey) {
+            idempotency.once(callKey) {
                 applied = true
                 try {
                     apply()

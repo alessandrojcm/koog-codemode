@@ -41,7 +41,7 @@ import kotlin.coroutines.cancellation.CancellationException
  * see the failures below. [installDurableCodeMode] installs it with `Persistence`.
  *
  * With it installed, every call of a [CodeModeTool], whatever its name and whichever node runs it, is a durable program
- * run ([DurableProgramRun]) in [journal]:
+ * run in [journal]:
  * - Its **run id** is [DurableRuns.runId]`(agent run id, tool-call id)`. The agent run id is Koog's session id
  *   (`agent.run(input, sessionId)`), and `Persistence` restores the LLM response holding the tool call, so a later
  *   agent run of the same session finds the same run id and replays the program's journal. Each code-mode call gets a
@@ -56,7 +56,7 @@ import kotlin.coroutines.cancellation.CancellationException
  *   [Supervisor][dev.alessandrojcm.codemode.supervision.Supervisor] puts there; without one, or when it is `null`, each
  *   execution takes the run's next epoch.
  * - With [snapshots], it saves a snapshot about every [snapshotEvery] delivered results and a recovery resumes from the
- *   latest one, replaying only the journal records after it (see [DurableProgramRun]).
+ *   latest one, replaying only the journal records after it (see Snapshots below).
  * - Its program's calls are tied to the code-mode call in Koog's events, spans and metadata, as
  *   [CodeModeTracing][dev.alessandrojcm.codemode.CodeModeTracing] ties them; installing both does no harm.
  * - Its program hash covers the code-mode tool's [inputs][dev.alessandrojcm.codemode.ProgramInput], and its journal's
@@ -71,6 +71,42 @@ import kotlin.coroutines.cancellation.CancellationException
  * own failure is still a result the program receives.
  *
  * Without this feature code-mode tools behave exactly as before, and programs are not durable.
+ *
+ * ## Replay
+ *
+ * Each tool result is appended to the run's journal before the program receives it. Running the same program under the
+ * same run id again replays the journal: a call whose call key is journaled gets its recorded result without the tool
+ * running, in the recorded delivery order; the first call with no record, and every call after it, runs live and is
+ * appended. A run that finished returns its recorded output without running at all, even when its epoch is too low to
+ * claim it: a finished journal takes no more writes, so there is no owner to fence. Call keys are
+ * `<runId>:<generation>:<callIndex>`, with the [generation][JournalHeader.generation] of the run's journal.
+ * `Math.random`, `crypto` and `Date.now` come from the journal's header, so they give the same values on replay;
+ * `Date.now` never advances during a run.
+ *
+ * The run fails, instead of handing the program an error, when the journal cannot be written ([FencedOutException]
+ * or the store's own failure), when the run id's journal belongs to another program ([ProgramMismatchException]), or
+ * when the replay diverges from the journal ([ReplayDivergedException]): a replayed call differs from its record, or
+ * the replay stalls, waiting for a result whose call the program never makes. A call that was running when a run died
+ * runs again on replay: tools read the call key with
+ * [CodeModeTool.callKeyOf][dev.alessandrojcm.codemode.CodeModeTool.callKeyOf] and must dedupe on it to apply an effect
+ * only once.
+ *
+ * ## Snapshots
+ *
+ * With [snapshots], a run also saves a [snapshot][ProgramSnapshot] of its VM each time [snapshotEvery] more results
+ * have been delivered, and a recovery resumes from the latest one instead of replaying the whole journal (ADR 0003).
+ * Snapshots only save time; the journal stays the source of truth:
+ * - The count is not exact. Once [snapshotEvery] more results have been delivered, the run is stopped at its next
+ *   step boundary, and results delivered meanwhile are in the snapshot too. A stop psychoscript refuses skips that
+ *   snapshot, and the run asks again [snapshotEvery] results later.
+ * - A snapshot is saved only after every result it covers is journaled, and in the background: the run doesn't wait
+ *   for [SnapshotStore.put]. Taking one stops the run at its next step boundary and resumes it in place, which costs
+ *   about a fifth of a millisecond for a small program and grows with its state: about half a millisecond for 75 KB.
+ * - A recovery uses the latest snapshot only if it was written by this library's psychoscript build, the journal holds
+ *   every result it covers, and its bytes are intact and belong to this run and program. It then replays only the
+ *   records after it. Otherwise it replays the whole journal, with the same result.
+ * - The run's snapshots are deleted once it finishes.
+ * - A failed [SnapshotStore.put], [SnapshotStore.latest] or [SnapshotStore.delete] is logged and the run carries on.
  *
  * [Config.journal] has no default, so that each agent instance can't quietly get a store of its own: a supervisor's
  * next attempt is usually a new agent instance, which recovers nothing from a journal it can't see. Give every
@@ -101,16 +137,16 @@ public class DurableCodeMode private constructor(
 
         /**
          * How many results a program run delivers before it asks for the next snapshot; must be positive. A snapshot
-         * may cover more (see [DurableProgramRun]).
+         * may cover more (see [DurableCodeMode]).
          */
-        public var snapshotEvery: Int = DurableProgramRun.DEFAULT_SNAPSHOT_EVERY
+        public var snapshotEvery: Int = DEFAULT_SNAPSHOT_EVERY
 
         internal val listeners = mutableListOf<ProgramRunListener>()
 
         /**
          * Calls [listener] with a [ProgramRunReport] each time a durable program run's execution ends, in the order
-         * registered. Replayed calls emit no Koog tool events, so this is how a recovered run is observed; see
-         * [ProgramRunSpanAdapter] for OpenTelemetry.
+         * registered. Replayed calls emit no Koog tool events, so this is how a recovered run is observed; for
+         * OpenTelemetry, see `ProgramRunSpanAdapter` in the `koog-codemode-opentelemetry` module.
          */
         public fun onProgramRun(listener: ProgramRunListener) {
             listeners += listener
@@ -198,6 +234,13 @@ public class DurableCodeMode private constructor(
 
     /** Installs [DurableCodeMode] into a graph agent. */
     public companion object Feature : AIAgentGraphFeature<Config, DurableCodeMode> {
+        /**
+         * [Config.snapshotEvery]'s default. A snapshot of a small program costs about as much as replaying a dozen
+         * results from an in-memory journal, so this keeps snapshots under a tenth of a run's cost while a recovery
+         * replays at most this many results.
+         */
+        public const val DEFAULT_SNAPSHOT_EVERY: Int = 32
+
         override val key: AIAgentStorageKey<DurableCodeMode> = createStorageKey("koog-codemode-durable")
 
         override fun createInitialConfig(agentConfig: AIAgentConfig): Config = Config()

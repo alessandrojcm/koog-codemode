@@ -34,7 +34,7 @@ internal class Snapshotting private constructor(
     /** The snapshot to resume from: written by this build, covering no more results than the journal holds. */
     val resumeFrom: ProgramSnapshot?,
 ) {
-    /** What the native run needs, for a run whose journal held [journaled] records when it was acquired. */
+    /** What the native run needs, for a run whose journal held [journaled] records when it was claimed. */
     fun options(journaled: Long): DurableOptions =
         DurableOptions(
             journaled.toULong(),
@@ -96,7 +96,7 @@ internal class Snapshotting private constructor(
     }
 
     companion object {
-        /** The snapshots of [durable]'s run, which has just been acquired with [journal]; `null` without a store. */
+        /** The snapshots of [durable]'s run, which has just been claimed with [journal]; `null` without a store. */
         suspend fun of(
             durable: DurableProgramRun,
             journal: Journal,
@@ -104,7 +104,7 @@ internal class Snapshotting private constructor(
             val store = durable.snapshots ?: return null
             // A snapshot covers at least one result, so a run with an empty journal has none worth reading.
             val latest =
-                if (journal.records.isEmpty()) {
+                if (journal.calls.isEmpty()) {
                     null
                 } else {
                     logFailure("read the latest snapshot of program run ${durable.runId}") {
@@ -121,7 +121,7 @@ internal class Snapshotting private constructor(
                     runId != journal.header.runId -> "belongs to program run $runId"
                     build != SNAPSHOT_BUILD -> "was written by psychoscript build $build, not $SNAPSHOT_BUILD"
                     delivered <= 0 -> "covers no results"
-                    delivered > journal.records.size -> "covers $delivered results, more than the journal holds"
+                    delivered > journal.calls.size -> "covers $delivered results, more than the journal holds"
                     else -> return true
                 }
             logger.warn {

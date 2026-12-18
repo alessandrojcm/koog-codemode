@@ -5,8 +5,8 @@ package dev.alessandrojcm.codemode.durable
  * Koog tool events or spans, because they don't run; this report is how a recovered run shows up.
  *
  * @property runId the program run's run id, [DurableRuns.runId] of the agent run id and the `run_code` tool-call id.
- * @property epoch the epoch this execution acquired the run with, or `null` if it stopped before acquiring it (for
- *   example with [ProgramMismatchException], or a store error in `acquire`). For a run that had finished but whose
+ * @property epoch the epoch this execution claimed the run with, or `null` if it stopped before claiming it (for
+ *   example with [ProgramMismatchException], or a store error in `claim`). For a run that had finished but whose
  *   epoch was already above the one this execution asked for, the run's current epoch.
  * @property resumedFromSnapshot how many results the snapshot this execution resumed from had delivered, or `null` if
  *   it did not resume from one: it started the program from the beginning (replaying the journal, if any), returned a
@@ -24,7 +24,7 @@ package dev.alessandrojcm.codemode.durable
  * @property unjournaledCalls how many tool calls started to run live without their result reaching the journal: the
  *   execution stopped while they ran, their append failed, or the program ended without awaiting them. Their tools
  *   may have applied their effects, and a recovery that makes them again runs them with the same call keys (see
- *   [CodeModeTool.CALL_KEY][dev.alessandrojcm.codemode.CodeModeTool.CALL_KEY]).
+ *   [CodeModeTool.callKeyOf][dev.alessandrojcm.codemode.CodeModeTool.callKeyOf]).
  */
 public data class ProgramRunReport(
     val runId: String,
@@ -45,7 +45,8 @@ public data class ProgramRunReport(
 
 /**
  * Receives a [ProgramRunReport] for every durable program run a [DurableCodeMode] agent executes. Register it with
- * [DurableCodeMode.Config.onProgramRun]; [ProgramRunSpanAdapter] is one that puts the report on OpenTelemetry spans.
+ * [DurableCodeMode.Config.onProgramRun]. `ProgramRunSpanAdapter`, in the `koog-codemode-opentelemetry` module, is one
+ * that puts the report on OpenTelemetry spans.
  *
  * Called once per execution, after the run's last journal write and before its `run_code` tool call completes (and so
  * before Koog's tool events and spans for that call end), on the coroutine that ran the program. It must not block

@@ -55,9 +55,11 @@ suspend fun main() {
                     .forEach { println("  $it (${strings.sync().type(it)})") }
             }
             val stored = checkNotNull(journal.read(runId))
-            println("  epoch ${stored.epoch}, output ${stored.output ?: "none"}")
-            stored.records.forEach {
-                println("  seq ${it.seq}: call ${it.callId} ${it.tool}(${it.argsJson}) = ${it.result}")
+            println("  epoch ${stored.epoch}, output ${stored.programResultJson ?: "none"}")
+            stored.calls.forEach {
+                println(
+                    "  seq ${it.deliveryIndex}: call ${it.callIndex} ${it.tool}(${it.argumentsJson}) = ${it.result}",
+                )
             }
         }
     } finally {

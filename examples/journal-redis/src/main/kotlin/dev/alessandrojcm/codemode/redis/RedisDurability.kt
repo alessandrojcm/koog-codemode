@@ -10,7 +10,7 @@ import kotlinx.coroutines.future.await
 import kotlin.time.Duration
 
 /**
- * When a [RedisJournalStore] write (an acquire, append or finish) returns: how durable "durable" is.
+ * When a [RedisJournalStore] write (`claim`, `recordCall`, `complete` or `delete`) returns: how durable "durable" is.
  *
  * Redis acknowledges a write once the primary has applied it in memory. It reaches disk later: with AOF, at the next
  * fsync, every second by default (`appendfsync everysec`), or before the reply only with `appendfsync always`;
@@ -71,7 +71,7 @@ public sealed interface RedisDurability {
 /**
  * A write was applied by the primary but not confirmed as [durability] asks within its timeout. The write stands, and
  * other clients may already see it; it may or may not survive a crash or failover. The journal stays consistent
- * either way: the library abandons the program run, and a later acquire replays whatever the journal holds.
+ * either way: the library abandons the program run, and a later claim replays whatever the journal holds.
  */
 public class RedisDurabilityException(
     public val durability: RedisDurability,
