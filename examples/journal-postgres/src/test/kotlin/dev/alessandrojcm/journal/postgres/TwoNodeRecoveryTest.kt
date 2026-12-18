@@ -96,7 +96,10 @@ class TwoNodeRecoveryTest {
                 val journal = checkNotNull(JdbcJournalStore(pool).read(RUN_ID))
                 assertEquals(2, journal.epoch)
                 assertEquals(5, journal.records.size)
-                assertEquals("""["rcpt-1","rcpt-2","rcpt-3","rcpt-4","rcpt-5"]""", journal.output)
+                assertEquals(
+                    """{"type":"success","value":["rcpt-1","rcpt-2","rcpt-3","rcpt-4","rcpt-5"]}""",
+                    journal.output,
+                )
             }
         }
 

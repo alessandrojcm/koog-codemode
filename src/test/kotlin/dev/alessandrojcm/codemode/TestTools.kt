@@ -96,3 +96,14 @@ class Sleeper(
         return ms
     }
 }
+
+/**
+ * Runs [args]' program as Koog would and returns its [ProgramResult], failed or not: [CodeModeTool.execute] throws a
+ * failed program's result as a [ProgramFailureException].
+ */
+internal suspend fun CodeModeTool.run(args: CodeModeTool.Args): ProgramResult =
+    try {
+        execute(args)
+    } catch (failure: ProgramFailureException) {
+        failure.result
+    }

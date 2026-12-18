@@ -8,6 +8,10 @@ Code mode lets a Koog agent's LLM write one JavaScript program that calls the ag
 One execution of an LLM-written program, inside a single code-mode node, identified by a **run id**.
 _Avoid_: execution, job
 
+**Program result**:
+How a **program run** ended, as `run_code`'s result: its value as JSON, or its error's kind and message, with what it logged. A program that failed is a failed tool call.
+_Avoid_: output (for the result itself), outcome
+
 **Run id**:
 The identity of one **program run**, unique per `run_code` call: `<sessionId>:<run_code tool-call id>`.
 _Avoid_: execution id, workflow id, session id

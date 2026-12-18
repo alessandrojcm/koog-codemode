@@ -25,8 +25,9 @@ private val EXIT_LIMIT = 5.seconds
 
 /**
  * A durable program run that snapshots after every result and then runs out of its timeout waiting on a tool, so that
- * the run is woken by this library's snapshot threads and by psychoscript's timer thread. Writes the run's result to
- * the file named by its one argument, then returns. [JvmExitTest] runs it in a JVM of its own.
+ * the run is woken by this library's snapshot threads and by psychoscript's timer thread. Writes the run's error kind
+ * (or its result, if it didn't fail) to the file named by its one argument, then returns. [JvmExitTest] runs it in a
+ * JVM of its own.
  */
 suspend fun main(args: Array<String>) {
     val probe = ScopeProbe()
@@ -40,9 +41,9 @@ suspend fun main(args: Array<String>) {
         """.trimIndent()
     val result =
         withContext(CodeModeEnvironment(RecordingEnvironment(probe)) + durable) {
-            codeMode.execute(CodeModeTool.Args(program))
+            codeMode.run(CodeModeTool.Args(program))
         }
-    Path.of(args.single()).writeText(result)
+    Path.of(args.single()).writeText((result as? ProgramResult.Failure)?.kind ?: result.render())
 }
 
 class JvmExitTest {
@@ -77,10 +78,7 @@ class JvmExitTest {
                 "the JVM was still running $EXIT_LIMIT after main returned",
             )
             assertEquals(0, process.exitValue(), log.readText())
-            assertTrue(
-                result.readText().startsWith("TimeoutExceeded"),
-                "the run did not time out: ${result.readText()}",
-            )
+            assertEquals("TimeoutExceeded", result.readText(), "the run did not time out")
         } finally {
             val _ = process.destroyForcibly()
             listOf(result, log, directory).forEach { val _ = it.deleteIfExists() }

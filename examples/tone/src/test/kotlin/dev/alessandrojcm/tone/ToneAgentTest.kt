@@ -7,12 +7,12 @@ import ai.koog.prompt.executor.model.PromptExecutor
 import ai.koog.prompt.message.MessagePart
 import ai.koog.serialization.JSONElement
 import ai.koog.serialization.JSONObject
-import ai.koog.serialization.JSONPrimitive
 import ai.koog.utils.io.use
 import dev.alessandrojcm.codemode.CodeModeLimits
 import dev.alessandrojcm.codemode.CodeModeTool
+import dev.alessandrojcm.codemode.ProgramResult
+import dev.alessandrojcm.codemode.decodeValue
 import kotlinx.coroutines.test.runTest
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
@@ -42,9 +42,9 @@ private const val ANSWER = "Positive overall: 3 positive, 2 negative and 1 neutr
 
 private val TONE_TOOLS = listOf("negative_tone_analyzer", "neutral_tone_analyzer", "positive_tone_analyzer")
 
-/** The program's completion value, which `run_code` returns to the LLM as JSON text: parsed back into an object. */
+/** The program's completion value, from `run_code`'s result as Koog's events carry it. */
 private fun programValue(runCodeResult: JSONElement): JsonObject =
-    Json.parseToJsonElement((runCodeResult as JSONPrimitive).content).jsonObject
+    ProgramResult.of(runCodeResult).decodeValue<JsonObject>()
 
 private fun JsonObject.count(tone: Tone): Int =
     getValue("counts")
@@ -99,7 +99,7 @@ class ToneAgentTest {
             val positive = results.first { it.first == "positive_tone_analyzer" }.second as JSONObject
             assertEquals(setOf("tone", "score", "matched", "evidence"), positive.entries.keys)
 
-            // run_code's result is the program's completion value as JSON text, the same aggregation Kotlin computes.
+            // run_code's result holds the program's completion value as JSON, the same aggregation Kotlin computes.
             val aggregated = programValue(results.single { it.first == CodeModeTool.NAME }.second)
             val expected = summarize(DOCUMENT)
             Tone.entries.forEach { tone -> assertEquals(expected.counts[tone] ?: 0, aggregated.count(tone), "$tone") }
@@ -225,9 +225,10 @@ class ToneAgentTest {
                 """.trimIndent(),
                 logged.text(),
             )
+            assertFalse(logged.isError)
 
             // A tool's failure is thrown in the program; uncaught, it ends the run with Koog's message, which names the
-            // Kotlin function, and a location in the program. The LLM gets it as a result that is not an error.
+            // Kotlin function, and a location in the program. The program failed, so the LLM gets an error result.
             val failed = readBack("return Promise.all([tools.positive_tone_analyzer({ txt: 'I love it' })])")
             assertTrue(
                 failed.text().startsWith(
@@ -237,11 +238,11 @@ class ToneAgentTest {
                 ),
                 failed.text(),
             )
-            assertFalse(failed.isError)
+            assertTrue(failed.isError)
 
             val syntax = readBack("return [1, 2")
             assertTrue(syntax.text().startsWith("ParseError: SyntaxError: Unexpected end of input."), syntax.text())
-            assertFalse(syntax.isError)
+            assertTrue(syntax.isError)
         }
 
     @Test
