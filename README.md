@@ -14,7 +14,8 @@ times less. The [calculator example](#example) reproduces this.
 
 Code mode has three parts:
 
-- `CodeModeTool`, the `run_code` tool. Its description lists your tools as TypeScript-like signatures.
+- `CodeModeTool`, the `run_code` tool. Its description lists your tools as TypeScript-like signatures, with their
+  result types.
 - `nodeExecuteToolsInCodeMode()`, a node that executes tool calls as `nodeExecuteTools(parallel = true)` does. A
   `run_code` call runs its program in this node, and the program's tool calls go through the agent's environment.
 - `codeModeToolSelection(codeMode)`, which limits the tools a subgraph shows the LLM to `run_code`.
@@ -22,7 +23,7 @@ Code mode has three parts:
 Put your tools and `run_code` in the tool registry. In the subgraph, show the LLM only `run_code`:
 
 ```kotlin
-val codeMode = CodeModeTool(MyTools().asTools().map { it.descriptor })
+val codeMode = CodeModeTool(MyTools().asTools())
 
 val toolRegistry = ToolRegistry {
     tools(MyTools()) // the environment runs these when a program calls them
@@ -51,6 +52,33 @@ val agentStrategy = strategy<String, String>("code-mode") {
 `Error` carrying the message Koog would give the LLM. The program's completion value goes back to the LLM as JSON,
 followed by anything it wrote with `console.log`. If the program fails, its `console.log` output still goes back, after
 the error and the tool calls that completed before it.
+
+`run_code`'s description shows each tool as a signature, its description, and a line for each described argument:
+
+```text
+- tools.plus({ a: number, b: number }): Promise<number> // Adds two numbers.
+    a: First addend.
+- tools.analyze({ text: string }): Promise<{ tone: "POSITIVE" | "NEGATIVE", score: number, evidence: Array<string> }>
+```
+
+The result type comes from the tool's `resultType` serializer, as Koog's default JSON encodes it: fields with a default
+are optional, and a sealed class's subclasses carry a `type` field. A type without a serializer, or whose shape is known
+only at run time (`JsonElement`, open polymorphic or contextual types), shows as `unknown`, and objects nested more than
+three deep as `object`. A tool that overrides `encodeResult` to return another shape is still described by its result
+type, so describe that shape in its description.
+
+When a tool can't take a call's arguments, the program gets how they don't match the tool's signature instead of
+Koog's message, which would name the Kotlin code that decodes them:
+
+```text
+tools.plus({ a: number, b: number }) was called with arguments that don't match its signature: "b" must be number, got "two" (string); "c" is not an argument.
+```
+
+It names each missing, mistyped or unknown argument by its path, such as `"items[1].price"`, and its type as the
+signature writes it. The call still goes through Koog first, so Koog's features see it and a tool that accepts the
+arguments runs; only a failure to decode them, or a `ToolSet` method called without an argument it has no default for,
+is rewritten. A tool's own failure keeps its message. A program that calls a tool that doesn't exist fails with
+`TypeError: tools.compare is not a function. The tools are greaterThan, lessThan, proposeNumber.`
 
 ### Program results
 

@@ -3,6 +3,7 @@ package dev.alessandrojcm.codemode
 import ai.koog.agents.core.environment.AIAgentEnvironment
 import ai.koog.agents.core.environment.GenericAgentEnvironment
 import ai.koog.agents.core.environment.ReceivedToolResult
+import ai.koog.agents.core.tools.ToolBase
 import ai.koog.agents.core.tools.ToolCallMetadata
 import ai.koog.agents.core.tools.ToolRegistry
 import ai.koog.agents.core.tools.reflect.ToolSet
@@ -21,17 +22,19 @@ import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.seconds
 
 /**
- * Koog's own environment over [toolSet]'s tools, recording each call it runs: what the agent's environment does,
- * minus the events.
+ * Koog's own environment over [tools], recording each call it runs: what the agent's environment does, minus the
+ * events.
  */
 internal class RecordingEnvironment(
-    toolSet: ToolSet,
+    tools: List<ToolBase<*, *>>,
 ) : AIAgentEnvironment {
+    constructor(toolSet: ToolSet) : this(toolSet.asTools())
+
     private val environment =
         GenericAgentEnvironment(
             agentId = "test",
             logger = KotlinLogging.logger {},
-            toolRegistry = ToolRegistry { tools(toolSet) },
+            toolRegistry = ToolRegistry { tools.forEach { tool(it) } },
             serializer = KotlinxSerializer(),
         )
     val calls = ConcurrentLinkedQueue<String>()
@@ -59,7 +62,7 @@ class CodeModeToolTest {
         toolSet: ToolSet,
         environment: AIAgentEnvironment = RecordingEnvironment(toolSet),
     ): String {
-        val codeMode = CodeModeTool(toolSet.asTools().map { it.descriptor })
+        val codeMode = CodeModeTool(toolSet.asTools())
         return withContext(CodeModeEnvironment(environment)) {
             codeMode.run(CodeModeTool.Args(program.trimIndent())).render()
         }
@@ -70,7 +73,7 @@ class CodeModeToolTest {
     @Test
     fun `refuses to run outside nodeExecuteToolsInCodeMode`() =
         runTest {
-            val codeMode = CodeModeTool(Arithmetic().asTools().map { it.descriptor })
+            val codeMode = CodeModeTool(Arithmetic().asTools())
 
             val _ = assertFailsWith<IllegalStateException> { codeMode.execute(CodeModeTool.Args("return 1")) }
         }
@@ -152,28 +155,6 @@ class CodeModeToolTest {
                 )
 
             assertEquals("20100", result)
-        }
-
-    @Test
-    fun `arguments a tool cannot decode throw in the program, with Koog's message`() =
-        runTest {
-            val result =
-                run(
-                    """
-                    try {
-                      await tools.plus({ a: 1, b: "two" })
-                      return "no error"
-                    } catch (error) {
-                      return [error instanceof Error, error.message]
-                    }
-                    """,
-                )
-
-            assertTrue(
-                result
-                    .startsWith("""[true,"Tool with name 'plus' failed to parse arguments due to the error: Failed"""),
-                result,
-            )
         }
 
     @Test

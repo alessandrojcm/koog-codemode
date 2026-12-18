@@ -47,7 +47,7 @@ enum class ToneMode(
 fun toneCodeModeTool(
     tools: ToneTools = ToneTools(),
     limits: CodeModeLimits = CodeModeLimits(),
-): CodeModeTool = CodeModeTool(tools.asTools().map { it.descriptor }, limits)
+): CodeModeTool = CodeModeTool(tools.asTools(), limits)
 
 /** The model an agent calls, with the parameters of its requests. */
 class LlmSetup(

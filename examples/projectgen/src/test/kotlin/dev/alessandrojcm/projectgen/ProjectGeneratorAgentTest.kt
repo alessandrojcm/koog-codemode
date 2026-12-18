@@ -206,7 +206,7 @@ class ProjectGeneratorAgentTest {
     fun `Koog's own subgraphWithTask can't run run_code, so the LLM only reads an error`() =
         runTest {
             val tools = ProjectGeneratorTools(root, InMemoryCallKeyLedger())
-            val codeMode = CodeModeTool(tools.all.map { it.descriptor })
+            val codeMode = CodeModeTool(tools.all)
             val executor =
                 getMockExecutor {
                     mockLLMToolCall(codeMode, CodeModeTool.Args(GENERATE_PROGRAM), GENERATE_CALL_ID) onRequestContains

@@ -49,5 +49,4 @@ fun researchAssistant(
 }
 
 /** Code mode over [webSearch]: programs call it as `tools.web_search({ query })`. */
-fun researchCodeModeTool(webSearch: WebSearchTools): CodeModeTool =
-    CodeModeTool(webSearch.asTools().map { it.descriptor })
+fun researchCodeModeTool(webSearch: WebSearchTools): CodeModeTool = CodeModeTool(webSearch.asTools())

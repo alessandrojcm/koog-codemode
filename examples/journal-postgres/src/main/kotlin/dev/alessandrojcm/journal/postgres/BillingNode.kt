@@ -157,7 +157,7 @@ class BillingNode(
     private val installFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
     private val programRuns: ProgramRunListener = ProgramRunListener {},
 ) {
-    private val codeMode = CodeModeTool(listOf(charge.descriptor))
+    private val codeMode = CodeModeTool(listOf(charge))
     private val executor = mockLLM(codeMode)
 
     /**

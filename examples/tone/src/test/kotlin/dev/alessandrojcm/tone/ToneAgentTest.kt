@@ -179,13 +179,16 @@ class ToneAgentTest {
         }
 
     @Test
-    fun `run_code describes the tools' arguments as signatures, and their results only in prose`() {
+    fun `run_code describes the tools' arguments and results as signatures`() {
         val description = toneCodeModeTool().descriptor.description
-        // The argument object is typed; the result type is not: the signature has no return type, and the result's
-        // shape is there only because ToneTools' descriptions spell it out.
-        assertTrue("- tools.positive_tone_analyzer({ text: string }): Analyses whether" in description, description)
-        assertTrue("""Returns { tone: "POSITIVE" | "NEGATIVE" | "NEUTRAL", score: number""" in description)
-        assertFalse("Promise<" in description)
+        // The result type comes from ToneAnalysis' serializer; the descriptions only say what its fields mean.
+        assertTrue(
+            """- tools.positive_tone_analyzer({ text: string }): Promise<{ tone: "POSITIVE" | "NEGATIVE" | """ +
+                """"NEUTRAL", score: number, matched: boolean, evidence: Array<string> }> // Analyses whether""" in
+                description,
+            description,
+        )
+        assertFalse("Returns {" in description, description)
     }
 
     @Test
@@ -228,17 +231,20 @@ class ToneAgentTest {
             )
             assertFalse(logged.isError)
 
-            // A tool's failure is thrown in the program; uncaught, it ends the run with Koog's message, which names the
-            // Kotlin function, and a location in the program. The program failed, so the LLM gets an error result.
+            // A call with arguments that don't match the signature throws in the program; uncaught, it ends the run
+            // with what doesn't match, in the signature's terms, and a location in the program. The program failed, so
+            // the LLM gets an error result.
             val failed = readBack("return Promise.all([tools.positive_tone_analyzer({ txt: 'I love it' })])")
             assertTrue(
                 failed.text().startsWith(
-                    "ExecutionFailure: Error: Tool with name 'positive_tone_analyzer' failed to execute due to the " +
-                        "error: No argument provided for a required parameter: parameter #1 text of fun " +
-                        "dev.alessandrojcm.tone.ToneTools.positiveToneAnalyzer(kotlin.String)",
+                    "ExecutionFailure: Error: tools.positive_tone_analyzer({ text: string }) was called with " +
+                        """arguments that don't match its signature: "text" is missing (string); """ +
+                        """"txt" is not an argument.""" +
+                        "\n    at <program>:1:",
                 ),
                 failed.text(),
             )
+            assertFalse("kotlin" in failed.text(), failed.text())
             assertTrue(failed.isError)
 
             val syntax = readBack("return [1, 2")

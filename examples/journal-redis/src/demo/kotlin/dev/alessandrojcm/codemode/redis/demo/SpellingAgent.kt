@@ -140,7 +140,7 @@ class SpellingAgent(
     private val steps: Steps,
     private val programRuns: ProgramRunListener = ProgramRunListener {},
 ) {
-    private val codeMode = CodeModeTool(listOf(steps.descriptor))
+    private val codeMode = CodeModeTool(listOf(steps))
 
     /** The mock LLM: it asks for [PROGRAM] in `run_code`, then answers once it reads the program's result. */
     private val executor =

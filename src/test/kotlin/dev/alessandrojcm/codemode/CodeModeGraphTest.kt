@@ -47,7 +47,7 @@ private val model =
 
 /** The intended setup: leaf tools and code mode in the registry, a subgraph showing the LLM only code mode. */
 private fun codeModeAgent(installFeatures: GraphAIAgent.FeatureContext.() -> Unit): GraphAIAgent<String, String> {
-    val codeMode = CodeModeTool(Arithmetic().asTools().map { it.descriptor })
+    val codeMode = CodeModeTool(Arithmetic().asTools())
     val executor =
         getMockExecutor {
             mockLLMToolCall(codeMode, CodeModeTool.Args(PROGRAM)) onRequestEquals QUESTION

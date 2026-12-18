@@ -152,7 +152,7 @@ private class Session(
         mockLLMToolCall(it, CodeModeTool.Args(PROGRAM), CALL_ID) onRequestEquals QUESTION
     },
 ) {
-    val codeMode = CodeModeTool(listOf(letters.descriptor))
+    val codeMode = CodeModeTool(listOf(letters))
     val checkpoints = InMemoryPersistenceStorageProvider()
     val llmCalls = AtomicInteger()
     val reports = ConcurrentLinkedQueue<ProgramRunReport>()

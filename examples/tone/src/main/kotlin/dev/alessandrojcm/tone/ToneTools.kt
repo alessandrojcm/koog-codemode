@@ -20,7 +20,8 @@ enum class Tone {
  *
  * This is the structured result a code-mode program receives: psychoscript hands the program this object, so a
  * program reads `result.score` and `result.matched` like any other object. It is `@Serializable` because Koog
- * serializes a tool's result to JSON before the program sees it.
+ * serializes a tool's result to JSON before the program sees it, and code mode describes its type to the LLM from that
+ * serializer.
  */
 @Serializable
 data class ToneAnalysis(
@@ -31,13 +32,12 @@ data class ToneAnalysis(
 )
 
 /**
- * What each tool's description says about its result. Code mode shows the LLM a tool's arguments as a TypeScript-like
- * signature, but not its result type, so the result's shape has to be spelled out here by hand.
+ * What each tool's description says about its result's fields. Code mode shows the LLM the result's type, from
+ * [ToneAnalysis]'s serializer, in the tool's signature; what the fields mean is spelled out here.
  */
-private const val RESULT_SHAPE =
-    """Returns { tone: "POSITIVE" | "NEGATIVE" | "NEUTRAL", score: number, matched: boolean, """ +
-        "evidence: string[] }: score is how strongly the tone is present, from 0 to 1; matched is true for exactly " +
-        "one of the three tools, the sentence's dominant tone; evidence lists the words that signalled it."
+private const val RESULT_MEANING =
+    "score is how strongly the tone is present, from 0 to 1; matched is true for exactly one of the three tools, the " +
+        "sentence's dominant tone; evidence lists the words that signalled it."
 
 /**
  * A deterministic, lexicon-based tone analyzer, standing in for the notebook's tools, which each call an LLM. It needs
@@ -58,19 +58,19 @@ class ToneTools(
         return analyze(text, tone)
     }
 
-    @LLMDescription("Analyses whether the given text has a positive tone. $RESULT_SHAPE")
+    @LLMDescription("Analyses whether the given text has a positive tone. $RESULT_MEANING")
     @Tool(customName = "positive_tone_analyzer")
     suspend fun positiveToneAnalyzer(
         @LLMDescription("The text to analyse for a positive tone.") text: String,
     ): ToneAnalysis = analyzeAfterLatency(text, Tone.POSITIVE)
 
-    @LLMDescription("Analyses whether the given text has a negative tone. $RESULT_SHAPE")
+    @LLMDescription("Analyses whether the given text has a negative tone. $RESULT_MEANING")
     @Tool(customName = "negative_tone_analyzer")
     suspend fun negativeToneAnalyzer(
         @LLMDescription("The text to analyse for a negative tone.") text: String,
     ): ToneAnalysis = analyzeAfterLatency(text, Tone.NEGATIVE)
 
-    @LLMDescription("Analyses whether the given text has a neutral tone. $RESULT_SHAPE")
+    @LLMDescription("Analyses whether the given text has a neutral tone. $RESULT_MEANING")
     @Tool(customName = "neutral_tone_analyzer")
     suspend fun neutralToneAnalyzer(
         @LLMDescription("The text to analyse for a neutral tone.") text: String,

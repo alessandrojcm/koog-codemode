@@ -129,7 +129,7 @@ class ProjectGeneratorAgent(
     private val tools = ProjectGeneratorTools(root, storage.effects, onEffect)
 
     /** `run_code`, whose programs call every tool. */
-    val codeMode: CodeModeTool = CodeModeTool(tools.all.map { it.descriptor })
+    val codeMode: CodeModeTool = CodeModeTool(tools.all)
 
     /** What a supervisor runs: a fresh agent instance per attempt, run with the session id as Koog's. */
     val supervised: SupervisedAgent<String, String> =

@@ -42,7 +42,7 @@ val calculatorToolRegistry: ToolRegistry =
     }
 
 /** Code mode over the calculator tools: programs call them as `tools.plus({ a, b })` and so on. */
-fun calculatorCodeModeTool(): CodeModeTool = CodeModeTool(CalculatorTools().asTools().map { it.descriptor })
+fun calculatorCodeModeTool(): CodeModeTool = CodeModeTool(CalculatorTools().asTools())
 
 /** Keep the temperature in [params] low so the arithmetic plan is deterministic. */
 fun calculatorAgent(

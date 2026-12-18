@@ -25,7 +25,7 @@ import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Instant
 
-private val tools = Arithmetic().asTools().map { it.descriptor }
+private val tools = Arithmetic().asTools()
 
 private const val PROGRAM = "const x = await tools.plus({ a: 1, b: 2 })\nreturn await tools.plus({ a: x, b: 2 })"
 
@@ -49,7 +49,13 @@ class DurableRunsTest {
         runId: String,
         startEpochMs: Long = 0,
     ): Long {
-        val header = JournalHeader(runId, programHash(PROGRAM, tools), seed = 1, startEpochMs = startEpochMs)
+        val header =
+            JournalHeader(
+                runId,
+                programHash(PROGRAM, tools.map { it.descriptor }),
+                seed = 1,
+                startEpochMs = startEpochMs,
+            )
         val epoch = journal.acquire(header, epoch = null).epoch
         journal.append(runId, epoch, JournalRecord(0, 0, "plus", """{"a":1,"b":2}""", CallResult.Success("3.0")))
         return epoch
@@ -162,7 +168,8 @@ class DurableRunsTest {
     fun `an execution whose explicit epoch an abandon overtook still gets the abandoned result`() =
         runTest {
             // A supervisor numbering its attempts ran attempt 1; an operator abandoned the run, taking epoch 2.
-            val header = JournalHeader("s:call-1", programHash(PROGRAM, tools), seed = 1, startEpochMs = 0)
+            val header =
+                JournalHeader("s:call-1", programHash(PROGRAM, tools.map { it.descriptor }), seed = 1, startEpochMs = 0)
             val _ = journal.acquire(header, epoch = 1)
             assertTrue(runs.abandon("s:call-1"))
             assertEquals(2, journal.read("s:call-1")?.epoch)
