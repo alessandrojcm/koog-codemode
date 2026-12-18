@@ -14,7 +14,7 @@ class LocalSupervisorContractTest : SupervisorContract() {
     override suspend fun supervisor(
         agents: List<SupervisedAgent<*, *>>,
         maxAttempts: Int,
-    ): Supervisor = LocalSupervisor(maxAttempts.toLong(), scope = scope)
+    ): Supervisor = LocalSupervisor(maxAttempts, scope = scope)
 
     override fun closeSupervisor() {
         scope.cancel()

@@ -84,7 +84,7 @@ private val model =
 
 /** An effect, and the attempt that applied it. */
 private data class Applied(
-    val attempt: Long?,
+    val attempt: Int?,
     val effect: Effect,
 )
 
@@ -179,7 +179,7 @@ class ProjectGeneratorAgentTest {
             // build.gradle.kts again, although its create_file call, in flight at the crash, ran again.
             assertEquals(EFFECTS, applied.map { it.effect.tool to it.effect.target })
             assertEquals(EFFECTS.size, applied.map { it.effect.callKey }.toSet().size)
-            assertEquals(listOf(1L, 1L, 1L, 2L, 2L), applied.map { it.attempt })
+            assertEquals(listOf(1, 1, 1, 2, 2), applied.map { it.attempt })
             assertEquals(EFFECTS.size, ledger.size)
             // Attempt 2 resumed the graph from its checkpoint: no LLM call was repeated, the program wasn't asked for
             // again.

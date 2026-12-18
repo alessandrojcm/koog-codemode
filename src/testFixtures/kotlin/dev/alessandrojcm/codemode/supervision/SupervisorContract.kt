@@ -208,7 +208,7 @@ abstract class SupervisorContract {
                 assertFailsWith<SupervisedSessionFailedException> { supervisor.run(probe.agent, "exhausted", "x") }
 
             assertEquals("exhausted", failure.sessionId)
-            assertEquals(maxAttempts.toLong(), failure.attempts)
+            assertEquals(maxAttempts, failure.attempts)
             assertCausedBy(RetryableFailure::class.java.name, failure)
             assertAttempts(probe, "exhausted", count = maxAttempts)
 

@@ -67,7 +67,7 @@ public class SupervisedAgent<I, O>(
  */
 public data class Attempt(
     val sessionId: String,
-    val number: Long,
+    val number: Int,
     val epoch: Long?,
 ) : AbstractCoroutineContextElement(Attempt) {
     /** The key of [Attempt] in a coroutine context. */
@@ -77,6 +77,6 @@ public data class Attempt(
 /** The supervisor gave up on session [sessionId] after [attempts] attempts; [cause] is the last attempt's failure. */
 public class SupervisedSessionFailedException(
     public val sessionId: String,
-    public val attempts: Long,
+    public val attempts: Int,
     cause: Throwable?,
 ) : IllegalStateException("Supervised session $sessionId failed after $attempts attempts", cause)

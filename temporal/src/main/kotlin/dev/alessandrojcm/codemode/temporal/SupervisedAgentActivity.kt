@@ -47,15 +47,15 @@ internal class SupervisedAgentActivityImpl(
     override fun run(request: String): String {
         val context = Activity.getExecutionContext()
         val session = wireJson.decodeFromString<SessionRequest>(request)
-        val number = context.info.attempt.toLong()
+        val number = context.info.attempt
         // Two attempts can run at once (a node Temporal believes dead may still run), so epochs must increase.
-        val attempt = Attempt(session.sessionId, number, epoch = number)
+        val attempt = Attempt(session.sessionId, number, epoch = number.toLong())
         val agent =
             agents[session.agent] ?: throw ApplicationFailure
                 .newBuilder()
                 .setMessage("No supervised agent named ${session.agent} is registered on this worker")
                 .setType(UNKNOWN_AGENT_TYPE)
-                .setDetails(attempt.number)
+                .setDetails(attempt.number.toLong())
                 .build()
         val job = Job()
         val output =
@@ -86,7 +86,7 @@ internal class SupervisedAgentActivityImpl(
         attempt: Attempt,
     ) {
         try {
-            context.heartbeat(attempt.number)
+            context.heartbeat(attempt.number.toLong())
         } catch (ended: ActivityCompletionException) {
             job.cancel(CancellationException("Temporal ended attempt ${attempt.number}", ended))
             throw ended
@@ -116,7 +116,7 @@ internal class SupervisedAgentActivityImpl(
                 .setMessage("Attempt ${attempt.number} of session ${attempt.sessionId} was interrupted")
                 .setType(INTERRUPTED_TYPE)
                 .setCause(interrupted)
-                .setDetails(attempt.number)
+                .setDetails(attempt.number.toLong())
                 .build()
         }
 
@@ -130,7 +130,7 @@ internal class SupervisedAgentActivityImpl(
             .setMessage(error.message ?: error.javaClass.name)
             .setType(error.javaClass.name)
             .setCause(error)
-            .setDetails(attempt.number)
+            .setDetails(attempt.number.toLong())
             .setNonRetryable(isNonRetryable(error, policy.nonRetryable.toSet()))
             .build()
 

@@ -114,7 +114,7 @@ public class TemporalSupervisor(
         val lastAttemptFailure = (sessionFailure?.cause as? ActivityFailure)?.cause
         return SupervisedSessionFailedException(
             sessionId = sessionId,
-            attempts = firstLong(sessionFailure?.details) ?: 0,
+            attempts = firstLong(sessionFailure?.details)?.toInt() ?: 0,
             cause = lastAttemptFailure ?: failed.cause ?: failed,
         )
     }
