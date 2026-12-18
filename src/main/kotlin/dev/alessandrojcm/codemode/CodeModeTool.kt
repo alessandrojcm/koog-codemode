@@ -1,11 +1,13 @@
 package dev.alessandrojcm.codemode
 
+import ai.koog.agents.core.agent.context.feature
+import ai.koog.agents.core.agent.tools.agentContext
 import ai.koog.agents.core.environment.AIAgentEnvironment
 import ai.koog.agents.core.environment.ToolResultKind
-import ai.koog.agents.core.tools.Tool
 import ai.koog.agents.core.tools.ToolBase
 import ai.koog.agents.core.tools.ToolCallMetadata
 import ai.koog.agents.core.tools.ToolDescriptor
+import ai.koog.agents.core.tools.ToolRegistry
 import ai.koog.agents.core.tools.annotations.LLMDescription
 import ai.koog.prompt.message.MessagePart
 import ai.koog.serialization.JSONElement
@@ -14,10 +16,11 @@ import ai.koog.serialization.kotlinx.toKoogJSONElement
 import ai.koog.serialization.kotlinx.toKotlinxJsonElement
 import ai.koog.serialization.typeToken
 import dev.alessandrojcm.codemode.durable.CallResult
-import dev.alessandrojcm.codemode.durable.DurableNode
+import dev.alessandrojcm.codemode.durable.DurableCodeMode
 import dev.alessandrojcm.codemode.durable.DurableProgramRun
 import dev.alessandrojcm.codemode.durable.JournaledRun
 import dev.alessandrojcm.codemode.durable.ProgramRunReport
+import dev.alessandrojcm.codemode.durable.ProgramRunReporter
 import dev.alessandrojcm.codemode.durable.ProgramRunTally
 import dev.alessandrojcm.codemode.durable.toOutcome
 import dev.alessandrojcm.codemode.ffi.CodeModeRuntime
@@ -42,8 +45,9 @@ import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Duration
 
 /**
- * Code mode's one tool, [NAME]: its argument is a JavaScript program that calls the [leaf tools][tools] as
- * `tools.<name>(args)`, so the LLM writes a whole computation once instead of making a round trip per tool call.
+ * A code-mode tool, `run_code` unless [name] says otherwise: its argument is a JavaScript program that calls the
+ * [leaf tools][tools] as `tools.<name>(args)`, so the LLM writes a whole computation once instead of making a round
+ * trip per tool call.
  *
  * Its description lists each tool as a TypeScript-like signature, such as
  * `- tools.plus({ a: number, b: number }): Promise<number> // Adds two numbers.`, with a line for each described
@@ -52,10 +56,14 @@ import kotlin.time.Duration
  * polymorphic or contextual type), is `unknown`, and objects nested more than three deep are `object`. A tool that
  * overrides [ToolBase.encodeResult] to return another shape is still described by its result type.
  *
- * It runs only inside [nodeExecuteToolsInCodeMode], which gives it the agent's environment: every call a program makes
- * goes through that environment like a call the LLM made, so the leaf tools must be in the agent's tool registry, and
- * Koog's tool events, tracing and OpenTelemetry see each one. Use [codeModeToolSelection] to show the LLM only
- * [NAME].
+ * It runs in any node that executes tools through the agent's environment, as Koog's `nodeExecuteTools` and
+ * `subgraphWithTask` do: Koog gives every tool call the agent's context, and every call a program makes goes through
+ * that context's environment like a call the LLM made. So the leaf tools must be in the agent's tool registry
+ * ([toolRegistry] holds them with this tool), and Koog's tool events, tracing and OpenTelemetry see each one. Called
+ * outside an agent run, it throws [IllegalStateException].
+ *
+ * An agent may have several code-mode tools, each with its own [name] and leaf tools, so that each subgraph's programs
+ * call only the tools it allows; show each subgraph's LLM its own with [codeModeToolSelection] or [subgraphWithCodeMode].
  *
  * The program runs in psychoscript, a confined interpreter with no file system, network, process or timers, which this
  * library carries as a native library. A failed call reaches the program as a thrown `Error` whose message is what Koog
@@ -71,55 +79,117 @@ import kotlin.time.Duration
  * Its result is a [ProgramResult]: the program's value as JSON, or the error that ended it, with what it logged. The
  * LLM reads it as [ProgramResult.render]'s text. A program that failed (it didn't parse, threw, or went over a limit)
  * is a failed tool call: [execute] throws [ProgramFailureException], Koog's features see `onToolCallFailed`, and the
- * LLM's tool result has `isError = true`. A strategy reads the result, failed or not, with [programResult] on the
- * node's results, and the value with [decodeValue], without asking the LLM.
+ * LLM's tool result has `isError = true`, with the rendered failure as Koog's error message. A strategy reads the
+ * result, failed or not, with [programResult] on the node's results, and the value with [decodeValue], without asking
+ * the LLM.
  *
- * Calls run as children of the coroutine running [NAME], so they keep the agent's context and are cancelled with it;
- * cancelling it also ends the program. Calls the program never awaited are cancelled when it ends. Each call's
+ * Calls run as children of the coroutine running this tool, so they keep the agent's context and are cancelled with
+ * it; cancelling it also ends the program. Calls the program never awaited are cancelled when it ends. Each call's
  * [MessagePart.Tool.Call] id is its call key, `<runId>:<callId>` (`<runId>:<generation>:<callId>` in a durable run),
  * which the tool also finds in its metadata under [CALL_KEY].
  *
- * With a [DurableProgramRun] in the coroutine context, the program run is durable: its tool results are journaled
- * before the program receives them, and running it again replays them. Its program hash covers the program text and
- * the schemas of [tools]. A durable run that cannot continue safely throws instead of returning an output; see
- * [DurableProgramRun].
+ * With [DurableCodeMode][dev.alessandrojcm.codemode.durable.DurableCodeMode] installed, every call of every code-mode
+ * tool is a durable program run: its tool results are journaled before the program receives them, and running it again
+ * replays them. Its program hash covers the program text and the schemas of [tools]. A durable run that cannot
+ * continue safely fails the agent run instead of returning an output; see
+ * [DurableCodeMode][dev.alessandrojcm.codemode.durable.DurableCodeMode].
+ *
+ * @param tools the tools a program may call. They must have distinct names, and none may be a code-mode tool.
+ * @param limits what bounds each program.
+ * @param name the tool's name, as the LLM sees it; [DEFAULT_NAME] unless the agent has several code-mode tools.
  */
 public class CodeModeTool(
     tools: List<ToolBase<*, *>>,
     private val limits: CodeModeLimits = CodeModeLimits(),
-) : Tool<CodeModeTool.Args, ProgramResult>(typeToken<Args>(), typeToken<ProgramResult>(), NAME, describe(tools)) {
+    name: String = DEFAULT_NAME,
+) : ToolBase<CodeModeTool.Args, ProgramResult>(typeToken<Args>(), typeToken<ProgramResult>(), name, describe(tools)) {
+    /**
+     * A code-mode tool whose programs call every tool in [registry] but code-mode tools, so that one registry lists the
+     * tools for both the agent and its programs.
+     */
+    public constructor(
+        registry: ToolRegistry,
+        limits: CodeModeLimits = CodeModeLimits(),
+        name: String = DEFAULT_NAME,
+    ) : this(registry.tools.filterNot { it is CodeModeTool }, limits, name)
+
     /** Bounds programs only by [timeout], as `CodeModeLimits(timeout = timeout)` does; `null` is no limit at all. */
     public constructor(
         tools: List<ToolBase<*, *>>,
         timeout: Duration?,
-    ) : this(tools, CodeModeLimits(timeout = timeout))
+        name: String = DEFAULT_NAME,
+    ) : this(tools, CodeModeLimits(timeout = timeout), name)
 
-    /** [NAME]'s argument. */
+    /** The tool's argument. */
     @Serializable
     public data class Args(
         @property:LLMDescription("The JavaScript program to run.")
         val code: String,
     )
 
-    private val tools = tools.map { it.descriptor }
+    private val leafTools = tools.toList()
+    private val tools = leafTools.map { it.descriptor }
     private val toolsByName = this.tools.associateBy { it.name }
     private val toolNames = this.tools.map { it.name }
+
+    init {
+        require(leafTools.none { it is CodeModeTool }) {
+            "A code-mode tool's programs can't call another code-mode tool: ${leafTools.filter { it is CodeModeTool }}"
+        }
+        val duplicates =
+            toolNames
+                .groupingBy { it }
+                .eachCount()
+                .filterValues { it > 1 }
+                .keys
+        require(duplicates.isEmpty()) { "A code-mode tool's tools must have distinct names; repeated: $duplicates" }
+        require(name !in toolNames) { "Code-mode tool $name has a tool of the same name" }
+    }
+
+    /**
+     * This tool and the tools its programs call: an agent's tool registry, or part of one. Several code-mode tools'
+     * registries add up with `+`, which keeps one tool of each name.
+     */
+    public val toolRegistry: ToolRegistry by lazy { ToolRegistry { tools(leafTools + this@CodeModeTool) } }
 
     /**
      * Runs [args]' program and returns its [ProgramResult.Success]. If the program failed, throws
      * [ProgramFailureException] with its [ProgramResult.Failure] instead, so that Koog reports the call as failed.
+     *
+     * Takes the agent's context from [metadata], where Koog's environment puts it: the program's calls go through its
+     * environment, and with [DurableCodeMode][dev.alessandrojcm.codemode.durable.DurableCodeMode] installed the run is
+     * durable.
      */
-    override suspend fun execute(args: Args): ProgramResult {
-        val environment =
-            checkNotNull(currentCoroutineContext()[CodeModeEnvironment]) {
-                "$NAME runs only through nodeExecuteToolsInCodeMode, which gives it the agent's environment"
-            }.environment
+    override suspend fun execute(
+        args: Args,
+        metadata: ToolCallMetadata,
+    ): ProgramResult {
+        val context =
+            checkNotNull(metadata.agentContext) {
+                "Code-mode tool $name runs only in an agent run, whose environment gives it the agent's context"
+            }
+        val durable = context.feature(DurableCodeMode)
+        return if (durable == null) {
+            run(args.code, context.environment)
+        } else {
+            durable.runDurably(context, metadata, name) { run(args.code, context.environment) }
+        }
+    }
+
+    /**
+     * Runs [code] with its calls going through [environment], durably if a [DurableProgramRun] is in the coroutine
+     * context. Returns the program's [ProgramResult.Success], or throws [ProgramFailureException].
+     */
+    internal suspend fun run(
+        code: String,
+        environment: AIAgentEnvironment,
+    ): ProgramResult {
         val durable = currentCoroutineContext()[DurableProgramRun]
         val result =
             if (durable == null) {
-                runProgram(args.code, environment, journal = null)
+                runProgram(code, environment, journal = null)
             } else {
-                runDurably(args.code, environment, durable)
+                runDurably(code, environment, durable)
             }
         if (result is ProgramResult.Failure) throw ProgramFailureException(result)
         return result
@@ -145,8 +215,7 @@ public class CodeModeTool(
 
     /**
      * Runs [code] durably as [durable], or returns its recorded result if it has finished. Reports how it ended to the
-     * [DurableNode] running it, if any, which also learns of a failure that must stop the agent run. A program that
-     * failed is a result here, not such a failure.
+     * [ProgramRunReporter] in the coroutine context, if any. A program that failed is a result here, not a failure.
      */
     private suspend fun runDurably(
         code: String,
@@ -159,7 +228,7 @@ public class CodeModeTool(
         if (failure !is CancellationException) {
             val report = tally.report(failure)
             if (report.recovered) logger.info { report.describe() }
-            currentCoroutineContext()[DurableNode]?.ended(report)
+            currentCoroutineContext()[ProgramRunReporter]?.ended(report)
         }
         return outcome.getOrThrow()
     }
@@ -239,8 +308,8 @@ public class CodeModeTool(
         }
 
     public companion object {
-        /** The tool's name, as the LLM sees it. */
-        public const val NAME: String = "run_code"
+        /** A code-mode tool's name unless it is given another, as the LLM sees it. */
+        public const val DEFAULT_NAME: String = "run_code"
 
         /**
          * The key under which a tool a program calls finds its call key in its [ToolCallMetadata] (read it with
@@ -254,7 +323,7 @@ public class CodeModeTool(
          * - **Return the original result.** A call key seen before must get the result the first call returned, not
          *   just skip the effect: otherwise the recovered program may take another path, or diverge from its journal.
          * - **Only a [ai.koog.agents.core.tools.ToolBase] sees the key.** Koog passes the call's metadata to
-         *   `ToolBase.execute(args, metadata)`; `@Tool` methods of a `ToolSet` and [Tool] subclasses don't receive it,
+         *   `ToolBase.execute(args, metadata)`; `@Tool` methods of a `ToolSet` and `Tool` subclasses don't receive it,
          *   so they can't dedupe.
          * - **A crash between the effect and its record repeats the effect.** They are two steps unless the tool's
          *   storage writes both in one transaction.

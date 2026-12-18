@@ -45,6 +45,7 @@ dependencies {
     "demoImplementation"(libs.lettuce.core)
     // Koog's mock LLM, so the demo runs with no API key, and Persistence, which checkpoints the agent graph.
     "demoImplementation"(libs.koog.agents.test)
+    "demoImplementation"(testFixtures(project(":")))
     "demoImplementation"(libs.koog.agents.features.snapshot)
     "demoRuntimeOnly"(libs.logback.classic)
 

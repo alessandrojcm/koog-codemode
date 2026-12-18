@@ -68,17 +68,12 @@ class ProjectGeneratorTools(
 ) {
     private val absoluteRoot = root.toAbsolutePath().normalize()
 
-    /** Every tool: programs call them all, and the agent's environment runs them. */
+    /** The tools that read the project and run commands, for verifying it: they create and delete nothing. */
+    val inspection: List<ToolBase<*, *>> = listOf(ReadFile(), ListDirectory(), RunCommand())
+
+    /** Every tool, for generating and fixing the project. */
     val all: List<ToolBase<*, *>> =
-        listOf(
-            CreateDirectory(),
-            CreateFile(),
-            DeleteFile(),
-            DeleteDirectory(),
-            ReadFile(),
-            ListDirectory(),
-            RunCommand(),
-        )
+        listOf(CreateDirectory(), CreateFile(), DeleteFile(), DeleteDirectory()) + inspection
 
     /** Resolves [relative] against [root], refusing a path that leaves it. */
     private fun resolve(relative: String): Path {

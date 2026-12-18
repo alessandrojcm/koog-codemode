@@ -3,30 +3,19 @@ package dev.alessandrojcm.durable
 import ai.koog.agents.core.agent.AIAgent
 import ai.koog.agents.core.agent.GraphAIAgent
 import ai.koog.agents.core.agent.config.AIAgentConfig
-import ai.koog.agents.core.dsl.builder.strategy
-import ai.koog.agents.core.dsl.builder.subgraph
-import ai.koog.agents.core.dsl.extension.nodeLLMRequest
-import ai.koog.agents.core.dsl.extension.nodeLLMSendToolResults
-import ai.koog.agents.core.dsl.extension.onTextMessage
-import ai.koog.agents.core.dsl.extension.onToolCalls
-import ai.koog.agents.core.tools.ToolRegistry
-import ai.koog.agents.snapshot.feature.Persistence
-import ai.koog.agents.snapshot.providers.PersistenceStorageProvider
 import ai.koog.agents.snapshot.providers.file.JVMFilePersistenceStorageProvider
 import ai.koog.prompt.dsl.prompt
 import ai.koog.prompt.executor.model.PromptExecutor
 import ai.koog.prompt.llm.LLModel
 import ai.koog.utils.io.use
 import dev.alessandrojcm.codemode.CodeModeTool
-import dev.alessandrojcm.codemode.codeModeToolSelection
-import dev.alessandrojcm.codemode.durable.DurableCodeMode
+import dev.alessandrojcm.codemode.codeModeStrategy
 import dev.alessandrojcm.codemode.durable.DurableProgramRun
-import dev.alessandrojcm.codemode.durable.JournalStore
+import dev.alessandrojcm.codemode.durable.DurableStorage
 import dev.alessandrojcm.codemode.durable.ProgramRunListener
-import dev.alessandrojcm.codemode.durable.SnapshotStore
+import dev.alessandrojcm.codemode.durable.installDurableCodeMode
 import dev.alessandrojcm.codemode.jdbc.JdbcJournalStore
 import dev.alessandrojcm.codemode.jdbc.JdbcSnapshotStore
-import dev.alessandrojcm.codemode.nodeExecuteToolsInCodeMode
 import dev.alessandrojcm.codemode.supervision.SupervisedAgent
 import kotlinx.serialization.builtins.serializer
 import java.nio.file.Path
@@ -36,43 +25,24 @@ import javax.sql.DataSource
 private const val MAX_AGENT_ITERATIONS = 20
 
 private const val SYSTEM_PROMPT =
-    "Do all arithmetic by writing a single program for the ${CodeModeTool.NAME} tool that calls the tools, " +
+    "Do all arithmetic by writing a single program for the ${CodeModeTool.DEFAULT_NAME} tool that calls the tools, " +
         "then answer with its result."
 
 /**
- * Where a durable agent keeps what outlives a node: program-run journals and snapshots for [DurableCodeMode], and the
- * agent graph's checkpoints for Koog's `Persistence`. Every node that may run the agent's sessions needs the same
- * storage.
- *
- * @property journal where program runs keep their journals.
- * @property snapshots where program runs keep their snapshots; `null` for none.
- * @property checkpoints where `Persistence` keeps the agent graph's checkpoints.
- * @property snapshotEvery how many results a program run delivers between two snapshots.
+ * Durable code mode's storage on PostgreSQL: journals and snapshots through [dataSource], whose tables
+ * `JdbcSchema.create` has made, and checkpoints as files under [checkpointsDir], a directory every node can reach.
  */
-class DurableStorage(
-    val journal: JournalStore,
-    val snapshots: SnapshotStore?,
-    val checkpoints: PersistenceStorageProvider<*>,
-    val snapshotEvery: Int = DurableProgramRun.DEFAULT_SNAPSHOT_EVERY,
-) {
-    companion object {
-        /**
-         * Journals and snapshots in PostgreSQL through [dataSource], whose tables `JdbcSchema.create` has made, and
-         * checkpoints as files under [checkpointsDir], a directory every node can reach.
-         */
-        fun postgres(
-            dataSource: DataSource,
-            checkpointsDir: Path,
-            snapshotEvery: Int = DurableProgramRun.DEFAULT_SNAPSHOT_EVERY,
-        ): DurableStorage =
-            DurableStorage(
-                JdbcJournalStore(dataSource),
-                JdbcSnapshotStore(dataSource),
-                JVMFilePersistenceStorageProvider(checkpointsDir),
-                snapshotEvery,
-            )
-    }
-}
+fun postgresStorage(
+    dataSource: DataSource,
+    checkpointsDir: Path,
+    snapshotEvery: Int = DurableProgramRun.DEFAULT_SNAPSHOT_EVERY,
+): DurableStorage =
+    DurableStorage(
+        JdbcJournalStore(dataSource),
+        JVMFilePersistenceStorageProvider(checkpointsDir),
+        JdbcSnapshotStore(dataSource),
+        snapshotEvery,
+    )
 
 /**
  * An agent that does arithmetic in code mode, durably: the LLM writes one program calling [adder], and if the node
@@ -92,7 +62,7 @@ class DurableStorage(
 class SummingAgent(
     private val executor: PromptExecutor,
     private val model: LLModel,
-    private val adder: Adder,
+    adder: Adder,
     private val storage: DurableStorage,
     private val installFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
     private val programRuns: ProgramRunListener = ProgramRunListener {},
@@ -113,42 +83,14 @@ class SummingAgent(
             agentConfig =
                 AIAgentConfig(prompt("summing") { system(SYSTEM_PROMPT) }, model, MAX_AGENT_ITERATIONS),
             strategy = strategy(),
-            toolRegistry =
-                ToolRegistry {
-                    tool(adder)
-                    tool(codeMode)
-                },
+            toolRegistry = codeMode.toolRegistry,
             installFeatures = {
-                install(Persistence) {
-                    storage = this@SummingAgent.storage.checkpoints
-                    enableAutomaticPersistence = true
-                }
-                install(DurableCodeMode) {
-                    journal = this@SummingAgent.storage.journal
-                    snapshots = this@SummingAgent.storage.snapshots
-                    snapshotEvery = this@SummingAgent.storage.snapshotEvery
-                    onProgramRun(programRuns)
-                }
                 installFeatures()
+                installDurableCodeMode(storage) { onProgramRun(programRuns) }
             },
         )
 
-    private fun strategy() =
-        strategy<String, String>("durable-summing") {
-            val solve by subgraph<String, String>(toolSelectionStrategy = codeModeToolSelection(codeMode)) {
-                val callLLM by nodeLLMRequest()
-                val executeTools by nodeExecuteToolsInCodeMode()
-                val sendToolResults by nodeLLMSendToolResults()
-                edge(nodeStart forwardTo callLLM)
-                edge(callLLM forwardTo executeTools onToolCalls { true })
-                edge(callLLM forwardTo nodeFinish onTextMessage { true })
-                edge(executeTools forwardTo sendToolResults)
-                edge(sendToolResults forwardTo executeTools onToolCalls { true })
-                edge(sendToolResults forwardTo nodeFinish onTextMessage { true })
-            }
-            edge(nodeStart forwardTo solve)
-            edge(solve forwardTo nodeFinish)
-        }
+    private fun strategy() = codeModeStrategy(codeMode, "durable-summing")
 
     companion object {
         /** The name [supervised] is registered under on every node. */

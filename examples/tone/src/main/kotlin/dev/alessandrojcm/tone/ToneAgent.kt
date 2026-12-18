@@ -11,6 +11,7 @@ import ai.koog.prompt.llm.LLModel
 import ai.koog.prompt.params.LLMParams
 import dev.alessandrojcm.codemode.CodeModeLimits
 import dev.alessandrojcm.codemode.CodeModeTool
+import dev.alessandrojcm.codemode.codeModeStrategy
 
 /**
  * Enough iterations for the tool-calling path to analyse a long document: each sentence needs a round trip, and a
@@ -34,9 +35,10 @@ enum class ToneMode(
 
     /** The LLM writes one program for [CodeModeTool], which fans out to the tone tools and aggregates. */
     CODE_MODE(
-        "$TASK Do all the analysis in a single program for the ${CodeModeTool.NAME} tool: put the sentences in a " +
-            "JavaScript array, call the tools for every sentence together with `Promise.all`, aggregate their " +
-            "results in the program, and return the summary as an object. Then answer from that object.",
+        "$TASK Do all the analysis in a single program for the ${CodeModeTool.DEFAULT_NAME} tool: " +
+            "put the sentences in a JavaScript array, call the tools for every sentence together with " +
+            "`Promise.all`, aggregate their results in the program, and return the summary as an object. " +
+            "Then answer from that object.",
     ),
 }
 
@@ -85,13 +87,8 @@ fun toneCodeModeAgent(
     installFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
 ): GraphAIAgent<String, String> {
     val codeMode = toneCodeModeTool(toneTools, limits)
-    // The leaf tools are in the registry for the environment to run; the strategy shows the LLM only run_code.
-    val registry =
-        ToolRegistry {
-            tools(toneTools)
-            tool(codeMode)
-        }
-    return agent(promptExecutor, ToneMode.CODE_MODE, llm, toneCodeModeStrategy(codeMode) to registry, installFeatures)
+    val graph = codeModeStrategy(codeMode, "tone-code-mode") to codeMode.toolRegistry
+    return agent(promptExecutor, ToneMode.CODE_MODE, llm, graph, installFeatures)
 }
 
 private fun agent(

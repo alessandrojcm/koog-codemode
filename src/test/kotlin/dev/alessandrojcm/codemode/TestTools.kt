@@ -1,5 +1,6 @@
 package dev.alessandrojcm.codemode
 
+import ai.koog.agents.core.environment.AIAgentEnvironment
 import ai.koog.agents.core.tools.annotations.LLMDescription
 import ai.koog.agents.core.tools.annotations.Tool
 import ai.koog.agents.core.tools.reflect.ToolSet
@@ -98,12 +99,16 @@ class Sleeper(
 }
 
 /**
- * Runs [args]' program as Koog would and returns its [ProgramResult], failed or not: [CodeModeTool.execute] throws a
- * failed program's result as a [ProgramFailureException].
+ * Runs [program] as Koog would, its calls going through [environment], durably if a `DurableProgramRun` is in the
+ * coroutine context, and returns its [ProgramResult], failed or not: [CodeModeTool.execute] throws a failed program's
+ * result as a [ProgramFailureException].
  */
-internal suspend fun CodeModeTool.run(args: CodeModeTool.Args): ProgramResult =
+internal suspend fun CodeModeTool.runForResult(
+    program: String,
+    environment: AIAgentEnvironment,
+): ProgramResult =
     try {
-        execute(args)
+        run(program, environment)
     } catch (failure: ProgramFailureException) {
         failure.result
     }

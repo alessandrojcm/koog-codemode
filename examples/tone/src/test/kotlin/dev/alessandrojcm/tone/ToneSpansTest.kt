@@ -78,7 +78,7 @@ class ToneSpansTest {
 
             val leafCount = sentences.size * Tone.entries.size
             val toolSpans = collector.spans.value.filter { it.name.startsWith(TOOL_SPAN_PREFIX) }
-            val (runCode, leaves) = toolSpans.partition { it.name == TOOL_SPAN_PREFIX + CodeModeTool.NAME }
+            val (runCode, leaves) = toolSpans.partition { it.name == TOOL_SPAN_PREFIX + CodeModeTool.DEFAULT_NAME }
 
             assertEquals(1, runCode.size)
             assertEquals(leafCount, leaves.size)

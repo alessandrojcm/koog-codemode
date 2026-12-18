@@ -6,6 +6,7 @@ import ai.koog.agents.testing.tools.getMockExecutor
 import ai.koog.prompt.executor.model.PromptExecutor
 import ai.koog.utils.io.use
 import dev.alessandrojcm.codemode.CodeModeTool
+import dev.alessandrojcm.codemode.testing.mockLLMProgram
 import dev.alessandrojcm.examples.support.OpenCodeGo
 import kotlinx.coroutines.test.runTest
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -44,7 +45,7 @@ class CalculatorAgentTest {
     /** An LLM that answers [EXPRESSION] with [PROGRAM], then with text. */
     private fun codeModeExecutor(): PromptExecutor =
         getMockExecutor {
-            mockLLMToolCall(calculatorCodeModeTool(), CodeModeTool.Args(PROGRAM)) onRequestEquals EXPRESSION
+            mockLLMProgram(PROGRAM) onRequestEquals EXPRESSION
             mockLLMAnswer("The result is -33.33").asDefaultResponse
         }
 
@@ -89,10 +90,10 @@ class CalculatorAgentTest {
                 }.use { it.run(EXPRESSION) }
 
             assertEquals("The result is -33.33", result)
-            assertEquals(listOf(listOf(CodeModeTool.NAME), listOf(CodeModeTool.NAME)), toolsOffered)
+            assertEquals(listOf(listOf(CodeModeTool.DEFAULT_NAME), listOf(CodeModeTool.DEFAULT_NAME)), toolsOffered)
             // run_code starts first; its program's calls follow, the first three in any order.
-            assertEquals(CodeModeTool.NAME, toolsStarted.first())
+            assertEquals(CodeModeTool.DEFAULT_NAME, toolsStarted.first())
             assertEquals(PROGRAM_TOOLS, toolsStarted.drop(1).sorted())
-            assertTrue("-33.333333333333336" in toolResults.toMap().getValue(CodeModeTool.NAME), "$toolResults")
+            assertTrue("-33.333333333333336" in toolResults.toMap().getValue(CodeModeTool.DEFAULT_NAME), "$toolResults")
         }
 }

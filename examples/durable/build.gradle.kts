@@ -34,6 +34,8 @@ dependencies {
     testImplementation(libs.kotlinx.coroutines.test)
     // The mock LLM, and the event handler that counts its calls.
     testImplementation(libs.koog.agents.test)
+    // mockLLMProgram, to mock a code-mode call.
+    testImplementation(testFixtures(project(":")))
     testImplementation(libs.koog.agents.features.event.handler)
     // Temporal's in-process test server, and an embedded PostgreSQL: no Docker and no network at test time. zonky
     // ships the amd64 binaries of macOS, Linux and Windows by default; Apple silicon needs its own.

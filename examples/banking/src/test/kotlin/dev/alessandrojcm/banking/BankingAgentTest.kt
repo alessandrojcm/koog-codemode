@@ -9,13 +9,14 @@ import ai.koog.prompt.llm.LLMProvider
 import ai.koog.prompt.llm.LLModel
 import ai.koog.prompt.params.LLMParams
 import ai.koog.utils.io.use
-import dev.alessandrojcm.codemode.CodeModeTool
 import dev.alessandrojcm.codemode.ProgramFailureException
+import dev.alessandrojcm.codemode.durable.DurableStorage
 import dev.alessandrojcm.codemode.durable.InMemoryJournalStore
 import dev.alessandrojcm.codemode.durable.JournalRecord
 import dev.alessandrojcm.codemode.durable.JournalStore
 import dev.alessandrojcm.codemode.durable.ProgramRunReport
 import dev.alessandrojcm.codemode.supervision.LocalSupervisor
+import dev.alessandrojcm.codemode.testing.mockLLMProgram
 import kotlinx.coroutines.test.runTest
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicBoolean
@@ -71,8 +72,8 @@ private val model =
     )
 
 /**
- * An LLM that classifies the request as [classified], answers the routed subgraph's [task] with a `run_code` call of
- * [program], and gives [answer] once the program's output contains [outputMarker].
+ * An LLM that classifies the request as [classified], answers the routed subgraph's [task] with a call of its
+ * code-mode tool running [program], and gives [answer] once the program's output contains [outputMarker].
  *
  * The classification turn is matched on its schema: Koog's structured request appends the output instructions, which
  * name the fields, as a user message after the request, and the mock matches on the last message.
@@ -87,7 +88,8 @@ private fun mockLLM(
     getMockExecutor {
         val json = """{"requestType":"${classified.requestType}","userRequest":"${classified.userRequest}"}"""
         mockLLMAnswer(json) onRequestContains "requestType"
-        mockLLMToolCall(bankingCodeModeTool(), CodeModeTool.Args(program), RUN_CODE_CALL_ID) onRequestEquals task
+        val codeModeTool = if (classified.requestType == RequestType.Transfer) TRANSFER_CODE else ANALYSIS_CODE
+        mockLLMProgram(program, RUN_CODE_CALL_ID, codeModeTool) onRequestEquals task
         mockLLMAnswer(answer) onRequestContains outputMarker
         mockLLMAnswer("unexpected request").asDefaultResponse
     }
@@ -112,9 +114,9 @@ class BankingAgentTest {
                 }.use { it.run(TRANSFER_REQUEST) }
 
             assertEquals(TRANSFER_ANSWER, result)
-            // The transfers subgraph shows the LLM only run_code: once for the program, once for its result.
-            assertEquals(listOf(listOf(CodeModeTool.NAME), listOf(CodeModeTool.NAME)), toolsOffered.takeLast(2))
-            assertEquals(listOf(CodeModeTool.NAME, "getContacts", "sendMoney"), toolsStarted.toList())
+            // The transfers subgraph shows the LLM only its code-mode tool: once for the program, once for its result.
+            assertEquals(listOf(listOf(TRANSFER_CODE), listOf(TRANSFER_CODE)), toolsOffered.takeLast(2))
+            assertEquals(listOf(TRANSFER_CODE, "getContacts", "sendMoney"), toolsStarted.toList())
             // Without DurableCodeMode a program run's id is random, so only the call key's tail is predictable:
             // sendMoney is the program's second call, call id 1.
             val transfer = payments.applied.single()
@@ -140,8 +142,8 @@ class BankingAgentTest {
 
             assertEquals(ANALYSIS_ANSWER, result)
             // Twelve restaurant transactions, one tool call: the program did the rest.
-            assertEquals(listOf(CodeModeTool.NAME, "getTransactions"), toolsStarted.toList())
-            val output = toolResults.toMap().getValue(CodeModeTool.NAME)
+            assertEquals(listOf(ANALYSIS_CODE, "getTransactions"), toolsStarted.toList())
+            val output = toolResults.toMap().getValue(ANALYSIS_CODE)
             assertTrue(""""count":12""" in output && """"total":"517.64"""" in output, output)
             assertTrue(""""largest":"Red Lobster"""" in output, output)
         }
@@ -164,14 +166,38 @@ class BankingAgentTest {
 
             assertEquals("Sorry.", result)
             // Uncaught, the tool's failure fails the program, and so the run_code call.
-            assertTrue(CodeModeTool.NAME !in completed, "$completed")
-            val error = failed.toMap().getValue(CodeModeTool.NAME)
+            assertTrue(ANALYSIS_CODE !in completed, "$completed")
+            val error = failed.toMap().getValue(ANALYSIS_CODE)
             val failure = assertIs<ProgramFailureException>(error).result
             assertEquals("ExecutionFailure", failure.kind)
             // The LLM reads the error's kind, the tool's message and where in the program it was thrown.
             val output = failure.render()
             assertTrue(output.startsWith("ExecutionFailure: Error: Invalid category: Restaurants."), output)
             assertTrue("at <program>:1:14" in output, output)
+        }
+
+    @Test
+    fun `an analysis program can't send money, since its code-mode tool doesn't give it sendMoney`() =
+        runTest {
+            val payments = Payments()
+            val failed = ConcurrentLinkedQueue<Throwable?>()
+            val program =
+                """return await tools.sendMoney({ senderId: 123, amount: 25, recipientId: 100, purpose: "x", confirmed: true })"""
+            val llm = mockLLM(ANALYSIS, analysisTask(ANALYSIS), program, "is not a function", "Sorry.")
+
+            val result =
+                bankingAgent(llm, model, payments = payments) {
+                    handleEvents { onToolCallFailed { failed += it.error } }
+                }.use { it.run(ANALYSIS_REQUEST) }
+
+            assertEquals("Sorry.", result)
+            assertEquals(emptyList(), payments.applied)
+            val failure = assertIs<ProgramFailureException>(failed.single()).result
+            assertTrue(
+                failure.message
+                    .startsWith("TypeError: tools.sendMoney is not a function. The tools are getTransactions"),
+                failure.message,
+            )
         }
 
     @Test
@@ -198,9 +224,7 @@ class BankingAgentTest {
                     payments = payments,
                     durability =
                         BankingDurability(
-                            journal = CrashesAfterFirstSendMoney(journal),
-                            snapshots = null,
-                            checkpoints = InMemoryPersistenceStorageProvider(),
+                            DurableStorage(CrashesAfterFirstSendMoney(journal), InMemoryPersistenceStorageProvider()),
                             onProgramRun = { reports += it },
                         ),
                 ) {

@@ -3,7 +3,6 @@ package dev.alessandrojcm.customsubgraph
 import ai.koog.agents.core.agent.AIAgent
 import ai.koog.agents.core.agent.GraphAIAgent
 import ai.koog.agents.core.agent.config.AIAgentConfig
-import ai.koog.agents.core.tools.ToolRegistry
 import ai.koog.prompt.dsl.prompt
 import ai.koog.prompt.executor.model.PromptExecutor
 import ai.koog.prompt.llm.LLModel
@@ -39,11 +38,7 @@ fun researchAssistant(
                 maxAgentIterations = MAX_AGENT_ITERATIONS,
             ),
         strategy = researchAssistantStrategy(codeMode),
-        toolRegistry =
-            ToolRegistry {
-                tools(webSearch)
-                tool(codeMode)
-            },
+        toolRegistry = codeMode.toolRegistry,
         installFeatures = installFeatures,
     )
 }

@@ -2,7 +2,6 @@ package dev.alessandrojcm.codemode
 
 import ai.koog.agents.core.tools.reflect.ToolSet
 import kotlinx.coroutines.test.runTest
-import kotlinx.coroutines.withContext
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -19,16 +18,14 @@ private const val SLOW_TOOLS =
     "let total = 0\nfor (let i = 0; i < 4; i++) total += await tools.nap({ ms: 100 })\nreturn total"
 
 class CodeModeLimitsTest {
-    /** Runs [program] as [nodeExecuteToolsInCodeMode] would, under [limits], with [toolSet]'s tools. */
+    /** Runs [program] as an agent would, under [limits], with [toolSet]'s tools. */
     private suspend fun run(
         program: String,
         limits: CodeModeLimits,
         toolSet: ToolSet = Arithmetic(),
     ): String {
         val codeMode = CodeModeTool(toolSet.asTools(), limits)
-        return withContext(CodeModeEnvironment(RecordingEnvironment(toolSet))) {
-            codeMode.run(CodeModeTool.Args(program.trimIndent())).render()
-        }
+        return codeMode.runForResult(program.trimIndent(), RecordingEnvironment(toolSet)).render()
     }
 
     @Test

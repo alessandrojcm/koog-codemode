@@ -27,13 +27,15 @@ suspend fun generateProject(
                 handleEvents {
                     onLLMCallStarting { log("LLM call, offering ${it.tools.map { tool -> tool.name }}") }
                     onToolCallStarting { event ->
-                        if (event.toolName == CodeModeTool.NAME) {
+                        if (event.context.llm.toolRegistry
+                                .getToolOrNull(event.toolName) is CodeModeTool
+                        ) {
                             val code =
                                 event.toolArgs
                                     .toKotlinxJsonObject()["code"]
                                     ?.jsonPrimitive
                                     ?.content
-                            log("${CodeModeTool.NAME} program:\n${code.orEmpty()}")
+                            log("${event.toolName} program:\n${code.orEmpty()}")
                         } else {
                             log("  ${event.toolName} ${event.toolArgs}")
                         }

@@ -5,7 +5,7 @@ import ai.koog.prompt.executor.model.PromptExecutor
 import ai.koog.prompt.llm.LLMCapability
 import ai.koog.prompt.llm.LLMProvider
 import ai.koog.prompt.llm.LLModel
-import dev.alessandrojcm.codemode.CodeModeTool
+import dev.alessandrojcm.codemode.testing.mockLLMProgram
 import java.util.concurrent.atomic.AtomicInteger
 
 /** The invoices to bill: customer and amount in cents. */
@@ -54,8 +54,7 @@ val MOCK_MODEL: LLModel =
 /** A scripted LLM: it answers [REQUEST] with a `run_code` call of [PROGRAM], and the receipts with [ANSWER]. */
 fun mockLLM(): PromptExecutor =
     getMockExecutor {
-        val codeMode = CodeModeTool(listOf(ChargeTool(Ledger())))
-        mockLLMToolCall(codeMode, CodeModeTool.Args(PROGRAM), RUN_CODE_CALL_ID) onRequestEquals REQUEST
+        mockLLMProgram(PROGRAM, RUN_CODE_CALL_ID) onRequestEquals REQUEST
         mockLLMAnswer(ANSWER) onRequestContains "rcpt-5"
         mockLLMAnswer("unexpected request").asDefaultResponse
     }

@@ -3,13 +3,13 @@ package dev.alessandrojcm.guesser
 import ai.koog.agents.core.agent.AIAgent
 import ai.koog.agents.core.agent.GraphAIAgent
 import ai.koog.agents.core.agent.config.AIAgentConfig
-import ai.koog.agents.core.tools.ToolRegistry
 import ai.koog.prompt.dsl.prompt
 import ai.koog.prompt.executor.model.PromptExecutor
 import ai.koog.prompt.llm.LLModel
 import ai.koog.prompt.params.LLMParams
 import dev.alessandrojcm.codemode.CodeModeLimits
 import dev.alessandrojcm.codemode.CodeModeTool
+import dev.alessandrojcm.codemode.codeModeStrategy
 
 /** The default upper bound of the number the user is thinking of: 1..[DEFAULT_RANGE], as in the notebook. */
 const val DEFAULT_RANGE = 100
@@ -20,10 +20,7 @@ const val DEFAULT_RANGE = 100
  */
 private const val MAX_AGENT_ITERATIONS = 50
 
-/**
- * Code mode over [guesserTool]'s questions: programs call them as `tools.greaterThan({ value })` and so on. Only their
- * descriptors are taken; the agent's registry must hold the same tools for the environment to run them.
- */
+/** Code mode over [guesserTool]'s questions: programs call them as `tools.greaterThan({ value })` and so on. */
 fun guesserCodeModeTool(
     guesserTool: GuesserTool,
     limits: CodeModeLimits = CodeModeLimits(),
@@ -70,12 +67,8 @@ fun guesserAgent(
     return AIAgent(
         promptExecutor = promptExecutor,
         agentConfig = agentConfig,
-        strategy = guesserCodeModeStrategy(codeMode),
-        toolRegistry =
-            ToolRegistry {
-                tools(guesserTool)
-                tool(codeMode)
-            },
+        strategy = codeModeStrategy(codeMode, "guesser-code-mode"),
+        toolRegistry = codeMode.toolRegistry,
         installFeatures = installFeatures,
     )
 }
@@ -88,7 +81,7 @@ internal fun systemPrompt(range: Int): String =
     """
     You are a number guessing agent. The user has chosen a whole number between 1 and $range, inclusive.
 
-    Do all of the guessing in one program for the ${CodeModeTool.NAME} tool:
+    Do all of the guessing in one program for the ${CodeModeTool.DEFAULT_NAME} tool:
     binary-search the number by asking the lessThan and greaterThan tools, which answer YES or NO, then confirm it
     with the proposeNumber tool, and return the number as the program's result. Use the tools for every question;
     do not guess with JavaScript alone.

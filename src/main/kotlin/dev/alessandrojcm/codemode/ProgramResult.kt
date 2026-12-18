@@ -2,6 +2,7 @@ package dev.alessandrojcm.codemode
 
 import ai.koog.agents.core.dsl.extension.ReceivedToolResults
 import ai.koog.agents.core.environment.ReceivedToolResult
+import ai.koog.agents.core.environment.ToolResultKind
 import ai.koog.serialization.JSONElement
 import ai.koog.serialization.kotlinx.toKotlinxJsonElement
 import dev.alessandrojcm.codemode.durable.CallResult
@@ -12,15 +13,16 @@ import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.serializer
 
 /**
- * How a [CodeModeTool.NAME] program ended: its completion value, or the error that ended it, with what it logged and,
+ * How a [CodeModeTool]'s program ended: its completion value, or the error that ended it, with what it logged and,
  * for an error, the tool calls that completed before it.
  *
- * It is the [CodeModeTool]'s result, and Koog's `ReceivedToolResult.result` for a [CodeModeTool.NAME] call holds it as
- * JSON, failed or not; read it back with [programResult]. The LLM reads it as the text [render] gives.
+ * It is the [CodeModeTool]'s result: a program that failed is thrown as a [ProgramFailureException] carrying it. Read
+ * a code-mode call's result back with [programResult]. The LLM reads it as the text [render] gives.
  */
 @Serializable
 public sealed interface ProgramResult {
@@ -125,7 +127,7 @@ public sealed interface ProgramResult {
         public const val MAX_RENDERED_CALLS_CHARS: Int = 4_000
 
         /**
-         * The [ProgramResult] a [CodeModeTool.NAME] call's result holds as JSON: Koog's `ReceivedToolResult.result`,
+         * The [ProgramResult] a successful code-mode call's result holds as JSON: Koog's `ReceivedToolResult.result`,
          * or the `toolResult` Koog's `onToolCallCompleted` event carries.
          */
         public fun of(toolResult: JSONElement): ProgramResult =
@@ -157,14 +159,16 @@ private fun StringBuilder.renderCalls(calls: List<ProgramResult.Call>) {
 private fun String.truncated(max: Int): String = if (length <= max) this else take(max - 1) + "…"
 
 /**
- * Thrown by [CodeModeTool] when its program failed, so that Koog reports the [CodeModeTool.NAME] call as failed: its
- * features see `onToolCallFailed` with this as the error, and the LLM's tool result has `isError = true`.
- * [nodeExecuteToolsInCodeMode] gives the LLM [result]'s [rendered text][ProgramResult.render], and puts [result] in
- * the call's `ReceivedToolResult.result`.
+ * Thrown by [CodeModeTool] when its program failed, so that Koog reports the code-mode call as failed: its features
+ * see `onToolCallFailed` with this as the error, and the LLM's tool result has `isError = true`. Its message is
+ * [result]'s [rendered text][ProgramResult.render] and a line break, which the LLM reads inside Koog's message for a
+ * failed tool, `Tool with name 'run_code' failed to execute due to the error: <message>!`: the line break keeps Koog's
+ * closing `!` off the program's last line, such as a call's result. The call's `ReceivedToolResult` has this exception
+ * as its `resultKind`'s error; read [result] from it with [programResult].
  */
 public class ProgramFailureException(
     public val result: ProgramResult.Failure,
-) : Exception(result.render())
+) : Exception(result.render() + "\n")
 
 /** The JSON a [ProgramResult] is kept in: in a tool result, and in a durable run's journal. */
 internal val programResultJson: Json = Json { ignoreUnknownKeys = true }
@@ -198,15 +202,39 @@ internal fun ProgramResult.toJson(): JsonElement =
     programResultJson.encodeToJsonElement(ProgramResult.serializer(), this)
 
 /**
- * The [ProgramResult] of this [CodeModeTool.NAME] call, failed or not, or `null` if this is another tool's result, or a
- * [CodeModeTool.NAME] call that never ran its program (for example, with arguments that didn't decode).
+ * The [ProgramResult] of this code-mode call, failed or not, or `null` if this is another tool's result, or a code-mode
+ * call that never ran its program (for example, with arguments that didn't decode).
+ *
+ * A failed program's result is read from its [ProgramFailureException], which Koog keeps only in memory: in a result
+ * restored from a checkpoint, only a successful program's result is found.
  */
-public fun ReceivedToolResult.programResult(): ProgramResult? {
-    val json = result?.takeIf { tool == CodeModeTool.NAME } ?: return null
-    return ProgramResult.of(json)
-}
+public fun ReceivedToolResult.programResult(): ProgramResult? =
+    when (val kind = resultKind) {
+        is ToolResultKind.Failure -> {
+            (kind.error as? ProgramFailureException)?.result
+        }
 
-/** The [ProgramResult]s of the [CodeModeTool.NAME] calls among these results, in order. */
+        is ToolResultKind.Success -> {
+            // A code-mode call's arguments are [CodeModeTool.Args]: a `code` string and nothing else.
+            val args = toolArgs.toKotlinxJsonElement() as? JsonObject
+            val code = args?.get("code") as? JsonPrimitive
+            result?.takeIf { args?.keys == setOf("code") && code?.isString == true }?.let { json ->
+                try {
+                    ProgramResult.of(json)
+                } catch (_: SerializationException) {
+                    null
+                } catch (_: IllegalArgumentException) {
+                    null
+                }
+            }
+        }
+
+        is ToolResultKind.ValidationError -> {
+            null
+        }
+    }
+
+/** The [ProgramResult]s of the code-mode calls among these results, in order. */
 public fun ReceivedToolResults.programResults(): List<ProgramResult> = toolResults.mapNotNull { it.programResult() }
 
 /**

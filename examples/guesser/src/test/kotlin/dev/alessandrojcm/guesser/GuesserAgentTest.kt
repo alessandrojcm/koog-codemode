@@ -9,6 +9,7 @@ import ai.koog.utils.io.use
 import dev.alessandrojcm.codemode.CodeModeClock
 import dev.alessandrojcm.codemode.CodeModeLimits
 import dev.alessandrojcm.codemode.CodeModeTool
+import dev.alessandrojcm.codemode.testing.mockLLMProgram
 import dev.alessandrojcm.examples.support.OpenCodeGo
 import kotlinx.coroutines.test.runTest
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -65,6 +66,11 @@ private class CountingUser(
     }
 }
 
+/** Koog's message for a failed program, as the LLM reads it, without Koog's wrapping: the program's own text. */
+private fun String.programText(): String =
+    removePrefix("Tool with name '${CodeModeTool.DEFAULT_NAME}' failed to execute due to the error: ")
+        .removeSuffix("\n!")
+
 /** What one agent run showed: the tools that ran, and the tool results the LLM read, in order. */
 private class Observed {
     val toolsStarted = ConcurrentLinkedQueue<String>()
@@ -79,7 +85,7 @@ private class Observed {
                     .last()
                     .parts
                     .filterIsInstance<MessagePart.Tool.Result>()
-                    .forEach { resultsReadByLLM += it.output }
+                    .forEach { resultsReadByLLM += it.output.programText() }
             }
         }
 }
@@ -87,18 +93,18 @@ private class Observed {
 class GuesserAgentTest {
     /**
      * Runs the agent against [user] with a mock LLM: [llm] says how it answers [START_PROMPT] and later turns, and it
-     * answers [ANSWER] otherwise. `tool` is a run_code instance to build the mock's tool calls with.
+     * answers [ANSWER] otherwise.
      */
     private suspend fun run(
         user: GuesserUser,
         observed: Observed,
         range: Int = DEFAULT_RANGE,
         limits: CodeModeLimits = CodeModeLimits(),
-        llm: MockExecutorDSLBuilder.(tool: CodeModeTool) -> Unit,
+        llm: MockExecutorDSLBuilder.() -> Unit,
     ): String {
         val executor =
             getMockExecutor {
-                llm(guesserCodeModeTool(GuesserTool(user)))
+                llm()
                 mockLLMAnswer(ANSWER).asDefaultResponse
             }
         val game = GuesserGame(range, codeModeLimits = limits)
@@ -122,14 +128,14 @@ class GuesserAgentTest {
             val observed = Observed()
 
             val result =
-                run(ScriptedGuesserUser(SECRET), observed) { tool ->
-                    mockLLMToolCall(tool, CodeModeTool.Args(searchProgram(DEFAULT_RANGE))) onRequestEquals START_PROMPT
+                run(ScriptedGuesserUser(SECRET), observed) {
+                    mockLLMProgram(searchProgram(DEFAULT_RANGE)) onRequestEquals START_PROMPT
                 }
 
             assertEquals(ANSWER, result)
             // run_code starts first, then its program's questions: seven comparisons for 42 in 1..100, one proposal.
             assertEquals(
-                listOf(CodeModeTool.NAME) + List(7) { "greaterThan" } + "proposeNumber",
+                listOf(CodeModeTool.DEFAULT_NAME) + List(7) { "greaterThan" } + "proposeNumber",
                 observed.toolsStarted.toList(),
             )
             // The LLM reads the program's completion value, the number, as JSON.
@@ -143,14 +149,14 @@ class GuesserAgentTest {
             val observed = Observed()
 
             val _ =
-                run(ScriptedGuesserUser(secret), observed, range = 1_000_000) { tool ->
-                    mockLLMToolCall(tool, CodeModeTool.Args(searchProgram(1_000_000))) onRequestEquals START_PROMPT
+                run(ScriptedGuesserUser(secret), observed, range = 1_000_000) {
+                    mockLLMProgram(searchProgram(1_000_000)) onRequestEquals START_PROMPT
                 }
 
             // At most ceil(log2(1_000_000)) = 20 dependent comparisons, then the proposal, all in one run_code call.
             val comparisons = observed.toolsStarted.count { it == "greaterThan" }
             assertTrue(comparisons in 19..20, "$comparisons")
-            assertEquals(1, observed.toolsStarted.count { it == CodeModeTool.NAME })
+            assertEquals(1, observed.toolsStarted.count { it == CodeModeTool.DEFAULT_NAME })
             assertEquals(listOf("$secret"), observed.resultsReadByLLM.toList())
         }
 
@@ -166,8 +172,8 @@ class GuesserAgentTest {
             val observed = Observed()
 
             val _ =
-                run(user, observed, limits = CodeModeLimits(timeout = 300.milliseconds)) { tool ->
-                    mockLLMToolCall(tool, CodeModeTool.Args(searchProgram(DEFAULT_RANGE))) onRequestEquals START_PROMPT
+                run(user, observed, limits = CodeModeLimits(timeout = 300.milliseconds)) {
+                    mockLLMProgram(searchProgram(DEFAULT_RANGE)) onRequestEquals START_PROMPT
                 }
 
             assertTrue(user.questions.get() < 8, "${user.questions.get()}")
@@ -194,10 +200,10 @@ class GuesserAgentTest {
             val limits = CodeModeLimits(timeout = 300.milliseconds, clock = CodeModeClock.ThreadCpu)
 
             val result =
-                run(user, observed, limits = limits) { tool ->
-                    mockLLMToolCall(tool, CodeModeTool.Args("let lo = 1\nwhile (lo < 100) {}")) onRequestEquals
+                run(user, observed, limits = limits) {
+                    mockLLMProgram("let lo = 1\nwhile (lo < 100) {}") onRequestEquals
                         START_PROMPT
-                    mockLLMToolCall(tool, CodeModeTool.Args(searchProgram(DEFAULT_RANGE))) onRequestContains
+                    mockLLMProgram(searchProgram(DEFAULT_RANGE)) onRequestContains
                         "TimeoutExceeded"
                 }
 
@@ -216,10 +222,10 @@ class GuesserAgentTest {
             val limits = CONSOLE_LIMITS.copy(slice = 200.milliseconds)
 
             val result =
-                run(user, observed, limits = limits) { tool ->
-                    mockLLMToolCall(tool, CodeModeTool.Args("let lo = 1\nwhile (lo < 100) {}")) onRequestEquals
+                run(user, observed, limits = limits) {
+                    mockLLMProgram("let lo = 1\nwhile (lo < 100) {}") onRequestEquals
                         START_PROMPT
-                    mockLLMToolCall(tool, CodeModeTool.Args(searchProgram(DEFAULT_RANGE))) onRequestContains
+                    mockLLMProgram(searchProgram(DEFAULT_RANGE)) onRequestContains
                         "SliceExceeded"
                 }
 
@@ -240,8 +246,8 @@ class GuesserAgentTest {
             val observed = Observed()
 
             val _ =
-                run(user, observed, limits = CodeModeLimits(timeout = null)) { tool ->
-                    mockLLMToolCall(tool, CodeModeTool.Args(searchProgram(DEFAULT_RANGE))) onRequestEquals START_PROMPT
+                run(user, observed, limits = CodeModeLimits(timeout = null)) {
+                    mockLLMProgram(searchProgram(DEFAULT_RANGE)) onRequestEquals START_PROMPT
                 }
 
             assertEquals(8, user.questions.get())
@@ -254,10 +260,7 @@ class GuesserAgentTest {
             val user = CountingUser(ScriptedGuesserUser(SECRET))
             val executor =
                 getMockExecutor {
-                    mockLLMToolCall(
-                        guesserCodeModeTool(GuesserTool(user)),
-                        CodeModeTool.Args(searchProgram(DEFAULT_RANGE)),
-                    ) onRequestEquals START_PROMPT
+                    mockLLMProgram(searchProgram(DEFAULT_RANGE)) onRequestEquals START_PROMPT
                     mockLLMAnswer(ANSWER).asDefaultResponse
                 }
 
@@ -271,10 +274,9 @@ class GuesserAgentTest {
             val observed = Observed()
 
             val result =
-                run(ScriptedGuesserUser(SECRET), observed) { tool ->
-                    val wrongName = CodeModeTool.Args("return await tools.compare({ value: 50 })")
-                    mockLLMToolCall(tool, wrongName) onRequestEquals START_PROMPT
-                    mockLLMToolCall(tool, CodeModeTool.Args(searchProgram(DEFAULT_RANGE))) onRequestContains
+                run(ScriptedGuesserUser(SECRET), observed) {
+                    mockLLMProgram("return await tools.compare({ value: 50 })") onRequestEquals START_PROMPT
+                    mockLLMProgram(searchProgram(DEFAULT_RANGE)) onRequestContains
                         "is not a function"
                 }
 
@@ -296,10 +298,10 @@ class GuesserAgentTest {
             val limits = CodeModeLimits(timeout = 200.milliseconds)
 
             val result =
-                run(ScriptedGuesserUser(SECRET), observed, limits = limits) { tool ->
-                    mockLLMToolCall(tool, CodeModeTool.Args("let lo = 1\nwhile (lo < 100) {}")) onRequestEquals
+                run(ScriptedGuesserUser(SECRET), observed, limits = limits) {
+                    mockLLMProgram("let lo = 1\nwhile (lo < 100) {}") onRequestEquals
                         START_PROMPT
-                    mockLLMToolCall(tool, CodeModeTool.Args(searchProgram(DEFAULT_RANGE))) onRequestContains
+                    mockLLMProgram(searchProgram(DEFAULT_RANGE)) onRequestContains
                         "TimeoutExceeded"
                 }
 
@@ -322,9 +324,9 @@ class GuesserAgentTest {
             val proposeOnly = """return (await tools.proposeNumber({ value: $SECRET })) === "YES" ? $SECRET : null"""
 
             val _ =
-                run(user, observed) { tool ->
-                    mockLLMToolCall(tool, CodeModeTool.Args(SEARCH_WITH_TYPO)) onRequestEquals START_PROMPT
-                    mockLLMToolCall(tool, CodeModeTool.Args(proposeOnly)) onRequestContains
+                run(user, observed) {
+                    mockLLMProgram(SEARCH_WITH_TYPO) onRequestEquals START_PROMPT
+                    mockLLMProgram(proposeOnly) onRequestContains
                         "completed before the failure"
                 }
 

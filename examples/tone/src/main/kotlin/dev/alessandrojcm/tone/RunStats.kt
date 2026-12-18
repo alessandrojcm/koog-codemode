@@ -29,10 +29,10 @@ class RunStats {
     val toolRunsByName: Map<String, Int> get() = toolRuns.toSortedMap()
 
     /** How many leaf tone-tool calls ran, whether the LLM made them or a program did. */
-    val leafToolRunCount: Int get() = toolRuns.entries.filter { it.key != CodeModeTool.NAME }.sumOf { it.value }
+    val leafToolRunCount: Int get() = toolRuns.entries.filter { it.key != CodeModeTool.DEFAULT_NAME }.sumOf { it.value }
 
     /** How many `run_code` programs the LLM wrote and ran. */
-    val programCount: Int get() = toolRuns[CodeModeTool.NAME] ?: 0
+    val programCount: Int get() = toolRuns[CodeModeTool.DEFAULT_NAME] ?: 0
 
     /** Updates this from the agent's events. */
     fun record(events: EventHandlerConfig) {

@@ -7,7 +7,7 @@ import ai.koog.prompt.llm.LLMProvider
 import ai.koog.prompt.llm.LLModel
 import com.zaxxer.hikari.HikariConfig
 import com.zaxxer.hikari.HikariDataSource
-import dev.alessandrojcm.codemode.CodeModeTool
+import dev.alessandrojcm.codemode.durable.DurableStorage
 import dev.alessandrojcm.codemode.durable.FencedOutException
 import dev.alessandrojcm.codemode.durable.ProgramRunReport
 import dev.alessandrojcm.codemode.durable.ProgramSnapshot
@@ -20,6 +20,7 @@ import dev.alessandrojcm.codemode.temporal.SessionRetryPolicy
 import dev.alessandrojcm.codemode.temporal.TemporalSupervisor
 import dev.alessandrojcm.codemode.temporal.TemporalSupervisorOptions
 import dev.alessandrojcm.codemode.temporal.registerSupervisedAgents
+import dev.alessandrojcm.codemode.testing.mockLLMProgram
 import io.temporal.activity.ActivityExecutionContext
 import io.temporal.common.interceptors.ActivityInboundCallsInterceptor
 import io.temporal.common.interceptors.ActivityInboundCallsInterceptorBase
@@ -229,8 +230,8 @@ class FailoverTest {
                 mockLLM(),
                 model,
                 adder,
-                DurableStorage.postgres(pool, checkpointsDir, snapshotEvery = 2).let {
-                    DurableStorage(it.journal, Watched(JdbcSnapshotStore(pool)), it.checkpoints, it.snapshotEvery)
+                postgresStorage(pool, checkpointsDir, snapshotEvery = 2).let {
+                    DurableStorage(it.journal, it.checkpoints, Watched(JdbcSnapshotStore(pool)), it.snapshotEvery)
                 },
                 installFeatures = { handleEvents { onLLMCallStarting { val _ = llmCalls.incrementAndGet() } } },
                 programRuns = { report -> reports.update { it + report } },
@@ -256,8 +257,7 @@ class FailoverTest {
 
         private fun mockLLM() =
             getMockExecutor {
-                val codeMode = CodeModeTool(listOf(Adder()))
-                mockLLMToolCall(codeMode, CodeModeTool.Args(PROGRAM), RUN_CODE_CALL_ID) onRequestEquals QUESTION
+                mockLLMProgram(PROGRAM, RUN_CODE_CALL_ID) onRequestEquals QUESTION
                 mockLLMAnswer(ANSWER) onRequestContains "36"
                 mockLLMAnswer("unexpected request").asDefaultResponse
             }

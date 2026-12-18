@@ -32,6 +32,8 @@ dependencies {
     testImplementation(kotlin("test"))
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.koog.agents.test)
+    // mockLLMProgram, to mock a code-mode call.
+    testImplementation(testFixtures(project(":")))
 }
 
 // Code mode loads its native library through JNI, a restricted method the JDK warns about unless allowed.

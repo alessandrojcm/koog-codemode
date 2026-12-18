@@ -5,6 +5,7 @@ import ai.koog.agents.core.dsl.builder.node
 import ai.koog.agents.core.dsl.builder.strategy
 import ai.koog.agents.core.dsl.builder.subgraph
 import ai.koog.agents.core.dsl.extension.ReceivedToolResults
+import ai.koog.agents.core.dsl.extension.nodeExecuteTools
 import ai.koog.agents.core.dsl.extension.nodeLLMRequest
 import ai.koog.agents.core.dsl.extension.nodeLLMSendToolResults
 import ai.koog.agents.core.dsl.extension.onTextMessage
@@ -14,7 +15,6 @@ import ai.koog.agents.ext.agent.subgraphWithTask
 import dev.alessandrojcm.codemode.CodeModeTool
 import dev.alessandrojcm.codemode.codeModeToolSelection
 import dev.alessandrojcm.codemode.decodeValueOrNull
-import dev.alessandrojcm.codemode.nodeExecuteToolsInCodeMode
 import dev.alessandrojcm.codemode.programResults
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -34,17 +34,18 @@ data class Outline(
     val keyPoints: List<String>,
 )
 
-/** The research subgraph's task: one program for [CodeModeTool.NAME] that runs several searches at once. */
+/** The research subgraph's task: one program for [CodeModeTool.DEFAULT_NAME] that runs several searches at once. */
 fun researchTask(topic: String): String =
     "You are a research assistant. Research the following topic: $topic\n" +
-        "Write one program for the ${CodeModeTool.NAME} tool. It runs several web searches on different aspects " +
-        "of the topic at once with Promise.all, and may run follow-up searches based on what they find. " +
+        "Write one program for the ${CodeModeTool.DEFAULT_NAME} tool. " +
+        "It runs several web searches on different aspects of the topic at once with Promise.all, " +
+        "and may run follow-up searches based on what they find. " +
         "The program's value must be the array of search results, exactly as ${WebSearchTools.WEB_SEARCH} " +
         "returned them."
 
-/** What the research subgraph tells the LLM when it answers in text instead of calling [CodeModeTool.NAME]. */
+/** What the research subgraph tells the LLM when it answers in text instead of calling [CodeModeTool.DEFAULT_NAME]. */
 const val RESEARCH_REMINDER: String =
-    "Do the research by calling ${CodeModeTool.NAME}. Its program's value must be the array of search results."
+    "Do the research by calling ${CodeModeTool.DEFAULT_NAME}. Its program's value must be the array of search results."
 
 /** The plan subgraph's task, as Koog's example words it, with the research spelled out. */
 fun planTask(research: Research): String =
@@ -63,7 +64,7 @@ fun writeTask(outline: Outline): String =
 private val programValueJson = Json { ignoreUnknownKeys = true }
 
 /**
- * The value of the program [CodeModeTool.NAME] ran, decoded as search results, or `null` if no program ran, or it
+ * The value of the program the code-mode tool ran, decoded as search results, or `null` if no program ran, or it
  * failed, or its value isn't an array of search results.
  */
 internal fun ReceivedToolResults.programFindings(): List<SearchResult>? =
@@ -85,7 +86,7 @@ fun researchAssistantStrategy(codeMode: CodeModeTool): AIAgentGraphStrategy<Stri
     strategy("research-assistant") {
         val research by subgraph<String, Research>("research", codeModeToolSelection(codeMode)) {
             val requestProgram by nodeLLMRequest()
-            val runProgram by nodeExecuteToolsInCodeMode()
+            val runProgram by nodeExecuteTools(parallel = true)
             val sendProgramOutcome by nodeLLMSendToolResults()
             // Ends the subgraph with the program's value. The run_code result still goes into the history, as Koog's
             // finalizeTask does for its finish tool, so the next LLM call sees no tool call without a result.

@@ -6,6 +6,7 @@ import ai.koog.agents.core.agent.config.AIAgentConfig
 import ai.koog.agents.core.dsl.builder.node
 import ai.koog.agents.core.dsl.builder.strategy
 import ai.koog.agents.core.dsl.extension.ReceivedToolResults
+import ai.koog.agents.core.dsl.extension.nodeExecuteTools
 import ai.koog.agents.core.dsl.extension.nodeLLMRequest
 import ai.koog.agents.core.dsl.extension.nodeLLMSendToolResults
 import ai.koog.agents.core.dsl.extension.onTextMessage
@@ -29,6 +30,7 @@ import dev.alessandrojcm.codemode.durable.JournalHeader
 import dev.alessandrojcm.codemode.durable.JournalRecord
 import dev.alessandrojcm.codemode.durable.ProgramRunReport
 import dev.alessandrojcm.codemode.durable.programHash
+import dev.alessandrojcm.codemode.testing.mockLLMProgram
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -88,7 +90,7 @@ private class Observed {
 private fun readingStrategy(observed: Observed) =
     strategy<String, String>("code-mode") {
         val callLLM by nodeLLMRequest()
-        val executeTools by nodeExecuteToolsInCodeMode()
+        val executeTools by nodeExecuteTools(parallel = true)
         val readResults by node<ReceivedToolResults, ReceivedToolResults> { results ->
             observed.read += results.programResults()
             results
@@ -116,7 +118,7 @@ private suspend fun observe(
     val codeMode = CodeModeTool(Arithmetic().asTools(), limits)
     val executor =
         getMockExecutor {
-            mockLLMToolCall(codeMode, CodeModeTool.Args(program), CALL_ID) onRequestEquals QUESTION
+            mockLLMProgram(program, CALL_ID) onRequestEquals QUESTION
             mockLLMAnswer("done").asDefaultResponse
         }
     val agent: GraphAIAgent<String, String> =
@@ -145,12 +147,12 @@ private suspend fun observe(
                                 .filterIsInstance<MessagePart.Tool.Result>()
                     }
                     onToolCallCompleted { event ->
-                        if (event.toolName == CodeModeTool.NAME) {
+                        if (event.toolName == CodeModeTool.DEFAULT_NAME) {
                             observed.completed += ProgramResult.of(checkNotNull(event.toolResult))
                         }
                     }
                     onToolCallFailed { event ->
-                        if (event.toolName == CodeModeTool.NAME) observed.failed += event.error
+                        if (event.toolName == CodeModeTool.DEFAULT_NAME) observed.failed += event.error
                     }
                 }
             },
@@ -168,8 +170,8 @@ private fun assertFailed(
     assertTrue(sent.isError, "the LLM reads a failed program as an error")
     val failure = assertIs<ProgramResult.Failure>(observed.read.single())
     assertEquals(kind, failure.kind)
-    assertEquals(failure.render(), observed.text, "the LLM reads the program's own text, not Koog's wrapping of it")
-    assertTrue(observed.text.startsWith("$kind: "), observed.text)
+    assertTrue(failure.render() in observed.text, "the LLM reads the program's own text, in Koog's message")
+    assertTrue(failure.render().startsWith("$kind: "), failure.render())
     assertEquals(failure, assertIs<ProgramFailureException>(observed.failed.single()).result)
     assertTrue(observed.completed.isEmpty(), "onToolCallCompleted does not fire for a failed program")
     return failure
@@ -199,7 +201,7 @@ class ProgramResultTest {
                 console output:
                 about to fail
                 """.trimIndent()
-            assertTrue(observed.text.endsWith(logged), observed.text)
+            assertTrue(logged in observed.text, observed.text)
         }
 
     @Test
@@ -209,7 +211,7 @@ class ProgramResultTest {
 
             val failure = assertFailed(observed, "TimeoutExceeded")
             assertEquals("timeout = 200ms, wall-clock time with tool waits included", failure.limit)
-            assertTrue(observed.text.endsWith("\nLimit: ${checkNotNull(failure.limit)}."), observed.text)
+            assertTrue("\nLimit: ${checkNotNull(failure.limit)}." in observed.text, observed.text)
         }
 
     @Test
@@ -249,7 +251,7 @@ class ProgramResultTest {
                 console output:
                 nearly done
                 """.trimIndent()
-            assertTrue(observed.text.endsWith(listed), observed.text)
+            assertTrue(listed in observed.text, observed.text)
         }
 
     @Test
@@ -317,8 +319,8 @@ class ProgramResultTest {
             val program = CodeModeTool.Args("await tools.plus({ a: 1, b: 2 })\nthrow new Error('boom')")
 
             suspend fun attempt(): ProgramFailureException =
-                withContext(CodeModeEnvironment(environment) + DurableProgramRun(store, "run")) {
-                    assertFailsWith<ProgramFailureException> { codeMode.execute(program) }
+                withContext(DurableProgramRun(store, "run")) {
+                    assertFailsWith<ProgramFailureException> { codeMode.run(program.code, environment) }
                 }
 
             val first = attempt()
@@ -343,8 +345,8 @@ class ProgramResultTest {
             store.append("run", epoch, JournalRecord(0, 0, "plus", """{"a":1,"b":2}""", CallResult.Success("3.0")))
 
             val failure =
-                withContext(CodeModeEnvironment(environment) + DurableProgramRun(store, "run")) {
-                    assertFailsWith<ProgramFailureException> { CodeModeTool(tools).execute(CodeModeTool.Args(program)) }
+                withContext(DurableProgramRun(store, "run")) {
+                    assertFailsWith<ProgramFailureException> { CodeModeTool(tools).run(program, environment) }
                 }.result
 
             assertEquals(1, environment.calls.size, "only the second call ran")

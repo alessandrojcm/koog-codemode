@@ -39,6 +39,8 @@ dependencies {
     testImplementation(libs.kotlinx.coroutines.test)
     // The mock LLM, and the event handler that observes tool calls.
     testImplementation(libs.koog.agents.test)
+    // mockLLMProgram, to mock a code-mode call.
+    testImplementation(testFixtures(project(":")))
     testImplementation(libs.koog.agents.features.event.handler)
 }
 

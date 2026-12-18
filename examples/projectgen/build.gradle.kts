@@ -37,6 +37,8 @@ dependencies {
     testImplementation(kotlin("test"))
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.koog.agents.test)
+    // mockLLMProgram, to mock a code-mode call.
+    testImplementation(testFixtures(project(":")))
     testImplementation(libs.koog.agents.features.event.handler)
 }
 

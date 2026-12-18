@@ -35,8 +35,8 @@ dependencies {
     // Code mode's API is made of Koog types: tools, nodes and tool selection.
     api(libs.koog.agents.core)
     api(libs.kotlinx.coroutines.core)
-    // DurableCodeMode checks that Koog's Persistence is installed next to it.
-    implementation(libs.koog.agents.features.snapshot)
+    // DurableCodeMode checks that Koog's Persistence is installed next to it, and DurableStorage holds its checkpoints.
+    api(libs.koog.agents.features.snapshot)
     // The FFI types stay off consumers' compile classpath.
     implementation(project(":ffi"))
     // Only ProgramRunSpanAdapter uses it, and only agents that install OpenTelemetry load that class.
@@ -44,6 +44,8 @@ dependencies {
 
     testFixturesApi(kotlin("test-junit5"))
     testFixturesApi(libs.kotlinx.coroutines.test)
+    // mockLLMProgram extends Koog's mock executor.
+    testFixturesApi(libs.koog.agents.test)
 
     testImplementation(kotlin("test"))
     testImplementation(libs.kotlinx.coroutines.test)

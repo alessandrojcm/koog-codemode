@@ -40,8 +40,8 @@ suspend fun main(args: Array<String>) {
         return await tools.hang()
         """.trimIndent()
     val result =
-        withContext(CodeModeEnvironment(RecordingEnvironment(probe)) + durable) {
-            codeMode.run(CodeModeTool.Args(program))
+        withContext(durable) {
+            codeMode.runForResult(program, RecordingEnvironment(probe))
         }
     Path.of(args.single()).writeText((result as? ProgramResult.Failure)?.kind ?: result.render())
 }

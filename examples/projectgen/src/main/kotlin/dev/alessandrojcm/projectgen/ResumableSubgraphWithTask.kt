@@ -1,12 +1,12 @@
 package dev.alessandrojcm.projectgen
 
 import ai.koog.agents.core.agent.context.AIAgentGraphContextBase
-import ai.koog.agents.core.agent.entity.ToolSelectionStrategy
 import ai.koog.agents.core.dsl.builder.AIAgentSubgraphDelegate
 import ai.koog.agents.core.dsl.builder.node
 import ai.koog.agents.core.dsl.builder.subgraph
 import ai.koog.agents.core.dsl.extension.ToolCalls
 import ai.koog.agents.core.dsl.extension.nodeDoNothing
+import ai.koog.agents.core.dsl.extension.nodeExecuteTools
 import ai.koog.agents.core.dsl.extension.nodeLLMRequest
 import ai.koog.agents.core.dsl.extension.nodeLLMSendToolResults
 import ai.koog.agents.core.dsl.extension.onTextMessage
@@ -17,42 +17,41 @@ import ai.koog.prompt.message.Message
 import ai.koog.prompt.message.MessagePart
 import ai.koog.serialization.kotlinx.toKoogJSONObject
 import dev.alessandrojcm.codemode.CodeModeTool
-import dev.alessandrojcm.codemode.nodeExecuteToolsInCodeMode
+import dev.alessandrojcm.codemode.codeModeToolSelection
 
 /**
- * Koog's `subgraphWithTask` in code mode: the LLM does the task in programs for [codeMode], then calls Koog's finish
- * tool (`finalize_task_result`) with the subgraph's [Output].
+ * Koog's `subgraphWithTask` with [codeMode] as its tools, in a form an agent can resume from a checkpoint taken inside
+ * it: the LLM does the task in programs for [codeMode], then calls Koog's finish tool (`finalize_task_result`) with the
+ * subgraph's [Output].
  *
- * Koog's own `subgraphWithTask` can't do this. Its tool node runs every call but the finish tool through
- * `environment.executeTools`, and `run_code` runs only in [nodeExecuteToolsInCodeMode], so there it fails with an
- * error the LLM reads. And [nodeExecuteToolsInCodeMode] is a node, not a function a custom node can call. So this
- * rebuilds the subgraph's loop from nodes, with the finish tool routed by an edge instead of inside the tool node:
+ * Koog's own `subgraphWithTask(tools = listOf(codeMode))` runs code mode too, durably with `DurableCodeMode`, and the
+ * subgraphs of an agent that never recovers could use it. But it keeps the tools to restore in the agent's storage
+ * when it starts, and an agent that `Persistence` resumed inside it fails in its finalize node (a
+ * `NullPointerException` in Koog 1.4.0). This loop keeps no such state:
  *
  * - The LLM sees [codeMode] and the finish tool, and must call one of them (tool choice "required", as Koog does).
  * - A response with a finish call goes to [finishWith], which decodes it, answers every call in the response, and ends
  *   the subgraph; with arguments it can't decode, it asks the LLM again instead.
- * - Any other response with tool calls runs in [nodeExecuteToolsInCodeMode], durable when `DurableCodeMode` is
- *   installed, and its results go back to the LLM.
+ * - Any other response with tool calls runs in Koog's `nodeExecuteTools`, and its results go back to the LLM.
  * - A text response fails the subgraph, as Koog's does for a model that supports tool choice.
  *
  * The finish tool is not one of [codeMode]'s tools, so a program can't call it: a subgraph ends only when the LLM calls
  * it directly. Node names are prefixed with [name], so the subgraphs of one strategy keep distinct node names.
  */
-internal inline fun <reified Input, reified Output> codeModeSubgraphWithTask(
+internal inline fun <reified Input, reified Output> resumableSubgraphWithTask(
     name: String,
     codeMode: CodeModeTool,
     noinline defineTask: suspend AIAgentGraphContextBase.(input: Input) -> String,
 ): AIAgentSubgraphDelegate<Input, Output> {
     val finishTool = SubgraphWithTaskUtils.finishTool<Output>()
-    val tools = ToolSelectionStrategy.Tools(listOf(codeMode.descriptor, finishTool.descriptor))
-    return subgraph(name, toolSelectionStrategy = tools) {
+    return subgraph(name, toolSelectionStrategy = codeModeToolSelection(codeMode, finishTool.descriptor)) {
         val setupTask by node<Input, String>("$name-setup") { input ->
             llm.writeSession { setToolChoiceRequired() }
             defineTask(input)
         }
         val callLLM by nodeLLMRequest("$name-request")
         val decide by nodeDoNothing<Message.Assistant>("$name-decide")
-        val runCode by nodeExecuteToolsInCodeMode("$name-run-code")
+        val runCode by nodeExecuteTools("$name-run-code", parallel = true)
         val sendResults by nodeLLMSendToolResults("$name-send-results")
         val finish by node<ToolCalls, Output?>("$name-finish") { calls -> finishWith(finishTool, calls.toolCalls) }
         val askAgain by node<Output?, Message.Assistant>("$name-ask-again") { llm.writeSession { requestLLM() } }

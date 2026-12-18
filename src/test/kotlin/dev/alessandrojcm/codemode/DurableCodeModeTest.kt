@@ -137,7 +137,7 @@ private class ObservedStore(
 
 private const val RUN_ID = "run-1"
 
-/** Runs [program] as [nodeExecuteToolsInCodeMode] would, durably under [runId] in [store]. */
+/** Runs [program] as an agent would, durably under [runId] in [store]. */
 private suspend fun runDurably(
     program: String,
     steps: Steps,
@@ -147,7 +147,7 @@ private suspend fun runDurably(
 ): String = runDurably(program, CodeModeTool(listOf(steps)), environment, DurableProgramRun(store, runId))
 
 /**
- * Runs [program] as [nodeExecuteToolsInCodeMode] would, in [codeMode] as [durable], its calls going to [environment].
+ * Runs [program] as an agent would, in [codeMode] as [durable], its calls going to [environment].
  */
 private suspend fun runDurably(
     program: String,
@@ -155,8 +155,8 @@ private suspend fun runDurably(
     environment: AIAgentEnvironment,
     durable: DurableProgramRun,
 ): String =
-    withContext(CodeModeEnvironment(environment) + durable) {
-        codeMode.run(CodeModeTool.Args(program.trimIndent())).render()
+    withContext(durable) {
+        codeMode.runForResult(program.trimIndent(), environment).render()
     }
 
 /** What the LLM reads for a run's recorded [output]: the [ProgramResult] it holds as JSON, rendered. */

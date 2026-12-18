@@ -31,8 +31,9 @@ dependencies {
     implementation(libs.koog.agents)
     // Persistence, which checkpoints the agent graph so that the next attempt resumes it.
     implementation(libs.koog.agents.features.snapshot)
-    // The mock LLM the example runs with by default, so that it needs no network.
+    // The mock LLM the example runs with by default, so that it needs no network, and code mode's mock programs.
     implementation(libs.koog.agents.test)
+    implementation(testFixtures(project(":")))
     runtimeOnly(libs.logback.classic)
 
     testImplementation(kotlin("test"))
