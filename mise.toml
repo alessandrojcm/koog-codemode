@@ -122,7 +122,7 @@ arg "[expression]" help="Expression to evaluate; omit to run the notebook demo p
 run = '''
 args="${usage_expression:-}"
 if [ "${usage_code_mode:-false}" = "true" ]; then args="--code-mode $args"; fi
-fnox exec -- gradle --quiet :examples:calculator:run --args="$args"
+fnox exec -- gradle --quiet :examples:calculator:run ${args:+"--args=$args"}
 '''
 
 [tasks.custom-subgraph]
@@ -156,7 +156,7 @@ arg "[document]" help="Document to analyse; omit to run the demo document"
 run = '''
 args="${usage_document:-}"
 if [ "${usage_code_mode:-false}" = "true" ]; then args="--code-mode $args"; fi
-fnox exec -- gradle --quiet :examples:tone:run --args="$args"
+fnox exec -- gradle --quiet :examples:tone:run ${args:+"--args=$args"}
 '''
 
 [tasks."tone:compare"]
@@ -185,7 +185,7 @@ description = "Run the banking example against OpenCode Go (key from fnox)"
 usage = '''
 arg "[request]" help="User request; omit to run the notebook demo prompts"
 '''
-run = 'fnox exec -- gradle --quiet :examples:banking:run --args="${usage_request:-}"'
+run = 'fnox exec -- gradle --quiet :examples:banking:run ${usage_request:+"--args=$usage_request"}'
 
 [tasks.projectgen]
 description = "Run the project generator example against OpenCode Go (key from fnox), in a temporary directory"
@@ -196,7 +196,7 @@ arg "[request]" help="The project to generate; omit for a Kotlin hello-world app
 run = '''
 args="${usage_request:-}"
 if [ "${usage_deepseek:-false}" = "true" ]; then args="--deepseek $args"; fi
-fnox exec -- gradle --quiet :examples:projectgen:run --args="$args"
+fnox exec -- gradle --quiet :examples:projectgen:run ${args:+"--args=$args"}
 '''
 
 [tasks."journal-memory"]
