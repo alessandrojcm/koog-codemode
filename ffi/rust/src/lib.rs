@@ -57,6 +57,9 @@ pub enum ToolOutcome {
 pub struct ToolReply {
     /// The call's place in the run's delivery order, counted from 0 without gaps, when the host journals the run:
     /// the program then sees results strictly in `seq` order. `None` delivers the result as soon as it arrives.
+    ///
+    /// Each `seq` belongs to one call id; only a call key made again gets the same `seq` again. A durable run answered
+    /// with a `seq` it has delivered, or with one `seq` for two calls, ends with [`Divergence::Repeated`].
     pub seq: Option<u64>,
     pub outcome: ToolOutcome,
 }
@@ -749,8 +752,8 @@ fn refusal(max: u64) -> String {
 }
 
 /// The call id in a call key, `<runId>:<callId>`: the run id may hold colons, the call id never does. A key in another
-/// shape counts as past any limit, so that a change to psychoscript's keys refuses calls loudly rather than letting them
-/// all through.
+/// shape counts as past any limit, so that a change to psychoscript's keys refuses calls loudly rather than letting
+/// them all through.
 fn call_id(call_key: &str) -> u64 {
     call_key
         .rsplit_once(':')
@@ -764,8 +767,13 @@ fn call_id(call_key: &str) -> u64 {
 /// woken, and queues the finished ones for the program in the order they finish. Two results the JVM hands back at
 /// nearly the same time may wake their futures in either order, from different threads, so the order the host
 /// answered in is not the order the program would see. Instead, a call's future finishes only on its turn: the poll in
-/// which result `n` finishes moves the turn to `n + 1` and wakes that call, so result `n + 1` can finish no earlier than
-/// in the same or a later poll, after `n` in the queue. The program therefore observes results in `seq` order.
+/// which result `n` finishes moves the turn to `n + 1` and wakes that call, so result `n + 1` can finish no earlier
+/// than in the same or a later poll, after `n` in the queue. The program therefore observes results in `seq` order.
+///
+/// A host that breaks [`ToolReply::seq`]'s contract can answer two calls in flight with one `seq`. Each waiting turn
+/// keeps its own waker, so both are woken when their turn comes: the first takes it, and the second finds it taken,
+/// as a result delivered again does. If they shared one waker, the other call would never be polled again, and its
+/// program would hang, or its replay end as stalled on a later turn.
 ///
 /// It also counts the calls waiting on the host and the results waiting for their turn, which tell a stalled replay
 /// (see [`Sequencer::stalled`]).
@@ -778,7 +786,10 @@ struct Sequencer {
 struct Turns {
     /// The next result to deliver: also how many results the program has received.
     next: u64,
-    waiting: HashMap<u64, Waker>,
+    /// The wakers of the turns waiting, by `seq`, each with its [`Turn::id`].
+    waiting: HashMap<u64, Vec<(u64, Waker)>>,
+    /// How many turns were made, which numbers them.
+    turns_made: u64,
     /// Host calls that have not answered yet.
     in_flight: usize,
     /// Answered calls whose result waits for its turn.
@@ -845,21 +856,36 @@ impl Drop for Flight {
 struct Turn {
     sequencer: Arc<Sequencer>,
     seq: u64,
+    /// Tells its waker from another turn's for the same `seq`.
+    id: u64,
     parked: bool,
 }
 
 impl Turn {
     fn new(sequencer: Arc<Sequencer>, seq: u64) -> Self {
+        let id = {
+            let mut turns = sequencer.lock();
+            turns.turns_made += 1;
+            turns.turns_made
+        };
         Self {
             sequencer,
             seq,
+            id,
             parked: false,
         }
     }
 
+    /// Stops counting it as parked, and forgets its waker if its turn has not woken it.
     fn unpark(&mut self, turns: &mut Turns) {
         if std::mem::take(&mut self.parked) {
             turns.parked -= 1;
+            if let Some(wakers) = turns.waiting.get_mut(&self.seq) {
+                wakers.retain(|(id, _)| *id != self.id);
+                if wakers.is_empty() {
+                    let _ = turns.waiting.remove(&self.seq);
+                }
+            }
         }
     }
 }
@@ -873,7 +899,11 @@ impl Future for Turn {
         let mut turns = sequencer.lock();
         let seq = this.seq;
         if seq > turns.next {
-            turns.waiting.insert(seq, cx.waker().clone());
+            let wakers = turns.waiting.entry(seq).or_default();
+            match wakers.iter_mut().find(|(id, _)| *id == this.id) {
+                Some((_, waker)) => waker.clone_from(cx.waker()),
+                None => wakers.push((this.id, cx.waker().clone())),
+            }
             if !this.parked {
                 this.parked = true;
                 turns.parked += 1;
@@ -892,9 +922,10 @@ impl Future for Turn {
         }
         turns.next += 1;
         let next = turns.next;
-        if let Some(waker) = turns.waiting.remove(&next) {
-            waker.wake();
-        }
+        // Every turn waiting for `next`: more than one only when the host gave two calls one `seq`.
+        let woken = turns.waiting.remove(&next).unwrap_or_default();
+        drop(turns);
+        woken.into_iter().for_each(|(_, waker)| waker.wake());
         Poll::Ready(())
     }
 }
@@ -1068,5 +1099,67 @@ mod call_id_tests {
         assert_eq!(call_id("run:0"), 0);
         assert_eq!(call_id("session:tool-call:41"), 41);
         assert_eq!(call_id("no call id"), u64::MAX);
+    }
+}
+
+#[cfg(test)]
+mod sequencer_tests {
+    use std::future::Future;
+    use std::pin::pin;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::task::{Context, Poll, Wake, Waker};
+
+    use super::{Sequencer, Turn};
+
+    #[derive(Default)]
+    struct Woken(AtomicBool);
+
+    impl Wake for Woken {
+        fn wake(self: Arc<Self>) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    impl Woken {
+        fn take(&self) -> bool {
+            self.0.swap(false, Ordering::SeqCst)
+        }
+    }
+
+    #[test]
+    fn two_turns_waiting_for_the_same_seq_are_both_woken() {
+        let sequencer = Arc::new(Sequencer::default());
+        let (first_woken, second_woken) = (Arc::new(Woken::default()), Arc::new(Woken::default()));
+        let first_waker = Waker::from(Arc::clone(&first_woken));
+        let second_waker = Waker::from(Arc::clone(&second_woken));
+        let mut first = pin!(Turn::new(Arc::clone(&sequencer), 1));
+        let mut second = pin!(Turn::new(Arc::clone(&sequencer), 1));
+        assert!(first.as_mut().poll(&mut Context::from_waker(&first_waker)).is_pending());
+        assert!(second.as_mut().poll(&mut Context::from_waker(&second_waker)).is_pending());
+
+        let mut zero = pin!(Turn::new(Arc::clone(&sequencer), 0));
+        assert!(zero.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_ready());
+
+        assert!(first_woken.take() && second_woken.take(), "a turn waiting for seq 1 was never woken");
+        // Outside a durable run the second is let through, so the program doesn't hang.
+        assert_eq!(first.as_mut().poll(&mut Context::from_waker(&first_waker)), Poll::Ready(()));
+        assert_eq!(second.as_mut().poll(&mut Context::from_waker(&second_waker)), Poll::Ready(()));
+        assert_eq!(sequencer.next(), 2);
+        assert!(sequencer.lock().waiting.is_empty());
+    }
+
+    #[test]
+    fn a_turn_dropped_while_waiting_leaves_no_waker() {
+        let sequencer = Arc::new(Sequencer::default());
+        {
+            let mut turn = pin!(Turn::new(Arc::clone(&sequencer), 3));
+            assert!(turn.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending());
+            assert_eq!(sequencer.lock().parked, 1);
+        }
+
+        let turns = sequencer.lock();
+        assert_eq!(turns.parked, 0);
+        assert!(turns.waiting.is_empty());
     }
 }

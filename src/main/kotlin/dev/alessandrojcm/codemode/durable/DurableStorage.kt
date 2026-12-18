@@ -13,7 +13,7 @@ import ai.koog.agents.snapshot.providers.PersistenceStorageProvider
  * @property journal where program runs keep their journals.
  * @property checkpoints where Koog's `Persistence` keeps the graph's checkpoints.
  * @property snapshots where program runs keep their snapshots; `null` takes none.
- * @property snapshotEvery how many results a program run delivers between two snapshots.
+ * @property snapshotEvery how many results a program run delivers before it asks for the next snapshot.
  */
 public class DurableStorage(
     public val journal: JournalStore,

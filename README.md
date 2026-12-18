@@ -57,11 +57,47 @@ val toolRegistry = transfers.toolRegistry + analysis.toolRegistry
 `CodeModeTool(registry)` takes every tool of a registry but other code-mode tools. A code-mode tool's tools can't
 include another code-mode tool, two tools of the same name, or a tool named like itself.
 
-Programs call tools as
-`await tools.<name>({ ...args })`. They get back the tool's result as a value, and a failed call is thrown as an
-`Error` carrying the message Koog would give the LLM. The program's completion value goes back to the LLM as JSON,
+### Calling tools from a program
+
+Programs call tools as `await tools.<name>({ ...args })`. The program's completion value goes back to the LLM as JSON,
 followed by anything it wrote with `console.log`. If the program fails, its `console.log` output still goes back, after
 the error and the tool calls that completed before it.
+
+A call's result is the tool's result as Koog encodes it to JSON (`ToolBase.encodeResult`), turned into a JavaScript
+value:
+
+| The tool returns | The program gets |
+|---|---|
+| `String` | a string |
+| a number or `Boolean` | a number or a boolean |
+| a `@Serializable` data class | an object with its fields |
+| a `List` | an array |
+| `null` | `null` |
+| `Unit` | `{}` |
+
+A failed call is thrown as an `Error` whose `message` is the text Koog would give the LLM: for a tool that fails with
+`validate(...)`, the validation message; for a tool that throws an exception, Koog's message around it. A program that
+doesn't catch it fails. `CodeModeToolTest`'s `a tool's result reaches the program as the JSON value Koog encodes it to`
+checks each row.
+
+Calls a program starts before it awaits any of them run at the same time. `run_code`'s description tells the LLM to
+fan out this way:
+
+```js
+const [left, right, divisor] = await Promise.all([
+  tools.plus({ a: 10, b: 20 }),
+  tools.plus({ a: 5, b: 5 }),
+  tools.minus({ a: 2, b: 11 }),
+])
+const product = await tools.multiply({ a: left, b: right })
+return tools.divide({ a: product, b: divisor })
+```
+
+The first three calls run at the same time, each as its own Koog tool call. `Promise.all` rejects with
+the first call that fails; use `Promise.allSettled` to keep the other results. `maxConcurrentToolCalls` (see
+[Program limits](#program-limits)) caps how many run at once. In durable code mode the order their results reached
+the program is journaled, and a replay delivers them in that order. [`examples/tone`](examples/tone) fans out over a
+document's sentences, and [`examples/custom-subgraph`](examples/custom-subgraph) over several searches.
 
 `run_code`'s description shows each tool as a signature, its description, and a line for each described argument:
 
@@ -104,7 +140,8 @@ is rewritten. A tool's own failure keeps its message. A program that calls a too
 
 A program that didn't parse, threw an exception it didn't catch, or went over a limit is a failed tool call. Koog's
 `onToolCallFailed` gets a `ProgramFailureException`, whose `result` is the `ProgramResult.Failure`; the LLM reads its
-text inside Koog's message for a failed tool, with `isError = true`. A tool failure the program catches is not a failure.
+text inside Koog's message for a failed tool, with `isError = true`. A tool failure the program catches is not a
+failure.
 
 A failed program's tool calls have taken effect, so the LLM reads them with the error, one per line, so that its next
 program can reuse their results instead of making them again:
@@ -164,10 +201,18 @@ allows about 100 seconds of waiting), or set `slice` with a larger or `null` tim
 quickly, but not a loop that keeps calling tools; `maxToolCalls` bounds that. `CodeModeTool(tools, timeout)` is short
 for `CodeModeTool(tools, CodeModeLimits(timeout = timeout))`.
 
-Telling the LLM in the system prompt to do all of its work in one program for `run_code` helps.
+### Prompting for one program
 
-In tests, `mockLLMProgram(program, toolCallId, toolName)` in the library's test fixtures
-(`testImplementation(testFixtures(...))`) makes Koog's mock executor answer with a code-mode call of `program`.
+`run_code`'s description already asks for one program per task, with independent calls under `Promise.all`. Saying
+it again in the prompt helps, and where to say it depends on the agent:
+
+- In an agent that is in code mode throughout, such as one on `codeModeStrategy`, put it in the system prompt.
+  `examples/guesser` does: "Do all of the guessing in one program for the `run_code` tool".
+- In an agent with several subgraphs, only some of them in code mode, every subgraph shares the system prompt, and one
+  without `run_code` can't follow it. Put it in the code-mode subgraph's task instead, the message the subgraph starts
+  with. `examples/custom-subgraph`'s `researchTask` does: its research subgraph starts with "Write one program for the
+  `run_code` tool. It runs several web searches on different aspects of the topic at once with Promise.all", and its
+  plan and write subgraphs get tasks of their own.
 
 ### Program inputs
 
@@ -251,10 +296,17 @@ Durable code mode makes a program run recoverable instead.
   run deleted and run again gets new call keys.
 - **Fencing.** Each attempt acquires the run's journal with a higher epoch. A node that was presumed dead and is still
   running can't append any more: it fails with `FencedOutException`, and no call of its runs after that.
-- **Snapshots are an accelerator.** With a snapshot store, a run saves its VM every `snapshotEvery` results (32 by
-  default), and a recovery resumes from the latest snapshot and replays only the journal after it. A snapshot is used
-  only on the psychoscript build that wrote it; otherwise, or if the store fails, recovery replays the whole journal
-  with the same result.
+- **Snapshots are an accelerator.** With a snapshot store, a run saves its VM about every `snapshotEvery` results (32
+  by default), and a recovery resumes from the latest snapshot and replays only the journal after it. A snapshot is
+  used only on the psychoscript build that wrote it; otherwise, or if the store fails, recovery replays the whole
+  journal with the same result.
+
+Snapshots aren't taken at fixed counts. Once `snapshotEvery` more results have been delivered, the run asks
+psychoscript to stop at its next step boundary. More results can arrive before it stops, so a snapshot may cover more
+than `snapshotEvery` results: with `snapshotEvery = 2`, the first snapshot may cover 3. If psychoscript refuses to stop
+there, the run skips that snapshot and asks again after another `snapshotEvery` results. A test should not expect a
+snapshot at a particular count. Wait for the store to hold one covering at least the count you need, as
+`examples/journal-memory` and `examples/journal-postgres` do before they crash.
 
 `FencedOutException`, `ProgramMismatchException`, `ReplayDivergedException` and `DurableCodeModeSetupException` stop
 the agent run instead of reaching the LLM, and the supervisors don't retry them; a journal store's own errors also stop
@@ -349,8 +401,10 @@ node stops heartbeating, and the JDBC stores (module `koog-codemode-jdbc`) on Po
 
 ```kotlin
 JdbcSchema.create(dataSource)
+val checkpoints = PostgresPersistenceStorageProvider(Database.connect(dataSource))
+checkpoints.migrate()
 installDurableCodeMode(
-    DurableStorage(JdbcJournalStore(dataSource), checkpointsEveryNodeCanRead, JdbcSnapshotStore(dataSource)),
+    DurableStorage(JdbcJournalStore(dataSource), checkpoints, JdbcSnapshotStore(dataSource)),
 )
 
 // On every worker node:
@@ -361,8 +415,15 @@ factory.start()
 val answer = TemporalSupervisor(client, taskQueue = "agents").run(planner, "order-42", "…")
 ```
 
-[`examples/durable`](examples/durable) does this end to end and tests a failover between two workers. See also the
-READMEs of [`jdbc`](jdbc/README.md) and [`temporal`](temporal/README.md).
+The checkpoints need a store every node can read too. Koog ships one for PostgreSQL,
+`PostgresPersistenceStorageProvider` in `ai.koog:agents-features-sql`, built on Exposed
+(`org.jetbrains.exposed.sql.Database`); `migrate()` creates its `agent_checkpoints` table. The same module has MySQL and H2 providers. If you set its `ttlSeconds`, keep it longer
+than a session can be retried: a retry that finds no checkpoint asks the LLM again, which gives its calls new ids and
+so new program runs.
+
+[`examples/journal-postgres`](examples/journal-postgres) keeps journals, snapshots and checkpoints in one PostgreSQL
+database this way. [`examples/durable`](examples/durable) does the Temporal setup end to end and tests a failover
+between two workers. See also the READMEs of [`jdbc`](jdbc/README.md) and [`temporal`](temporal/README.md).
 
 ### After a supervisor gives up
 
@@ -410,9 +471,9 @@ run could write to a new run under the same id once that reaches its epoch.
 - `JournalStore`: `acquire`, `append`, `finish` and `read`, plus `runIds`, `delete` and `deleteFinished` for
   `DurableRuns`. It needs one capability, a conditional write that rejects an append at an old epoch.
   `InMemoryJournalStore` and `JdbcJournalStore` implement it, and [`examples/journal-redis`](examples/journal-redis)
-  shows how to write one, on Redis. `runIds` and `delete` default to throwing `UnsupportedOperationException`, so a store written before them
-  still compiles, but can't be cleaned up; `deleteFinished` defaults to reading each run, which a store should replace
-  with a bulk delete if it can.
+  shows how to write one, on Redis. `runIds` and `delete` default to throwing `UnsupportedOperationException`, so a
+  store written before them still compiles, but can't be cleaned up; `deleteFinished` defaults to reading each run,
+  which a store should replace with a bulk delete if it can.
 - `SnapshotStore`: `put`, `latest` and `delete`, with no fencing. `InMemorySnapshotStore` and `JdbcSnapshotStore`
   implement it. The library saves and asks for snapshots of build `ProgramSnapshot.currentBuild`.
 - `Supervisor`: runs a session's attempts until one completes, each with an `Attempt(sessionId, number, epoch)` in its
@@ -459,6 +520,32 @@ its workers before any session starts.
 [0004](docs/adr/0004-program-inputs-are-hashed-and-calls-are-traced-below-their-program.md) record the design and its
 trade-offs.
 
+## Testing
+
+The library's test fixtures (`testImplementation(testFixtures("dev.alessandrojcm:koog-codemode:0.1.0"))`) let Koog's
+mock executor stand in for the LLM:
+
+- `mockLLMProgram(program, toolCallId, toolName)` answers with one code-mode call of `program`. Durable code mode
+  needs a `toolCallId`, since the run id is made from it.
+- `mockLLMPrograms(programs, toolName)` answers with one response that calls the code-mode tool once per program,
+  which `subgraphWithCodeMode` runs in parallel.
+- The store and supervisor contract suites, described under [Extension points](#extension-points).
+
+To simulate a node dying in a test of durable code mode, throw an `Error` from a tool, not an `Exception`:
+
+```kotlin
+class NodeCrash : Error("simulated node crash")
+```
+
+Koog's environment turns an `Exception` a tool throws into a failed tool call. The program receives it as a thrown
+`Error` it can catch, and the agent run goes on, so the supervisor has nothing to recover from. An `Error` gets past
+Koog and ends the agent run, as a crash would, and `LocalSupervisor` runs the session again. The tests in `src/test`,
+`examples/projectgen`, `examples/custom-subgraph` and `examples/journal-redis` all crash this way, and
+`examples/journal-memory` throws its `SimulatedCrash`, an `Error` too. An exception thrown outside any tool, such as
+from a journal store wrapped for the test, also ends the agent run: `examples/banking` crashes that way.
+
+Don't assert that a snapshot covers an exact number of results; see [snapshots](#what-it-guarantees).
+
 ## Example
 
 `examples/calculator` ports Koog's Calculator notebook. It runs either with plain tool calling, as the notebook does,
@@ -501,8 +588,8 @@ dependencies {
 ```
 
 It brings Koog's agents and its `Persistence` feature (`agents-features-snapshot`), which durable code mode's API
-takes. The build compiles the native library with cargo for the machine it runs on, so the consuming build needs Rust too (see
-[Build](#build)). Pass `--enable-native-access=ALL-UNNAMED` to the JVM to silence the JDK's warning about JNI.
+takes. The build compiles the native library with cargo for the machine it runs on, so the consuming build needs Rust
+too (see [Build](#build)). Pass `--enable-native-access=ALL-UNNAMED` to the JVM to silence the JDK's warning about JNI.
 
 The JAR contains the native library only for the platform it was built on. To use a JAR on another platform, point the
 system property `koog.codemode.library` at a `koog_codemode` library built for that platform.
@@ -514,11 +601,20 @@ system property `koog.codemode.library` at a `koog_codemode` library built for t
 - `jdbc/`: `koog-codemode-jdbc`, the PostgreSQL journal and snapshot stores.
 - `temporal/`: `koog-codemode-temporal`, the Temporal supervisor.
 - `examples/calculator`: the calculator example.
+- `examples/tone`: Koog's Tone notebook, with one program that fans out to every tone tool for every sentence.
+- `examples/guesser`: Koog's Guesser notebook, with the whole binary search as one program.
+- `examples/custom-subgraph`: Koog's CustomSubgraph example, with its research subgraph in code mode.
+- `examples/banking`: Koog's Banking notebook, with two code-mode tools and transfers that are durable and deduped on
+  the call key.
+- `examples/projectgen`: Koog's SubgraphWithTask project generator, with durable file and command tools.
 - `examples/durable`: the durable code mode example.
 - `examples/journal-memory` and `examples/journal-postgres`: durable code mode on the existing journal stores, in
   memory in one process, and on PostgreSQL in Docker across two processes.
 - `examples/journal-redis`: extending durable code mode with your own storage, with journal and snapshot stores on Redis
   tested against Redis in Docker.
+- `examples/support`: what the examples share, OpenCode Go for their live runs.
+- `tear/`: property and model tests with [tear](https://github.com/anomalyco/tear), outside `mise run check` (see its
+  [README](tear/README.md)).
 - `ffi/`: the native library. `ffi/rust` is a Rust crate wrapping psychoscript. Its Kotlin bindings are generated
   with UniFFI's JNI backend at build time, and `NativeLibrary` loads the library from the JAR.
 

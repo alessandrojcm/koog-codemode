@@ -780,6 +780,31 @@ fn a_result_delivered_twice_fails_as_repeated() {
 }
 
 #[test]
+fn two_calls_waiting_with_the_same_seq_fail_as_repeated() {
+    // Under `Promise.all`, a and b both wait for turn 1 before c takes turn 0. Each must still be woken when turn 1
+    // comes: if one were lost, the run would stall on turn 2 instead of naming the repeated result.
+    let program = r#"
+        return await Promise.all([tools.echo({ v: "a" }), tools.echo({ v: "b" }), tools.echo({ v: "c" })])
+        "#;
+    let journal = journal_of(&[(2, "c"), (0, "a"), (1, "b")]);
+    let host = JournalHost::new(&journal);
+    // A broken journal: b recorded with a's seq.
+    let mut replayed = host.replayed.clone();
+    replayed.get_mut(&1).expect("b").0 = 1;
+    let host = Arc::new(JournalHost {
+        replayed,
+        journal: Arc::clone(&host.journal),
+        state: Mutex::default(),
+    });
+    let process = Process::new(host, false);
+
+    let outcome = process.run(program, process.options(None, None), &[]).expect("the run ends");
+
+    assert!(matches!(outcome.divergence, Some(Divergence::Repeated { seq: 1 })), "{:?}", outcome.divergence);
+    assert_eq!(process.host.call_ids(), [0, 1, 2]);
+}
+
+#[test]
 fn a_full_replay_gives_the_same_result_as_the_original() {
     let journal = new_journal();
     let first = Process::new(JournalHost::new(&journal), false);

@@ -6,7 +6,10 @@ import ai.koog.agents.core.environment.ReceivedToolResult
 import ai.koog.agents.core.tools.ToolBase
 import ai.koog.agents.core.tools.ToolCallMetadata
 import ai.koog.agents.core.tools.ToolRegistry
+import ai.koog.agents.core.tools.annotations.LLMDescription
+import ai.koog.agents.core.tools.annotations.Tool
 import ai.koog.agents.core.tools.reflect.ToolSet
+import ai.koog.agents.core.tools.validate
 import ai.koog.prompt.message.MessagePart
 import ai.koog.serialization.kotlinx.KotlinxSerializer
 import io.github.oshai.kotlinlogging.KotlinLogging
@@ -14,7 +17,9 @@ import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -212,4 +217,93 @@ class CodeModeToolTest {
 
             assertEquals("""["undefined","undefined","undefined","refused","refused"]""", result)
         }
+
+    @Test
+    fun `a tool's result reaches the program as the JSON value Koog encodes it to`() =
+        runTest {
+            val shapes = ResultShapes()
+            val result =
+                runProgram(
+                    """
+                    const [word, count, flag, point, list, nothing, missing] = await Promise.all([
+                      tools.word(), tools.count(), tools.flag(), tools.point(), tools.list(), tools.nothing(),
+                      tools.missing(),
+                    ])
+                    let failure
+                    try { await tools.broken() } catch (error) { failure = [error instanceof Error, error.message] }
+                    let thrown
+                    try { await tools.throwing() } catch (error) { thrown = error.message.includes("disk full") }
+                    return [
+                      typeof word, typeof count, typeof flag, typeof point, point.x, Array.isArray(list), list[1],
+                      nothing, missing, failure, thrown,
+                    ]
+                    """,
+                    shapes,
+                )
+
+            val expected = """["string","number","boolean","object",1,true,"b",{},null,[true,"Out of stock"],true]"""
+            assertEquals(expected, result)
+            assertEquals(1, shapes.nothingCalls.get())
+        }
+}
+
+@Serializable
+internal data class Point(
+    val x: Int,
+    val y: Int,
+)
+
+/** Tools returning each kind of result, for how a program receives them. */
+@LLMDescription("Result shapes")
+internal class ResultShapes(
+    private val word: String = "hello",
+    private val count: Int = 3,
+    private val flag: Boolean = true,
+    private val list: List<String> = listOf("a", "b"),
+    private val point: Point = Point(1, 2),
+    private val missing: String? = null,
+) : ToolSet {
+    /** How many times `nothing` was called. */
+    val nothingCalls = AtomicInteger()
+
+    @LLMDescription("Returns a string.")
+    @Tool
+    fun word(): String = word
+
+    @LLMDescription("Returns a number.")
+    @Tool
+    fun count(): Int = count
+
+    @LLMDescription("Returns a boolean.")
+    @Tool
+    fun flag(): Boolean = flag
+
+    @LLMDescription("Returns a list.")
+    @Tool
+    fun list(): List<String> = list
+
+    @LLMDescription("Returns a data class.")
+    @Tool
+    fun point(): Point = point
+
+    @LLMDescription("Returns nothing.")
+    @Tool
+    fun nothing() {
+        val _ = nothingCalls.incrementAndGet()
+    }
+
+    @LLMDescription("Returns null.")
+    @Tool
+    fun missing(): String? = missing
+
+    @LLMDescription("Fails.")
+    @Tool
+    fun broken(): String {
+        validate(false) { "Out of stock" }
+        return "unreachable"
+    }
+
+    @LLMDescription("Throws an exception, which Koog turns into a failed call rather than ending the agent run.")
+    @Tool
+    fun throwing(): String = error("disk full")
 }
