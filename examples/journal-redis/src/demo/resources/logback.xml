@@ -1,0 +1,13 @@
+<configuration>
+    <!-- The demo prints what it does; only warnings from Koog, Lettuce and Netty matter next to that. -->
+    <appender name="STDOUT" class="ch.qos.logback.core.ConsoleAppender">
+        <encoder>
+            <pattern>%d{HH:mm:ss.SSS} %-5level %logger{36} - %msg%n</pattern>
+        </encoder>
+    </appender>
+    <!-- Netty warns on macOS that it lacks its native DNS resolver; the demo only resolves localhost. -->
+    <logger name="io.netty.resolver.dns" level="ERROR"/>
+    <root level="WARN">
+        <appender-ref ref="STDOUT"/>
+    </root>
+</configuration>

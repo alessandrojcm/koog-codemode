@@ -143,7 +143,8 @@ READMEs of [`jdbc`](jdbc/README.md) and [`temporal`](temporal/README.md).
 ### Extension points
 
 - `JournalStore`: `acquire`, `append`, `finish` and `read`. It needs one capability, a conditional write that rejects
-  an append at an old epoch. `InMemoryJournalStore` and `JdbcJournalStore` implement it.
+  an append at an old epoch. `InMemoryJournalStore` and `JdbcJournalStore` implement it, and
+  [`examples/journal-redis`](examples/journal-redis) shows how to write one, on Redis.
 - `SnapshotStore`: `put`, `latest` and `delete`, with no fencing. `InMemorySnapshotStore` and `JdbcSnapshotStore`
   implement it.
 - `Supervisor`: runs a session's attempts until one completes, each with an `Attempt(sessionId, number, epoch)` in its
@@ -232,6 +233,8 @@ system property `koog.codemode.library` at a `koog_codemode` library built for t
 - `examples/durable`: the durable code mode example.
 - `examples/journal-memory` and `examples/journal-postgres`: durable code mode on the existing journal stores, in
   memory in one process, and on PostgreSQL in Docker across two processes.
+- `examples/journal-redis`: extending durable code mode with your own storage, with journal and snapshot stores on Redis
+  tested against Redis in Docker.
 - `ffi/`: the native library. `ffi/rust` is a Rust crate wrapping psychoscript. Its Kotlin bindings are generated
   with UniFFI's JNI backend at build time, and `NativeLibrary` loads the library from the JAR.
 

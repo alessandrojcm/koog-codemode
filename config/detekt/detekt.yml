@@ -87,8 +87,9 @@ style:
         value: 'STOPSHIP'
   ForbiddenMethodCall:
     active: true
-    # The example's CLI entry points own stdout; the library and everything else must return values or log.
-    excludes: ['**/examples/*/src/main/**/Main.kt', '**/examples/*/src/main/**/Compare.kt']
+    # The example's CLI entry points own stdout; the library and everything else must return values or log. An
+    # example whose runnable part lives in a `demo` source set, apart from its library code, has its entry point there.
+    excludes: ['**/examples/*/src/main/**/Main.kt', '**/examples/*/src/main/**/Compare.kt', '**/examples/*/src/demo/**/Main.kt']
     methods:
       - reason: 'Only the CLI entry points of examples (Main.kt, Compare.kt) write to stdout. Return a value or log.'
         value: 'kotlin.io.print'
