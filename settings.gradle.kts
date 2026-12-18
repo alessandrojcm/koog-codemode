@@ -34,6 +34,9 @@ include(":examples:banking")
 // Koog's SubgraphWithTask project generator in code mode, with durable side effects.
 include(":examples:projectgen")
 include(":examples:custom-subgraph")
+// Durable code mode on its existing journal stores: in memory in one process, and on PostgreSQL across two processes.
+include(":examples:journal-memory")
+include(":examples:journal-postgres")
 // What the examples share: OpenCode Go for live runs.
 include(":examples:support")
 

@@ -122,3 +122,38 @@ args="${usage_request:-}"
 if [ "${usage_deepseek:-false}" = "true" ]; then args="--deepseek $args"; fi
 fnox exec -- gradle --quiet :examples:projectgen:run --args="$args"
 '''
+
+[tasks."journal-memory"]
+description = "Durable code mode in memory: an agent run crashes mid-program and is retried in the same process"
+usage = '''
+flag "--live" help="Run against OpenCode Go (hy4-flash, key from fnox) instead of the mock LLM"
+'''
+run = '''
+if [ "${usage_live:-false}" = "true" ]; then
+  fnox exec -- gradle --quiet :examples:journal-memory:run --args=--live
+else
+  gradle --quiet :examples:journal-memory:run
+fi
+'''
+
+[tasks."journal-postgres:up"]
+description = "Start the journal-postgres example's PostgreSQL in Docker (localhost:55432)"
+run = "docker compose -f examples/journal-postgres/docker-compose.yml up --detach --wait"
+
+[tasks."journal-postgres:down"]
+description = "Stop the journal-postgres example's PostgreSQL and delete its data"
+run = "docker compose -f examples/journal-postgres/docker-compose.yml down --volumes"
+
+[tasks."journal-postgres:node"]
+description = "Run node A (dies mid-program) or node B (recovers the session) of the journal-postgres example"
+usage = '''
+arg "<node>" help="A or B" {
+  choices "A" "B"
+}
+arg "[session]" help="Session id, the same for both nodes (default invoices-2026-12)"
+'''
+run = '''
+args="$usage_node"
+if [ -n "${usage_session:-}" ]; then args="$args --session=$usage_session"; fi
+gradle --quiet :examples:journal-postgres:run --args="$args"
+'''
