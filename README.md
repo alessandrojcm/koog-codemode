@@ -10,6 +10,9 @@ When a task has many dependent steps, this saves most of the LLM round trips. On
 DeepSeek V4.1 Flash, code mode took 3 LLM calls instead of 39. It ran about 13 times faster and cost about 11 to 16
 times less. The [calculator example](#example) reproduces this.
 
+New to code mode? [docs/guide.md](docs/guide.md) explains it from the start, with diagrams. The rest of this README
+is the detailed reference.
+
 ## Use
 
 `CodeModeTool` is the `run_code` tool. Its description lists your tools as TypeScript-like signatures, with their
@@ -566,6 +569,15 @@ comparison, run `:examples:calculator:compare --args="<runs> [TOOL_CALLING|CODE_
 time, LLM calls, tool calls, tokens and an estimated cost for each run.
 
 `examples/durable` is durable code mode end to end, described [above](#durable-code-mode). Its test needs no network.
+
+[`examples/README.md`](examples/README.md) lists every example: what it shows, which API it uses, and how to run it.
+
+## API reference
+
+`mise run docs` (or `./gradlew :dokkaGenerate`) generates the KDoc of the library, its test fixtures and the `jdbc`
+and `temporal` adapters as one HTML site in `build/dokka/html`. Each module's page comes from its `Module.md`; the
+library's has a table of which class to start from for each task. Declarations link to their source on GitHub and to
+Koog's and kotlinx's API docs.
 
 ## Depend on it
 

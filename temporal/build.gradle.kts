@@ -9,6 +9,7 @@ plugins {
     kotlin("jvm")
     kotlin("plugin.serialization")
     id("dev.detekt")
+    id("org.jetbrains.dokka")
     `java-library`
 }
 

@@ -32,6 +32,10 @@ run = "gradle --quiet assemble"
 description = "Run unit tests (no network)"
 run = "gradle --quiet test"
 
+[tasks.docs]
+description = "Generate the library's and adapters' KDoc as HTML in build/dokka/html"
+run = "gradle --quiet :dokkaGenerate"
+
 [tasks.check]
 description = "The gate: format check, compile, lint and test. Run before declaring work done."
 depends = ["fmt:check"]
