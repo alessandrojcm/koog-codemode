@@ -24,7 +24,7 @@ package dev.alessandrojcm.codemode.durable
  * @property unjournaledCalls how many tool calls started to run live without their result reaching the journal: the
  *   execution stopped while they ran, their append failed, or the program ended without awaiting them. Their tools
  *   may have applied their effects, and a recovery that makes them again runs them with the same call keys (see
- *   [CodeModeTool.CALL_KEY][dev.alessandrojcm.codemode.CodeModeTool.CALL_KEY]).
+ *   [CodeModeTool.callKeyOf][dev.alessandrojcm.codemode.CodeModeTool.callKeyOf]).
  */
 public data class ProgramRunReport(
     val runId: String,

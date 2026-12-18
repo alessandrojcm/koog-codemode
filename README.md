@@ -201,8 +201,7 @@ Under the default `Wall` clock the timeout counts **time spent waiting for tools
 as a person answering, gets 10 seconds in total. To bound only the program's own computing, use
 `CodeModeClock.ThreadCpu`, under which waits count on the wall clock up to ten times the timeout (a 10-second timeout
 allows about 100 seconds of waiting), or set `slice` with a larger or `null` timeout. `slice` stops `while (true) {}`
-quickly, but not a loop that keeps calling tools; `maxToolCalls` bounds that. `CodeModeTool(tools, timeout)` is short
-for `CodeModeTool(tools, CodeModeLimits(timeout = timeout))`.
+quickly, but not a loop that keeps calling tools; `maxToolCalls` bounds that.
 
 ### Prompting for one program
 
@@ -300,9 +299,9 @@ Durable code mode makes a program run recoverable instead.
 - **Fencing.** Each attempt acquires the run's journal with a higher epoch. A node that was presumed dead and is still
   running can't append any more: it fails with `FencedOutException`, and no call of its runs after that.
 - **Snapshots are an accelerator.** With a snapshot store, a run saves its VM about every `snapshotEvery` results (32
-  by default), and a recovery resumes from the latest snapshot and replays only the journal after it. A snapshot is
-  used only on the psychoscript build that wrote it; otherwise, or if the store fails, recovery replays the whole
-  journal with the same result.
+  by default; set it with `installDurableCodeMode(storage) { snapshotEvery = … }`), and a recovery resumes from the
+  latest snapshot and replays only the journal after it. A snapshot is used only on the psychoscript build that wrote
+  it; otherwise, or if the store fails, recovery replays the whole journal with the same result.
 
 Snapshots aren't taken at fixed counts. Once `snapshotEvery` more results have been delivered, the run asks
 psychoscript to stop at its next step boundary. More results can arrive before it stops, so a snapshot may cover more

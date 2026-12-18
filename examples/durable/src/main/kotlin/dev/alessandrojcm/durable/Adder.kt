@@ -37,7 +37,7 @@ class Adder(
         metadata: ToolCallMetadata,
     ): Int {
         val callKey =
-            checkNotNull(metadata[CodeModeTool.CALL_KEY] as? String) {
+            checkNotNull(CodeModeTool.callKeyOf(metadata)) {
                 "add runs only in a code-mode program, which gives each call a call key"
             }
         onCall(Call(callKey, args))

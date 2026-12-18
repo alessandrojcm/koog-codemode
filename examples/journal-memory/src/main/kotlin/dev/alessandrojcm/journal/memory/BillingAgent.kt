@@ -61,8 +61,8 @@ class InMemoryDurability(
     val snapshots: WatchedSnapshotStore = WatchedSnapshotStore(InMemorySnapshotStore()),
     val checkpoints: InMemoryPersistenceStorageProvider = InMemoryPersistenceStorageProvider(),
 ) {
-    /** The three stores, as durable code mode takes them, with a snapshot every [SNAPSHOT_EVERY] results. */
-    val storage: DurableStorage = DurableStorage(journal, checkpoints, snapshots, SNAPSHOT_EVERY)
+    /** The three stores, as durable code mode takes them. */
+    val storage: DurableStorage = DurableStorage(journal, checkpoints, snapshots)
 }
 
 /**
@@ -126,7 +126,10 @@ class BillingAgent(
             toolRegistry = codeMode.toolRegistry,
             installFeatures = {
                 installFeatures()
-                installDurableCodeMode(durability.storage) { onProgramRun(programRuns) }
+                installDurableCodeMode(durability.storage) {
+                    snapshotEvery = SNAPSHOT_EVERY
+                    onProgramRun(programRuns)
+                }
             },
         )
 

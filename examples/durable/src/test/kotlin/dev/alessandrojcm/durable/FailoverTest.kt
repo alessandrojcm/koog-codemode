@@ -230,11 +230,14 @@ class FailoverTest {
                 mockLLM(),
                 model,
                 adder,
-                postgresStorage(pool, checkpointsDir, snapshotEvery = 2).let {
-                    DurableStorage(it.journal, it.checkpoints, Watched(JdbcSnapshotStore(pool)), it.snapshotEvery)
+                postgresStorage(pool, checkpointsDir).let {
+                    DurableStorage(it.journal, it.checkpoints, Watched(JdbcSnapshotStore(pool)))
                 },
                 installFeatures = { handleEvents { onLLMCallStarting { val _ = llmCalls.incrementAndGet() } } },
-                programRuns = { report -> reports.update { it + report } },
+                durable = {
+                    snapshotEvery = 2
+                    onProgramRun { report -> reports.update { it + report } }
+                },
             )
 
         fun start() {

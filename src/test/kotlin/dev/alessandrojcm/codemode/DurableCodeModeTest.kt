@@ -67,7 +67,7 @@ private class Steps(
         metadata: ToolCallMetadata,
     ): String {
         started.update { it + args.name }
-        keys += (metadata[CodeModeTool.CALL_KEY] as? String).orEmpty()
+        keys += CodeModeTool.callKeyOf(metadata).orEmpty()
         gates[args.name]?.await()
         return args.name
     }

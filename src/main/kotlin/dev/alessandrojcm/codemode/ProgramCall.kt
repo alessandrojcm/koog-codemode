@@ -11,7 +11,7 @@ package dev.alessandrojcm.codemode
  * @property runId the program run's id: [DurableRuns.runId][dev.alessandrojcm.codemode.durable.DurableRuns.runId] of
  *   the session and [codeModeCallId] when that is known, a random one otherwise.
  * @property callKey the call's key, `<runId>:<generation>:<callId>`, which is also its tool-call id in Koog's events
- *   (see [CodeModeTool.CALL_KEY]).
+ *   (see [CodeModeTool.callKeyOf]).
  * @property callId the call's place in program order: the `n`th tool call the program made, from 0.
  */
 public data class ProgramCall(

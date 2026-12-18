@@ -10,7 +10,7 @@ import java.util.concurrent.ConcurrentHashMap
  * key gets the result of the first instead of applying the effect again. Use it through [once].
  *
  * Durable code mode runs the call that was in flight when a run died again on recovery, with the same call key
- * ([CodeModeTool.CALL_KEY][dev.alessandrojcm.codemode.CodeModeTool.CALL_KEY] explains when a key is stable). A tool
+ * ([CodeModeTool.callKeyOf][dev.alessandrojcm.codemode.CodeModeTool.callKeyOf] explains when a key is stable). A tool
  * must then answer with the result it gave the first time, not just skip the effect: the program may branch on it,
  * and a different answer can make the recovered run take another path, or diverge from its journal.
  *

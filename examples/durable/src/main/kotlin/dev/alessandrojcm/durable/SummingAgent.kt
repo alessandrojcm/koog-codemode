@@ -10,9 +10,8 @@ import ai.koog.prompt.llm.LLModel
 import ai.koog.utils.io.use
 import dev.alessandrojcm.codemode.CodeModeTool
 import dev.alessandrojcm.codemode.codeModeStrategy
-import dev.alessandrojcm.codemode.durable.DurableProgramRun
+import dev.alessandrojcm.codemode.durable.DurableCodeMode
 import dev.alessandrojcm.codemode.durable.DurableStorage
-import dev.alessandrojcm.codemode.durable.ProgramRunListener
 import dev.alessandrojcm.codemode.durable.installDurableCodeMode
 import dev.alessandrojcm.codemode.jdbc.JdbcJournalStore
 import dev.alessandrojcm.codemode.jdbc.JdbcSnapshotStore
@@ -35,13 +34,11 @@ private const val SYSTEM_PROMPT =
 fun postgresStorage(
     dataSource: DataSource,
     checkpointsDir: Path,
-    snapshotEvery: Int = DurableProgramRun.DEFAULT_SNAPSHOT_EVERY,
 ): DurableStorage =
     DurableStorage(
         JdbcJournalStore(dataSource),
         JVMFilePersistenceStorageProvider(checkpointsDir),
         JdbcSnapshotStore(dataSource),
-        snapshotEvery,
     )
 
 /**
@@ -57,7 +54,8 @@ fun postgresStorage(
  * @param adder the node's `add` tool.
  * @param storage the storage every node shares.
  * @param installFeatures more features for each agent instance, such as event handlers.
- * @param programRuns told how each durable program run ended, including how much of it was recovered.
+ * @param durable more configuration of durable code mode, such as how often to take snapshots, or a listener told how
+ *   each durable program run ended, including how much of it was recovered.
  */
 class SummingAgent(
     private val executor: PromptExecutor,
@@ -65,7 +63,7 @@ class SummingAgent(
     adder: Adder,
     private val storage: DurableStorage,
     private val installFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
-    private val programRuns: ProgramRunListener = ProgramRunListener {},
+    private val durable: DurableCodeMode.Config.() -> Unit = {},
 ) {
     /** The code-mode tool, whose program calls [adder]. */
     val codeMode: CodeModeTool = CodeModeTool(listOf(adder))
@@ -86,7 +84,7 @@ class SummingAgent(
             toolRegistry = codeMode.toolRegistry,
             installFeatures = {
                 installFeatures()
-                installDurableCodeMode(storage) { onProgramRun(programRuns) }
+                installDurableCodeMode(storage, durable)
             },
         )
 

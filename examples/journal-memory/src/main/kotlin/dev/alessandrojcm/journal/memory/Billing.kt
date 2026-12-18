@@ -84,7 +84,7 @@ class ChargeTool(
         metadata: ToolCallMetadata,
     ): String {
         val callKey =
-            checkNotNull(metadata[CodeModeTool.CALL_KEY] as? String) {
+            checkNotNull(CodeModeTool.callKeyOf(metadata)) {
                 "charge runs only in a code-mode program, which gives each call a call key"
             }
         val outcome = ledger.charge(callKey, args.customer, args.cents)

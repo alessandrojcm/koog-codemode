@@ -132,7 +132,7 @@ class Payments(
 }
 
 /**
- * The one effectful transfer tool. It reads its call key from [ToolCallMetadata] under [CodeModeTool.CALL_KEY] and
+ * The one effectful transfer tool. It reads its call key from [ToolCallMetadata] with [CodeModeTool.callKeyOf] and
  * sends the transfer through [payments] at most once per key, so that a durable program run that repeats the call
  * after a crash does not send the money twice.
  *

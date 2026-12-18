@@ -103,7 +103,7 @@ public class DurableCodeMode private constructor(
          * How many results a program run delivers before it asks for the next snapshot; must be positive. A snapshot
          * may cover more (see [DurableProgramRun]).
          */
-        public var snapshotEvery: Int = DurableProgramRun.DEFAULT_SNAPSHOT_EVERY
+        public var snapshotEvery: Int = DEFAULT_SNAPSHOT_EVERY
 
         internal val listeners = mutableListOf<ProgramRunListener>()
 
@@ -198,6 +198,13 @@ public class DurableCodeMode private constructor(
 
     /** Installs [DurableCodeMode] into a graph agent. */
     public companion object Feature : AIAgentGraphFeature<Config, DurableCodeMode> {
+        /**
+         * [Config.snapshotEvery]'s default. A snapshot of a small program costs about as much as replaying a dozen
+         * results from an in-memory journal, so this keeps snapshots under a tenth of a run's cost while a recovery
+         * replays at most this many results.
+         */
+        public const val DEFAULT_SNAPSHOT_EVERY: Int = 32
+
         override val key: AIAgentStorageKey<DurableCodeMode> = createStorageKey("koog-codemode-durable")
 
         override fun createInitialConfig(agentConfig: AIAgentConfig): Config = Config()

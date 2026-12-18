@@ -56,7 +56,7 @@ import kotlin.time.Clock
  * the replay diverges from the journal ([ReplayDivergedException]): a replayed call differs from its record, or the
  * replay stalls, waiting for a result whose call the program never makes. A call that was running when a run died runs
  * again on replay: tools see the call key in their metadata (see
- * [CodeModeTool.CALL_KEY][dev.alessandrojcm.codemode.CodeModeTool.CALL_KEY]) and must dedupe on it to apply an effect
+ * [CodeModeTool.callKeyOf][dev.alessandrojcm.codemode.CodeModeTool.callKeyOf]) and must dedupe on it to apply an effect
  * only once.
  *
  * ## Snapshots
@@ -87,21 +87,14 @@ public class DurableProgramRun(
     public val runId: String,
     public val epoch: Long? = null,
     public val snapshots: SnapshotStore? = null,
-    public val snapshotEvery: Int = DEFAULT_SNAPSHOT_EVERY,
+    public val snapshotEvery: Int = DurableCodeMode.DEFAULT_SNAPSHOT_EVERY,
 ) : AbstractCoroutineContextElement(DurableProgramRun) {
     init {
         require(snapshotEvery > 0) { "snapshotEvery must be positive, was $snapshotEvery" }
     }
 
     /** The key of [DurableProgramRun] in a coroutine context. */
-    public companion object Key : CoroutineContext.Key<DurableProgramRun> {
-        /**
-         * [snapshotEvery]'s default. A snapshot of a small program costs about as much as replaying a dozen results
-         * from an in-memory journal, so this keeps snapshots under a tenth of a run's cost while a recovery replays at
-         * most this many results.
-         */
-        public const val DEFAULT_SNAPSHOT_EVERY: Int = 32
-    }
+    public companion object Key : CoroutineContext.Key<DurableProgramRun>
 }
 
 /** A durable program run this process owns, from its acquisition until it finishes. */
