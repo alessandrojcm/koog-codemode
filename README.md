@@ -49,8 +49,30 @@ val agentStrategy = strategy<String, String>("code-mode") {
 `run_code` only works inside `nodeExecuteToolsInCodeMode`; anywhere else it throws. Programs call tools as
 `await tools.<name>({ ...args })`. They get back the tool's result as a value, and a failed call is thrown as an
 `Error` carrying the message Koog would give the LLM. The program's completion value goes back to the LLM as JSON,
-followed by anything it wrote with `console.log`. `CodeModeTool(tools, timeout)` limits the program's own computing
-time, 10 seconds by default; time spent waiting for tools doesn't count.
+followed by anything it wrote with `console.log`.
+
+### Program limits
+
+`CodeModeTool(tools, limits)` bounds each program with a `CodeModeLimits`; every limit is optional, and `null` means no
+limit. A program that goes over one fails, and the LLM reads the limit's error kind, name and value, so it can rewrite
+the program.
+
+| Limit | Default | Error kind | What it bounds |
+|---|---|---|---|
+| `timeout` | 10 s | `TimeoutExceeded` | How long the program runs, counted by `clock` |
+| `clock` | `Wall` | | `Wall`: wall-clock time from the program's start. `ThreadCpu`: CPU time of the program |
+| `slice` | none | `SliceExceeded` | How long the program computes between two tool results |
+| `maxSteps` | none | `StepExceeded` | Interpreter steps: a bound on work that doesn't depend on the machine |
+| `maxHeapBytes` | none | `MemoryLimitExceeded` | The bytes the program's heap holds |
+| `maxToolCalls` | none | `ToolCallLimitExceeded` | Tool calls per program; a call past it throws without running |
+| `maxConcurrentToolCalls` | none | | Tool calls running at once; further calls wait |
+
+Under the default `Wall` clock the timeout counts **time spent waiting for tools**: a program whose tools are slow, such
+as a person answering, gets 10 seconds in total. To bound only the program's own computing, use
+`CodeModeClock.ThreadCpu`, under which waits count on the wall clock up to ten times the timeout (a 10-second timeout
+allows about 100 seconds of waiting), or set `slice` with a larger or `null` timeout. `slice` stops `while (true) {}`
+quickly, but not a loop that keeps calling tools; `maxToolCalls` bounds that. `CodeModeTool(tools, timeout)` is short
+for `CodeModeTool(tools, CodeModeLimits(timeout = timeout))`.
 
 Telling the LLM in the system prompt to do all of its work in one program for `run_code` helps.
 
@@ -172,6 +194,10 @@ its workers before any session starts.
   with `ReplayDivergedException` instead of hanging. That lasts until every journaled result is delivered, or, with
   snapshots, until the next snapshot.
 - Replayed calls run no tool, so they emit no Koog tool events or spans; the report shows them.
+- `CodeModeLimits` are not part of the program hash: a run may resume under other limits. `maxToolCalls` counts every
+  call of the run, replayed ones and those behind a snapshot included, so a resumed run can't exceed it; a refused call
+  is never journaled. Only calls that run a tool count toward `maxConcurrentToolCalls`. A replay under lower limits
+  than the run was journaled with may stop earlier than the original, or diverge from its journal.
 
 [ADR 0001](docs/adr/0001-durable-code-mode-journal-and-replay.md), [0002](docs/adr/0002-supervision-is-a-pluggable-adapter.md)
 and [0003](docs/adr/0003-snapshots-are-a-replay-accelerator.md) record the design and its trade-offs.

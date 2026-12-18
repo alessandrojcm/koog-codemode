@@ -24,7 +24,7 @@ import kotlin.time.Duration.Companion.seconds
  * Koog's own environment over [toolSet]'s tools, recording each call it runs: what the agent's environment does,
  * minus the events.
  */
-private class RecordingEnvironment(
+internal class RecordingEnvironment(
     toolSet: ToolSet,
 ) : AIAgentEnvironment {
     private val environment =

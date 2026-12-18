@@ -5,9 +5,14 @@ import ai.koog.agents.core.tools.annotations.Tool
 import ai.koog.agents.core.tools.reflect.ToolSet
 import ai.koog.agents.core.tools.validate
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineName
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicInteger
 
 /** Leaf tools returning numbers, with a validation failure on division by zero. */
 @LLMDescription("Arithmetic")
@@ -63,5 +68,31 @@ class ScopeProbe : ToolSet {
         } finally {
             hangCancelled.complete(Unit)
         }
+    }
+}
+
+/**
+ * A tool that takes real time, as a slow API or a person answering does, and counts how many of its calls overlap. It
+ * waits on [waitOn], off the test dispatcher, whose virtual time would skip the wait.
+ */
+@LLMDescription("A slow tool")
+class Sleeper(
+    private val waitOn: CoroutineDispatcher = Dispatchers.Default,
+) : ToolSet {
+    private val running = AtomicInteger()
+    val maxRunning = AtomicInteger()
+    val calls = AtomicInteger()
+
+    @LLMDescription("Waits ms milliseconds of real time, then returns ms.")
+    @Tool
+    suspend fun nap(ms: Int): Int {
+        val _ = calls.incrementAndGet()
+        val _ = maxRunning.accumulateAndGet(running.incrementAndGet(), ::maxOf)
+        try {
+            withContext(waitOn) { delay(ms.toLong()) }
+        } finally {
+            val _ = running.decrementAndGet()
+        }
+        return ms
     }
 }

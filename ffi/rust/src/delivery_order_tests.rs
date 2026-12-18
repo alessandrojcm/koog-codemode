@@ -37,7 +37,9 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::Duration;
 
-use super::{CodeModeRuntime, Determinism, ProgramOutcome, ToolCallError, ToolHost, ToolOutcome, ToolReply};
+use super::{
+    CodeModeRuntime, Determinism, ProgramOutcome, RuntimeLimits, ToolCallError, ToolHost, ToolOutcome, ToolReply,
+};
 
 const RUN_ID: &str = "run";
 
@@ -258,7 +260,8 @@ fn settle<F: Future<Output = ProgramOutcome>>(
 /// Runs `case`, releasing each of `batches` before one poll of the run, in the order given.
 fn run(case: &Case, batches: &[Vec<u64>], gated: bool, offload: bool) -> Ran {
     let host = ScriptedHost::new(case.order, gated);
-    let runtime = CodeModeRuntime::make(tool_names(), host.clone(), TIMEOUT_MS, case.determinism, offload);
+    let limits = RuntimeLimits::timeout(TIMEOUT_MS);
+    let runtime = CodeModeRuntime::make(tool_names(), host.clone(), limits, case.determinism, offload);
     let wakes = Arc::new(Wakes::default());
     let waker = Waker::from(Arc::clone(&wakes));
     let mut cx = Context::from_waker(&waker);

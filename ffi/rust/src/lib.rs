@@ -17,8 +17,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Context, Poll, Waker};
 
 use psychoscript::{
-    FixedClock, HostError, HostFunction, HostValue, Interrupted, Json, Limits, Program, ProgramOptions, RunOutcome,
-    Runtime, Snapshot, Suspender,
+    Clock, Failure, FixedClock, HostError, HostFunction, HostValue, Interrupted, Json, Limits, Program, ProgramOptions,
+    RunOutcome, Runtime, Snapshot, Suspender,
 };
 
 mod snapshots;
@@ -107,6 +107,66 @@ pub struct ProgramError {
     pub message: String,
 }
 
+/// What a run's `timeout_ms` and `slice_ms` count: psychoscript's [`Clock`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum RuntimeClock {
+    /// Wall-clock time from the run's start, time spent waiting for tool calls included.
+    Wall,
+    /// The CPU time of the threads running the program. Waiting for tool calls uses none, so waits count on the wall
+    /// clock instead, up to ten times the limit: a run with a 10 s timeout may compute for 10 s, and wait on tools for
+    /// up to about 100 s.
+    ThreadCpu,
+}
+
+/// The limits a run runs under; `None` is no limit. Each one stops the run with its own error kind. A cap on concurrent
+/// tool calls is the host's to keep: it can hold a call back before answering it.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct RuntimeLimits {
+    /// The longest a run may take, counted by `clock`; past it the run fails with `TimeoutExceeded`.
+    pub timeout_ms: Option<u64>,
+    pub clock: RuntimeClock,
+    /// The longest a run may compute without awaiting a tool call, counted by `clock` from its start or from the last
+    /// tool result it received; past it the run fails with `SliceExceeded`. It bounds each stretch, not the run.
+    pub slice_ms: Option<u64>,
+    /// The most interpreter steps a run may take, kept across a snapshot; past it the run fails with `StepExceeded`.
+    pub max_steps: Option<u64>,
+    /// The most bytes the run's heap may hold; past it the run fails with `MemoryLimitExceeded`.
+    pub max_heap_bytes: Option<u64>,
+    /// The most tool calls a run may make, counted by call id: every call the run has made, including those a durable
+    /// run replays from its journal or remakes after a snapshot. A call past it throws `ToolCallLimitExceeded` in the
+    /// program without reaching the host, so it is never journaled.
+    pub max_tool_calls: Option<u64>,
+}
+
+impl RuntimeLimits {
+    /// Only a wall-clock timeout of `timeout_ms`, which is what the tests use.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn timeout(timeout_ms: Option<u64>) -> Self {
+        Self {
+            timeout_ms,
+            clock: RuntimeClock::Wall,
+            slice_ms: None,
+            max_steps: None,
+            max_heap_bytes: None,
+            max_tool_calls: None,
+        }
+    }
+
+    fn psychoscript(&self) -> Limits {
+        Limits {
+            timeout_ms: self.timeout_ms,
+            clock: match self.clock {
+                RuntimeClock::Wall => Clock::Wall,
+                RuntimeClock::ThreadCpu => Clock::ThreadCpu,
+            },
+            slice_ms: self.slice_ms,
+            max_steps: self.max_steps,
+            max_heap_bytes: self.max_heap_bytes,
+            ..Limits::default()
+        }
+    }
+}
+
 /// A snapshot to continue a durable run from: what [`SnapshotSink::save`] was given.
 #[derive(Debug, uniffi::Record)]
 pub struct ResumePoint {
@@ -178,6 +238,7 @@ pub struct CodeModeRuntime {
     random: Option<Arc<Mutex<u64>>>,
     abort: Abort,
     sequencers: Arc<Sequencers>,
+    max_tool_calls: Option<u64>,
     /// Whether a durable run waits for a suspend to be answered, which tests polling by hand wait for.
     #[cfg(any(test, feature = "testing"))]
     suspend_pending: std::sync::atomic::AtomicBool,
@@ -185,17 +246,19 @@ pub struct CodeModeRuntime {
 
 #[uniffi::export]
 impl CodeModeRuntime {
-    /// `timeout_ms` caps a run's active time: time spent waiting for a tool call does not count. With `determinism`,
-    /// `Math.random` and `crypto` draw from its seed and `Date.now` always reads its start time; make a runtime per
-    /// run, since runs share the random stream.
+    /// Every run is bounded by `limits` (see [`RuntimeLimits`]). Under [`RuntimeClock::Wall`], `timeout_ms` is
+    /// wall-clock time from the run's start, time spent waiting for tool calls included; to bound only the program's
+    /// own computing, use [`RuntimeClock::ThreadCpu`] (waits then count up to ten times the timeout) or `slice_ms`.
+    /// The limit values must be at least 1. With `determinism`, `Math.random` and `crypto` draw from its seed and
+    /// `Date.now` always reads its start time; make a runtime per run, since runs share the random stream.
     #[uniffi::constructor]
     pub fn new(
         tool_names: Vec<String>,
         host: Arc<dyn ToolHost>,
-        timeout_ms: Option<u64>,
+        limits: RuntimeLimits,
         determinism: Option<Determinism>,
     ) -> Arc<Self> {
-        Self::make(tool_names, host, timeout_ms, determinism, true)
+        Self::make(tool_names, host, limits, determinism, true)
     }
 
     /// Compiles and runs `code`. Top-level `await` and `return` are allowed; a syntax error is a failed outcome, not
@@ -215,7 +278,7 @@ impl CodeModeRuntime {
         .await;
         match finished {
             None => aborted(),
-            Some(Ok(outcome)) => program_outcome(outcome),
+            Some(Ok(outcome)) => self.outcome(outcome),
             Some(Err(interrupted)) => failed("Interrupted", interrupted.to_string()),
         }
     }
@@ -299,27 +362,26 @@ impl CodeModeRuntime {
     fn make(
         tool_names: Vec<String>,
         host: Arc<dyn ToolHost>,
-        timeout_ms: Option<u64>,
+        limits: RuntimeLimits,
         determinism: Option<Determinism>,
         offload: bool,
     ) -> Arc<Self> {
         let sequencers = Arc::new(Sequencers::default());
         let run_sequencers = Arc::clone(&sequencers);
+        let max_calls = limits.max_tool_calls;
         let mut runtime = Runtime::make()
             // Called for each run, and again whenever psychoscript restores a run into a fresh VM.
             .globals(move |run| {
                 let sequencer = run_sequencers.of(run.id());
                 let idempotent = sequencer.lock().durable;
                 let tools = tool_names.iter().map(|name| {
-                    let function = tool_function(name.clone(), Arc::clone(&host), Arc::clone(&sequencer), idempotent);
+                    let host = Arc::clone(&host);
+                    let function = tool_function(name.clone(), host, Arc::clone(&sequencer), idempotent, max_calls);
                     (name.clone(), HostValue::from(function))
                 });
                 [("tools", HostValue::object(tools))]
             })
-            .limits(Limits {
-                timeout_ms,
-                ..Limits::default()
-            })
+            .limits(limits.psychoscript())
             .offload(offload);
         let mut random = None;
         if let Some(determinism) = determinism {
@@ -339,6 +401,7 @@ impl CodeModeRuntime {
             random,
             abort: Abort::default(),
             sequencers,
+            max_tool_calls: limits.max_tool_calls,
             #[cfg(any(test, feature = "testing"))]
             suspend_pending: std::sync::atomic::AtomicBool::new(false),
         })
@@ -350,6 +413,20 @@ impl CodeModeRuntime {
         } else {
             &self.runtime
         }
+    }
+
+    /// How a finished run ended. A refused tool call that ends the run uncaught is a `ToolCallLimitExceeded`, as it is
+    /// thrown. psychoscript 0.10.2 keeps a host failure's kind only while the run never left the VM it started in: in a
+    /// run resumed from a snapshot it ends the run as an `ExecutionFailure`, so the refusal's message tells it instead.
+    fn outcome(&self, outcome: psychoscript::Outcome) -> ProgramOutcome {
+        let mut outcome = program_outcome(outcome);
+        if let (Some(max), Some(error)) = (self.max_tool_calls, outcome.error.as_mut()) {
+            let refused = format!("Error: {}", refusal(max));
+            if error.kind == "ExecutionFailure" && error.message.starts_with(&refused) {
+                error.kind = TOOL_CALL_LIMIT_EXCEEDED.to_owned();
+            }
+        }
+        outcome
     }
 
     fn random_state(&self) -> Option<u64> {
@@ -475,7 +552,7 @@ impl DurableRun<'_> {
                     self.program = None;
                     self.suspending = None;
                     match finished {
-                        Ok(RunOutcome::Done(outcome)) => return Poll::Ready((program_outcome(outcome), None)),
+                        Ok(RunOutcome::Done(outcome)) => return Poll::Ready((self.owner.outcome(outcome), None)),
                         Ok(RunOutcome::Suspended(suspended)) => {
                             if let Err(error) = self.save_and_resume(&suspended.state) {
                                 return Poll::Ready((failed("ExecutionFailure", error), None));
@@ -570,13 +647,30 @@ fn diverged(divergence: Divergence) -> (ProgramOutcome, Option<Divergence>) {
 
 /// An async host function: the program gets a promise, so independent calls run concurrently under `Promise.all`.
 /// `idempotent` lets a run be suspended while calls to it are in flight; the resumed run makes them again.
-fn tool_function(name: String, host: Arc<dyn ToolHost>, sequencer: Arc<Sequencer>, idempotent: bool) -> HostFunction {
+///
+/// A call whose call id is `max_calls` or more, the run's call past its `max_calls`th, throws `ToolCallLimitExceeded`
+/// without reaching the host. The call id counts every host call the run made, kept across a snapshot and the same in
+/// a replay, so the same calls are refused every time the run is replayed. The refusal settles on the call's first
+/// poll, which psychoscript makes when the call is made, so it reaches the program at the same point each time.
+fn tool_function(
+    name: String,
+    host: Arc<dyn ToolHost>,
+    sequencer: Arc<Sequencer>,
+    idempotent: bool,
+    max_calls: Option<u64>,
+) -> HostFunction {
     let function = HostFunction::new_async(move |args, call| {
         let name = name.clone();
         let host = Arc::clone(&host);
         let sequencer = Arc::clone(&sequencer);
         let call_key = call.key();
         async move {
+            if let Some(max) = max_calls {
+                if call_id(&call_key) >= max {
+                    let message = format!("{} tools.{name} was not called.", refusal(max));
+                    return Err(Failure::new(TOOL_CALL_LIMIT_EXCEEDED, message).into());
+                }
+            }
             let args_json = match args.first().map(HostValue::to_json) {
                 None | Some(Some(Json::Null)) => "{}".to_owned(),
                 Some(Some(object @ Json::Object(_))) => object.to_string(),
@@ -610,6 +704,24 @@ fn tool_function(name: String, host: Arc<dyn ToolHost>, sequencer: Arc<Sequencer
     } else {
         function
     }
+}
+
+/// The diagnostic kind of a tool call refused by [`RuntimeLimits::max_tool_calls`].
+const TOOL_CALL_LIMIT_EXCEEDED: &str = "ToolCallLimitExceeded";
+
+/// How the message of a tool call refused by [`RuntimeLimits::max_tool_calls`] starts.
+fn refusal(max: u64) -> String {
+    format!("The program made more than {max} tool calls;")
+}
+
+/// The call id in a call key, `<runId>:<callId>`: the run id may hold colons, the call id never does. A key in another
+/// shape counts as past any limit, so that a change to psychoscript's keys refuses calls loudly rather than letting them
+/// all through.
+fn call_id(call_key: &str) -> u64 {
+    call_key
+        .rsplit_once(':')
+        .and_then(|(_, id)| id.parse().ok())
+        .unwrap_or(u64::MAX)
 }
 
 /// Releases a run's results in `seq` order.
@@ -864,3 +976,15 @@ mod delivery_order_tests;
 
 #[cfg(test)]
 mod durable_tests;
+
+#[cfg(test)]
+mod call_id_tests {
+    use super::call_id;
+
+    #[test]
+    fn the_call_id_is_after_the_last_colon_of_the_key() {
+        assert_eq!(call_id("run:0"), 0);
+        assert_eq!(call_id("session:tool-call:41"), 41);
+        assert_eq!(call_id("no call id"), u64::MAX);
+    }
+}
