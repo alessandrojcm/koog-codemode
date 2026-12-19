@@ -8,12 +8,11 @@ import ai.koog.agents.core.agent.entity.AIAgentGraphStrategy
 import ai.koog.agents.core.tools.ToolRegistry
 import ai.koog.prompt.dsl.prompt
 import ai.koog.prompt.executor.model.PromptExecutor
-import ai.koog.prompt.llm.LLModel
-import ai.koog.prompt.params.LLMParams
 import dev.alessandrojcm.codemode.CodeModeLimits
 import dev.alessandrojcm.codemode.CodeModeTool
 import dev.alessandrojcm.codemode.ProgramInput
 import dev.alessandrojcm.codemode.codeModeStrategy
+import dev.alessandrojcm.examples.support.GoModel
 
 /**
  * Enough iterations for the tool-calling path to analyse a long document: each sentence needs a round trip, and a
@@ -68,12 +67,6 @@ fun toneCodeModeTool(
     limits: CodeModeLimits = CodeModeLimits(),
 ): CodeModeTool = CodeModeTool(tools.asTools(), limits, inputs = listOf(SENTENCES))
 
-/** The model an agent calls, with the parameters of its requests. */
-class LlmSetup(
-    val model: LLModel,
-    val params: LLMParams,
-)
-
 /**
  * The tone agent in [mode], calling [llm]; keep its temperature low so the fan-out plan is deterministic. [toneTools]
  * are the tools it runs.
@@ -82,7 +75,7 @@ fun toneAgent(
     promptExecutor: PromptExecutor,
     mode: ToneMode = ToneMode.TOOL_CALLING,
     toneTools: ToneTools = ToneTools(),
-    llm: LlmSetup = LIVE_LLM,
+    llm: GoModel = LIVE_LLM,
     installFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
 ): GraphAIAgent<String, String> =
     when (mode) {
@@ -100,7 +93,7 @@ fun toneCodeModeAgent(
     promptExecutor: PromptExecutor,
     toneTools: ToneTools = ToneTools(),
     limits: CodeModeLimits = CodeModeLimits(),
-    llm: LlmSetup = LIVE_LLM,
+    llm: GoModel = LIVE_LLM,
     installFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
 ): GraphAIAgent<String, String> {
     val codeMode = toneCodeModeTool(toneTools, limits)
@@ -111,7 +104,7 @@ fun toneCodeModeAgent(
 private fun agent(
     promptExecutor: PromptExecutor,
     mode: ToneMode,
-    llm: LlmSetup,
+    llm: GoModel,
     graph: Pair<AIAgentGraphStrategy<String, String>, ToolRegistry>,
     installFeatures: GraphAIAgent.FeatureContext.() -> Unit,
 ): GraphAIAgent<String, String> {

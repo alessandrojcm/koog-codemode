@@ -4,10 +4,6 @@ import ai.koog.agents.features.eventHandler.feature.handleEvents
 import ai.koog.agents.snapshot.providers.InMemoryPersistenceStorageProvider
 import ai.koog.agents.testing.tools.getMockExecutor
 import ai.koog.prompt.executor.model.PromptExecutor
-import ai.koog.prompt.llm.LLMCapability
-import ai.koog.prompt.llm.LLMProvider
-import ai.koog.prompt.llm.LLModel
-import ai.koog.prompt.params.LLMParams
 import ai.koog.utils.io.use
 import dev.alessandrojcm.codemode.ProgramFailureException
 import dev.alessandrojcm.codemode.ProgramFailureKind
@@ -27,50 +23,11 @@ import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
-private const val TRANSFER_REQUEST = "Send 25 euros to Alice for concert tickets."
-private val TRANSFER = ClassifiedBankRequest(RequestType.Transfer, "Send 25 EUR to Alice for concert tickets")
-private const val TRANSFER_ANSWER = "Sent €25.00 to Alice Smith for concert tickets. Task completed successfully."
-
-private const val ANALYSIS_REQUEST = "How much have I spent on restaurants this month?"
-private val ANALYSIS = ClassifiedBankRequest(RequestType.Analytics, "Total Food & Dining spending in May 2025")
-private const val ANALYSIS_ANSWER = "You spent $517.64 on restaurants this month. Task completed successfully."
-
 private const val SESSION = "session-1"
 private const val RUN_CODE_CALL_ID = "call-1"
 
 /** A durable program run's id: the session id, then the id of the `run_code` call. */
 private const val RUN_ID = "$SESSION:$RUN_CODE_CALL_ID"
-
-/** What a model would write for [TRANSFER]: resolve the recipient from the contacts, then send once. */
-private val TRANSFER_PROGRAM =
-    """
-    const contacts = (await tools.getContacts({ userId: 123 })).split("\n")
-    const matches = contacts.filter((line) => line.includes("Alice"))
-    if (matches.length !== 1) return { candidates: matches }
-    const recipientId = Number(matches[0].split(":")[0])
-    return await tools.sendMoney({
-      senderId: 123, amount: 25, recipientId, purpose: "Concert tickets", confirmed: true,
-    })
-    """.trimIndent()
-
-/** What a model would write for [ANALYSIS]: one fetch, then the aggregation over all the rows in the program. */
-private val ANALYSIS_PROGRAM =
-    """
-    const txns = await tools.getTransactions({
-      userId: 123, category: "Food & Dining", startDate: "2025-05-01", endDate: "2025-05-31",
-    })
-    const total = txns.reduce((sum, t) => sum + t.amount, 0)
-    const largest = txns.reduce((a, b) => (b.amount > a.amount ? b : a))
-    return { count: txns.length, total: total.toFixed(2), largest: largest.merchant }
-    """.trimIndent()
-
-private val model =
-    LLModel(
-        provider = LLMProvider.OpenAI,
-        id = "mock",
-        capabilities = listOf(LLMCapability.Completion, LLMCapability.Tools),
-        contextLength = 100_000,
-    )
 
 /**
  * An LLM that classifies the request as [classified], answers the routed subgraph's [task] with a call of its
@@ -87,8 +44,7 @@ private fun mockLLM(
     answer: String,
 ): PromptExecutor =
     getMockExecutor {
-        val json = """{"requestType":"${classified.requestType}","userRequest":"${classified.userRequest}"}"""
-        mockLLMAnswer(json) onRequestContains "requestType"
+        mockLLMAnswer(classification(classified)) onRequestContains "requestType"
         val codeModeTool = if (classified.requestType == RequestType.Transfer) TRANSFER_CODE else ANALYSIS_CODE
         mockLLMProgram(program, RUN_CODE_CALL_ID, codeModeTool) onRequestEquals task
         mockLLMAnswer(answer) onRequestContains outputMarker
@@ -107,7 +63,7 @@ class BankingAgentTest {
             val toolsStarted = ConcurrentLinkedQueue<String>()
 
             val result =
-                bankingAgent(transferLLM(), model, payments = payments) {
+                bankingAgent(transferLLM(), mockLLM, payments = payments) {
                     handleEvents {
                         onLLMCallStarting { event -> toolsOffered += event.tools.map { it.name } }
                         onToolCallStarting { toolsStarted += it.toolName }
@@ -134,7 +90,7 @@ class BankingAgentTest {
                 mockLLM(ANALYSIS, analysisTask(ANALYSIS), ANALYSIS_PROGRAM, "517.64", ANALYSIS_ANSWER)
 
             val result =
-                bankingAgent(llm, model) {
+                bankingAgent(llm, mockLLM) {
                     handleEvents {
                         onToolCallStarting { toolsStarted += it.toolName }
                         onToolCallCompleted { toolResults += it.toolName to it.toolResult?.toString().orEmpty() }
@@ -158,7 +114,7 @@ class BankingAgentTest {
             val llm = mockLLM(ANALYSIS, analysisTask(ANALYSIS), program, "Invalid category", "Sorry.")
 
             val result =
-                bankingAgent(llm, model) {
+                bankingAgent(llm, mockLLM) {
                     handleEvents {
                         onToolCallCompleted { completed += it.toolName }
                         onToolCallFailed { failed += it.toolName to it.error }
@@ -187,7 +143,7 @@ class BankingAgentTest {
             val llm = mockLLM(ANALYSIS, analysisTask(ANALYSIS), program, "is not a function", "Sorry.")
 
             val result =
-                bankingAgent(llm, model, payments = payments) {
+                bankingAgent(llm, mockLLM, payments = payments) {
                     handleEvents { onToolCallFailed { failed += it.error } }
                 }.use { it.run(ANALYSIS_REQUEST) }
 
@@ -204,7 +160,7 @@ class BankingAgentTest {
     @Test
     fun `the live-run path runs the demo transfer end to end`() =
         runTest {
-            val answers = runDemo(transferLLM(), model, LLMParams(temperature = 0.0), demoPrompts.take(1))
+            val answers = runDemo(transferLLM(), mockLLM, demoPrompts.take(1))
 
             assertEquals(listOf(TRANSFER_ANSWER), answers)
         }
@@ -220,8 +176,7 @@ class BankingAgentTest {
             val banking =
                 DurableBanking(
                     executor = transferLLM(),
-                    model = model,
-                    params = LLMParams(temperature = 0.0),
+                    llm = mockLLM,
                     payments = payments,
                     durability =
                         BankingDurability(

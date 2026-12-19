@@ -3,9 +3,10 @@ import org.jetbrains.kotlin.gradle.ExperimentalKotlinGradlePluginApi
 import org.jetbrains.kotlin.gradle.dsl.ReturnValueCheckerMode
 
 // An example: Koog's Banking notebook, ported to code mode. A routing graph classifies the request and sends it to a
-// transfers subgraph or a transaction-analysis subgraph; both do their tool-heavy work as one `run_code` program. The
-// transfers subgraph is durable: DurableCodeMode journals each program run, and the send-money tool dedupes on its call
-// key so a transfer never runs twice across a crash.
+// transfers subgraph or a transaction-analysis subgraph. In code mode (the default) each subgraph does its tool-heavy
+// work as one program; with plain tool calling, as in the notebook, the LLM calls the leaf tools itself, and `compare`
+// runs the demo both ways. In code mode the transfers subgraph is durable: DurableCodeMode journals each program run,
+// and the send-money tool dedupes on its call key so a transfer never runs twice across a crash.
 plugins {
     kotlin("jvm")
     kotlin("plugin.serialization")
@@ -52,6 +53,14 @@ application {
 }
 
 tasks.named<JavaExec>("run") {
+    jvmArgs(codeModeJvmArgs)
+}
+
+tasks.register<JavaExec>("compare") {
+    description = "Runs the banking demo with and without code mode against OpenCode Go and compares the runs"
+    group = ApplicationPlugin.APPLICATION_GROUP
+    classpath = sourceSets.main.get().runtimeClasspath
+    mainClass = "dev.alessandrojcm.banking.compare.CompareKt"
     jvmArgs(codeModeJvmArgs)
 }
 

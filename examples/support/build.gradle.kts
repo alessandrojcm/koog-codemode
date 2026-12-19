@@ -2,7 +2,7 @@ import dev.detekt.gradle.Detekt
 import org.jetbrains.kotlin.gradle.ExperimentalKotlinGradlePluginApi
 import org.jetbrains.kotlin.gradle.dsl.ReturnValueCheckerMode
 
-// What the examples share: OpenCode Go as the LLM for their live runs.
+// What the examples share: OpenCode Go as the LLM for their live runs, and measuring runs to compare modes.
 plugins {
     kotlin("jvm")
     id("dev.detekt")
@@ -25,6 +25,8 @@ kotlin {
 dependencies {
     // The OpenAI client (OpenCode Go speaks Chat Completions); its executor and model types are in this API.
     api(libs.koog.agents)
+    // CodeModeTool's default name, for RunStats to tell programs from the tools they call.
+    implementation(project(":"))
 }
 
 detekt {

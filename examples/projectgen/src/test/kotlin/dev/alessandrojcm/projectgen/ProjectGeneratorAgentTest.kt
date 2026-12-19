@@ -131,7 +131,7 @@ class ProjectGeneratorAgentTest {
         runTest {
             val log = ConcurrentLinkedQueue<String>()
 
-            val answer = generateProject(Llm(projectLLM(), model, LLMParams()), root, REQUEST, SESSION, log::add)
+            val answer = generateProject(Llm(projectLLM(), model, LLMParams()), root, REQUEST, log::add)
 
             assertEquals(ANSWER, answer)
             assertEquals("# hello\n", root.resolve("README.md").readText())
@@ -166,10 +166,9 @@ class ProjectGeneratorAgentTest {
                 ProjectGeneratorAgent(
                     Llm(projectLLM(), model, LLMParams()),
                     root,
-                    ProjectStorage(effects = idempotency),
+                    ProjectStorage(effects = idempotency, programRuns = { reports += it }),
                     onEffect = onEffect,
                     installFeatures = { handleEvents { onLLMCallStarting { val _ = llmCalls.incrementAndGet() } } },
-                    programRuns = { reports += it },
                 )
 
             val answer = LocalSupervisor(scope = backgroundScope).run(agent.supervised, SESSION, REQUEST)

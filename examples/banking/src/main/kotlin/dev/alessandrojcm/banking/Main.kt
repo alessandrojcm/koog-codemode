@@ -2,10 +2,12 @@ package dev.alessandrojcm.banking
 
 import ai.koog.agents.features.eventHandler.feature.handleEvents
 import ai.koog.prompt.executor.model.PromptExecutor
-import ai.koog.prompt.llm.LLModel
-import ai.koog.prompt.params.LLMParams
 import ai.koog.utils.io.use
+import dev.alessandrojcm.examples.support.GoModel
 import dev.alessandrojcm.examples.support.OpenCodeGo
+
+/** Runs the agent in [BankingMode.TOOL_CALLING] instead of [BankingMode.CODE_MODE]. */
+private const val TOOL_CALLING_FLAG = "--tool-calling"
 
 /** The notebook's transfer and analysis prompts, run through the routing graph. */
 internal val demoPrompts: List<String> =
@@ -14,27 +16,34 @@ internal val demoPrompts: List<String> =
         "How much have I spent on restaurants this month?",
     )
 
-/** Runs the banking agent against OpenCode Go on the request in [args], or on [demoPrompts]. */
+/**
+ * Runs the banking agent against OpenCode Go on the request in [args], or on [demoPrompts]: in code mode, or with plain
+ * tool calling when the first argument is `--tool-calling`.
+ */
 suspend fun main(args: Array<String>) {
-    val prompts = args.joinToString(" ").takeIf { it.isNotBlank() }?.let(::listOf) ?: demoPrompts
+    val mode = if (args.firstOrNull() == TOOL_CALLING_FLAG) BankingMode.TOOL_CALLING else BankingMode.CODE_MODE
+    val request = args.drop(if (mode == BankingMode.TOOL_CALLING) 1 else 0).joinToString(" ")
+    val prompts = request.takeIf { it.isNotBlank() }?.let(::listOf) ?: demoPrompts
     OpenCodeGo.executor(OpenCodeGo.apiKey()).use { executor ->
-        runDemo(executor, OpenCodeGo.hy4Flash, OpenCodeGo.defaultReasoningParams, prompts)
+        val llm = OpenCodeGo.live(OpenCodeGo.hy4Flash)
+        runDemo(executor, llm, prompts, mode)
     }
 }
 
 /**
- * Runs each of [prompts] through one banking agent, printing every tool call (the `run_code` call, whose arguments are
- * the program, and the calls its program makes), the transfers applied, and the answers. Returns the answers.
+ * Runs each of [prompts] through one banking agent in [mode], printing every tool call (in code mode, the code-mode
+ * tool's call, whose arguments are the program, and the calls its program makes), the transfers applied, and the
+ * answers. Returns the answers.
  */
 internal suspend fun runDemo(
     executor: PromptExecutor,
-    model: LLModel,
-    params: LLMParams,
+    llm: GoModel,
     prompts: List<String>,
+    mode: BankingMode = BankingMode.CODE_MODE,
 ): List<String> {
     val payments = Payments()
     val agent =
-        bankingAgent(executor, model, params, payments) {
+        bankingAgent(executor, llm, payments, mode) {
             handleEvents {
                 onLLMCallCompleted { println("LLM call completed (${it.response?.parts?.size ?: 0} parts)") }
                 onToolCallStarting { println("Tool called: ${it.toolName}, args=${it.toolArgs}") }

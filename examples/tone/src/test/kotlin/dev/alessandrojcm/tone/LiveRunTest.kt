@@ -53,7 +53,7 @@ class LiveRunTest {
         runTest {
             val codeMode = measuredRun(fanOutExecutor(DEMO_DOCUMENT, DEMO_ANSWER), DEMO_DOCUMENT, ToneMode.CODE_MODE)
 
-            assertTrue(reports(codeMode.answer, summarize(DEMO_DOCUMENT)))
+            assertTrue(reports(codeMode.outcome.answer, summarize(DEMO_DOCUMENT)))
             assertEquals(2, codeMode.stats.llmCallCount)
             assertEquals(1, codeMode.stats.llmToolCallCount)
             assertEquals(1, codeMode.stats.programCount)

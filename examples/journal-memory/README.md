@@ -10,6 +10,7 @@ for what the journal guarantees and how to wire it.
   attempt builds a fresh agent instance on the same `InMemoryDurability` stores.
 - `ChargeTool` and `Ledger`: the `charge` tool passes each call's call key (`CodeModeTool.callKeyOf`) to the ledger as
   its idempotency key, as you would to a payment provider.
+- `BillingMode`: durable code mode, or plain tool calling for the comparison (see [Without code mode](#without-code-mode)).
 - `Scenario.kt`: the invoices, the mock LLM's program, and the crash, an `Error` thrown from the tool (Koog turns a
   tool's `Exception` into a result for the LLM instead of failing the run).
 
@@ -42,6 +43,21 @@ replayed from the journal, with the same outcome. The crash waits for that snaps
 a resume from it; a real crash doesn't wait, and the recovery then replays more of the journal.
 
 `BillingAgentTest` checks both runs below with the mock LLM.
+
+## Without code mode
+
+`BillingMode.TOOL_CALLING` bills the same invoices as a plain Koog agent: the LLM calls `charge` itself, once per
+invoice, with no journal and no checkpoint. A plain tool call carries no call key, so `ChargeTool(keyed = false)` gives
+each one a key of its own (a keyed `ChargeTool`, the default, refuses a call without one). The same crash and the same
+`LocalSupervisor` then start the conversation over, and the ledger charges the first four customers a second time.
+
+```sh
+mise run journal-memory --tool-calling   # mock LLM
+mise run journal-memory:compare          # both modes against OpenCode Go
+```
+
+The comparison audits the ledger after each run (`LedgerAudit`): a run is correct only if every invoice was charged
+exactly once, and the answer names anyone charged twice.
 
 ## What in-memory durability buys you
 

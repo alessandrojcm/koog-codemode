@@ -5,16 +5,22 @@ import ai.koog.utils.io.use
 import dev.alessandrojcm.codemode.CodeModeTool
 import dev.alessandrojcm.examples.support.OpenCodeGo
 
-/** Koog's example's default topic, which the canned search results cover. */
-private const val DEFAULT_TOPIC = "the history of artificial intelligence"
+/** Runs the research subgraph in [ResearchMode.TOOL_CALLING] instead of [ResearchMode.CODE_MODE]. */
+private const val TOOL_CALLING_FLAG = "--tool-calling"
 
 suspend fun main(args: Array<String>) {
-    val topic = args.joinToString(" ").ifBlank { DEFAULT_TOPIC }
-    println("Start research on a provided topic: '$topic'")
+    val mode = if (args.firstOrNull() == TOOL_CALLING_FLAG) ResearchMode.TOOL_CALLING else ResearchMode.CODE_MODE
+    val topic =
+        args
+            .drop(if (mode == ResearchMode.TOOL_CALLING) 1 else 0)
+            .joinToString(" ")
+            .ifBlank { DEFAULT_TOPIC }
+    println("Start research on a provided topic: '$topic' ($mode)")
 
+    val llm = OpenCodeGo.live(OpenCodeGo.hy4Flash)
     OpenCodeGo.executor(OpenCodeGo.apiKey()).use { executor ->
         val agent =
-            researchAssistant(executor, OpenCodeGo.hy4Flash, OpenCodeGo.defaultReasoningParams) {
+            researchAssistant(executor, llm, mode) {
                 handleEvents {
                     onSubgraphExecutionStarting { println("== Subgraph ${it.subgraph.name}") }
                     onLLMCallStarting { println("LLM call, offered tools: ${it.tools.map { tool -> tool.name }}") }

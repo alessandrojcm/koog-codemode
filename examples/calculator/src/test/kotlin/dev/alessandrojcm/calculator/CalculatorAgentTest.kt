@@ -62,7 +62,7 @@ class CalculatorAgentTest {
             val toolResults = mutableListOf<String>()
 
             val result =
-                calculatorAgent(executor, OpenCodeGo.deepSeekV41Flash) {
+                calculatorAgent(executor, OpenCodeGo.deepSeekV41Flash.model) {
                     handleEvents {
                         onToolCallCompleted { toolResults += checkNotNull(it.toolResult).toString() }
                     }
@@ -81,7 +81,11 @@ class CalculatorAgentTest {
             val toolResults = ConcurrentLinkedQueue<Pair<String, String>>()
 
             val result =
-                calculatorAgent(codeModeExecutor(), OpenCodeGo.deepSeekV41Flash, mode = CalculatorMode.CODE_MODE) {
+                calculatorAgent(
+                    codeModeExecutor(),
+                    OpenCodeGo.deepSeekV41Flash.model,
+                    mode = CalculatorMode.CODE_MODE,
+                ) {
                     handleEvents {
                         onLLMCallStarting { event -> toolsOffered += event.tools.map { it.name } }
                         onToolCallStarting { toolsStarted += it.toolName }

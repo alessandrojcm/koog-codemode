@@ -2,7 +2,8 @@ import dev.detekt.gradle.Detekt
 import org.jetbrains.kotlin.gradle.ExperimentalKotlinGradlePluginApi
 import org.jetbrains.kotlin.gradle.dsl.ReturnValueCheckerMode
 
-// An example: a port of Koog's Guesser notebook that runs in code mode, so the whole binary search is one program.
+// An example: a port of Koog's Guesser notebook. The agent either asks its yes/no questions itself, one per LLM round
+// trip as the notebook does, or, in code mode (the default), writes the whole binary search as one program.
 plugins {
     kotlin("jvm")
     id("dev.detekt")
@@ -44,6 +45,14 @@ application {
 }
 
 tasks.named<JavaExec>("run") {
+    jvmArgs(codeModeJvmArgs)
+}
+
+tasks.register<JavaExec>("compare") {
+    description = "Guesses a scripted number with and without code mode against OpenCode Go and compares the runs"
+    group = ApplicationPlugin.APPLICATION_GROUP
+    classpath = sourceSets.main.get().runtimeClasspath
+    mainClass = "dev.alessandrojcm.guesser.compare.CompareKt"
     jvmArgs(codeModeJvmArgs)
 }
 
