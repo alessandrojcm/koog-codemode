@@ -1,0 +1,71 @@
+# Publishes the library, its adapters and the native library to this repository's GitHub Packages Maven registry when
+# a v* tag is pushed: tag v0.2.0 publishes version 0.2.0. The native library is built on one runner per platform and
+# bundled into one koog-codemode-ffi JAR.
+#
+# Linux libraries are built on Ubuntu 24.04, so that they load on any glibc that old or newer.
+name: Publish
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  # The platforms other than the publishing runner's own (linux-x86_64), each uploaded as <platform>/<library>.
+  native:
+    name: Native library (${{ matrix.platform }})
+    strategy:
+      matrix:
+        include:
+          - platform: linux-aarch64
+            runner: ubuntu-24.04-arm
+          - platform: macos-aarch64
+            runner: macos-latest
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+      - run: gradle --quiet :ffi:bundleNativeLibrary
+      - uses: actions/upload-artifact@v7
+        with:
+          name: native-${{ matrix.platform }}
+          path: ffi/build/generated/native-resources/dev/alessandrojcm/codemode/ffi/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish to GitHub Packages
+    needs: native
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    env:
+      PLATFORMS: linux-aarch64 linux-x86_64 macos-aarch64
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: native-*
+          path: native
+          merge-multiple: true
+      - name: Check that the ffi JAR carries every platform's library
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          gradle --quiet :ffi:jar -Pversion="$version" -PnativeLibraries=native
+          found=$(unzip -Z1 "ffi/build/libs/ffi-$version.jar" \
+            | sed -n 's|^dev/alessandrojcm/codemode/ffi/\([^/]*\)/[^/]*koog_codemode[^/]*$|\1|p' | sort | xargs)
+          if [ "$found" != "$PLATFORMS" ]; then
+            echo "The ffi JAR has libraries for '$found', not '$PLATFORMS'" >&2
+            exit 1
+          fi
+      - name: Publish
+        env:
+          ORG_GRADLE_PROJECT_GitHubPackagesUsername: ${{ github.actor }}
+          ORG_GRADLE_PROJECT_GitHubPackagesPassword: ${{ secrets.GITHUB_TOKEN }}
+        run: gradle --quiet publish -Pversion="${GITHUB_REF_NAME#v}" -PnativeLibraries=native

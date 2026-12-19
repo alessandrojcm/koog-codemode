@@ -9,10 +9,10 @@ plugins {
     id("dev.detekt")
     id("org.jetbrains.dokka")
     `java-library`
+    `maven-publish`
 }
 
 group = "dev.alessandrojcm"
-version = "0.1.0"
 
 kotlin {
     jvmToolchain(27)
