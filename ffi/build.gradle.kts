@@ -92,10 +92,14 @@ fun registerCargoTest(
                 "Runs the native library's tests"
             }
         workingDir = crateDir.asFile
+        // `--bins` too, though uniffi-bindgen has no tests: with the binary's test target among the units, cargo compiles
+        // the dependencies as cargoBuild did and reuses them. With `--lib` alone the test binary is their only user, so
+        // under the release profile's LTO cargo compiles them all again, as bitcode only.
         commandLine(
             "cargo",
             "test",
             "--lib",
+            "--bins",
             "--quiet",
             "--release",
             "--locked",
