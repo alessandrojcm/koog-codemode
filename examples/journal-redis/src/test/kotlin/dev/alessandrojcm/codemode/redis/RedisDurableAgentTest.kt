@@ -103,8 +103,11 @@ class RedisDurableAgentTest {
             val second = Node("second-process") { steps }
             val answer = LocalSupervisor(scope = backgroundScope).run(second.agent.supervised, session, QUESTION)
 
-            assertEquals(ANSWER, answer)
-            assertEquals(listOf("a", "b", "c", "c", "d"), steps.calls)
+            // CI once saw the mock LLM's "unexpected request" here: a program run failed at c with an "Unexpected
+            // callback error", which the reports show only if they are printed with the failure.
+            val seen = "steps ${steps.calls}, program runs ${reports.toList()}"
+            assertEquals(ANSWER, answer, seen)
+            assertEquals(listOf("a", "b", "c", "c", "d"), steps.calls, seen)
             val journal = checkNotNull(second.journal.read(runId))
             assertEquals(2, journal.epoch, "the new process took the journal's next epoch")
             assertEquals("""{"type":"success","value":"abcd"}""", journal.programResultJson)
