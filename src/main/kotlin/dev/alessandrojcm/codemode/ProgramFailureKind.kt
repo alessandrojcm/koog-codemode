@@ -53,7 +53,10 @@ public value class ProgramFailureKind(
         /** The program held more live strings than psychoscript allows. */
         public val STRING_LIMIT_EXCEEDED: ProgramFailureKind = ProgramFailureKind("StringLimitExceeded")
 
-        /** The program made more tool calls than [CodeModeLimits.maxToolCalls] and didn't catch the refusal. */
+        /**
+         * The program made more tool calls than [CodeModeLimits.maxToolCalls] and didn't catch the refusal. A refusal
+         * that leaves a `for…of` loop or a `finally` ends the program as an [EXECUTION_FAILURE] instead.
+         */
         public val TOOL_CALL_LIMIT_EXCEEDED: ProgramFailureKind = ProgramFailureKind("ToolCallLimitExceeded")
 
         /** A host call interrupted the program instead of letting it end. */

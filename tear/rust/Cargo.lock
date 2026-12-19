@@ -1055,9 +1055,9 @@ dependencies = [
 
 [[package]]
 name = "psychoscript"
-version = "0.10.2"
+version = "0.10.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d71a60a278c35e4495dcdb6957a9ee781a841c0d64733094a92e1cafd49c8755"
+checksum = "a278b77727f4f0e586fc25b04ef6d91a8867b9b190711a82435a07f305f3a090"
 dependencies = [
  "hashbrown",
  "icu_locale_core",

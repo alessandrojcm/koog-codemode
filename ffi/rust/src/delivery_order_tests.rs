@@ -12,7 +12,7 @@
 //! - Part 2: for a fixed delivery order, every way of splitting it into consecutive poll batches gives the same
 //!   observable trace: the value, the logs and the calls the host saw, in order.
 //!
-//! What a poll does, in psychoscript 0.10.2. `execute` drives `Runtime::execute_async` with `ProgramOptions::run_id`,
+//! What a poll does, in psychoscript 0.10.3. `execute` drives `Runtime::execute_async` with `ProgramOptions::run_id`,
 //! that is `Program::run_async`. Results leave their futures only in `Tasks::poll_ready`, which polls the futures woken
 //! since its last call in wake order and returns the finished ones, in that order, for the inbox. Within one poll of the
 //! run, `Program::poll_run` calls it at the top of each pass of its loop, and loops again while a task is ready, so a

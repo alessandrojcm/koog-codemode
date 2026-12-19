@@ -31,7 +31,7 @@ testing = []
 [dependencies]
 async-trait = "0.1"
 # `compiler` parses source at run time; leaving out `locale` drops the ICU4X data, which a calculator does not need.
-psychoscript = { version = "0.10.2", default-features = false, features = ["compiler", "preserve-order"] }
+psychoscript = { version = "0.10.3", default-features = false, features = ["compiler", "preserve-order"] }
 serde_json = "1"
 thiserror = "2"
 uniffi = { version = "0.33", default-features = false }

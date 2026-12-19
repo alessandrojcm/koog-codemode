@@ -210,6 +210,6 @@ mod tests {
 
     #[test]
     fn the_build_is_psychoscripts() {
-        assert!(build_id().starts_with("0.10.2+"), "{}", build_id());
+        assert!(build_id().starts_with("0.10.3+"), "{}", build_id());
     }
 }
