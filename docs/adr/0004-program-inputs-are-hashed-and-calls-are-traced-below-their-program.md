@@ -56,5 +56,8 @@ of the code-mode call in Koog's events and spans, tied to it only by a run id th
 ## Consequences
 
 - An agent that wants nested spans installs `CodeModeTracing` (or `DurableCodeMode`).
-- Programs' calls skip an environment that a feature installed after `CodeModeTracing` replaces.
+- Programs' calls would skip an environment that a feature installed after `CodeModeTracing` replaces, so an agent
+  run where a feature installed after it intercepts the environment's creation fails as it starts, with a
+  `CodeModeSetupException`. Koog doesn't publish the install order; the check reads it from Koog's pipeline by
+  reflection.
 - Replayed calls still emit no events or spans; `ProgramRunReport` remains how a recovery is observed.

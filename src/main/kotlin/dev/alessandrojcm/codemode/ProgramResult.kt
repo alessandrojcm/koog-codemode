@@ -200,7 +200,7 @@ private fun parseJsonOrText(text: String): JsonElement =
     }
 
 internal fun ProgramResult.toJson(): JsonElement =
-    programResultJson.encodeToJsonElement(ProgramResult.serializer(), this)
+    programResultJson.encodeToJsonElement(serializer<ProgramResult>(), this)
 
 /**
  * The [ProgramResult] of this code-mode call, failed or not, or `null` if this is another tool's result, or a code-mode

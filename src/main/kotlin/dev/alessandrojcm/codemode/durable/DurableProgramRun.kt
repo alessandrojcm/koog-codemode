@@ -28,6 +28,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import kotlinx.serialization.serializer
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
@@ -339,7 +340,7 @@ internal fun decodeOutput(
     output: String,
 ): ProgramResult =
     try {
-        programResultJson.decodeFromString(ProgramResult.serializer(), output)
+        programResultJson.decodeFromString(serializer<ProgramResult>(), output)
     } catch (e: IllegalArgumentException) {
         throw IllegalStateException(
             "Program run $runId's recorded output is not a program result as JSON; it may have been " +

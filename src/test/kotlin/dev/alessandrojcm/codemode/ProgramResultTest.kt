@@ -133,13 +133,6 @@ private suspend fun observe(
                     tool(codeMode)
                 },
             installFeatures = {
-                if (durable != null) {
-                    install(Persistence) { storage = InMemoryPersistenceStorageProvider() }
-                    install(DurableCodeMode) {
-                        durable()
-                        onProgramRun { observed.reports += it }
-                    }
-                }
                 handleEvents {
                     onLLMCallStarting { event ->
                         observed.sent +=
@@ -154,6 +147,13 @@ private suspend fun observe(
                     }
                     onToolCallFailed { event ->
                         if (event.toolName == CodeModeTool.DEFAULT_NAME) observed.failed += event.error
+                    }
+                }
+                if (durable != null) {
+                    install(Persistence) { storage = InMemoryPersistenceStorageProvider() }
+                    install(DurableCodeMode) {
+                        durable()
+                        onProgramRun { observed.reports += it }
                     }
                 }
             },

@@ -1,6 +1,6 @@
 package dev.alessandrojcm.codemode.supervision
 
-import dev.alessandrojcm.codemode.durable.DurableCodeModeSetupException
+import dev.alessandrojcm.codemode.CodeModeSetupException
 import dev.alessandrojcm.codemode.durable.FencedOutException
 import dev.alessandrojcm.codemode.durable.ProgramMismatchException
 import dev.alessandrojcm.codemode.durable.ReplayDivergedException
@@ -138,8 +138,9 @@ public class LocalSupervisor(
         /**
          * [LocalSupervisor]'s default retry predicate: `false` if [failure] or one of its causes is a
          * [FencedOutException] (a later attempt owns the run), a [ProgramMismatchException], a
-         * [ReplayDivergedException] or a [DurableCodeModeSetupException] (running again would fail the same way);
-         * `true` for anything else.
+         * [ReplayDivergedException] or a [CodeModeSetupException], such as a
+         * [DurableCodeModeSetupException][dev.alessandrojcm.codemode.durable.DurableCodeModeSetupException] (running
+         * again would fail the same way); `true` for anything else.
          */
         public fun isRetryable(failure: Throwable): Boolean =
             generateSequence(failure) { it.cause.takeIf { cause -> cause !== it } }
@@ -147,7 +148,7 @@ public class LocalSupervisor(
                     it is FencedOutException ||
                         it is ProgramMismatchException ||
                         it is ReplayDivergedException ||
-                        it is DurableCodeModeSetupException
+                        it is CodeModeSetupException
                 }
     }
 }

@@ -1,5 +1,6 @@
 package dev.alessandrojcm.codemode.durable
 
+import dev.alessandrojcm.codemode.CodeModeSetupException
 import kotlin.random.Random
 import kotlin.time.Instant
 
@@ -128,10 +129,11 @@ public class ReplayDivergedException(
 ) : IllegalStateException("Program run $runId diverged from its journal at call $callIndex: $detail")
 
 /**
- * Durable code mode is wired so that it could not recover a program run, or would recover the wrong one: Koog's
- * `Persistence` is missing, the LLM gave a `run_code` call no tool-call id, or reused one. Running the agent again
- * fails the same way, so the supervisors don't retry it; fix the agent's setup instead.
+ * Durable code mode is wired so that it could not recover a program run, would recover the wrong one, or would hide a
+ * stopped run from some features: Koog's `Persistence` is not installed before it, features are installed after it,
+ * or the LLM gave a `run_code` call no tool-call id, or reused one. Running the agent again fails the same way, so the
+ * supervisors don't retry it; fix the agent's setup instead.
  */
 public class DurableCodeModeSetupException(
     message: String,
-) : IllegalStateException(message)
+) : CodeModeSetupException(message)
