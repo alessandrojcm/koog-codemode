@@ -668,5 +668,4 @@ Building works on macOS, Linux and Windows. Choose one way:
   compiles with.
 
 `mise run check` is the gate: ktlint, compilation with warnings as errors, detekt, and the tests. `./gradlew check`
-runs the same checks except ktlint. `mise run fmt` fixes formatting. CI runs both routes, mise on Linux and the plain
-route on Windows.
+runs the same checks except ktlint. `mise run fmt` fixes formatting. CI runs the mise route on Linux only.

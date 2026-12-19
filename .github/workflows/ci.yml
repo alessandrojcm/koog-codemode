@@ -1,5 +1,6 @@
-# Builds from a fresh clone the two ways the README describes: through mise, and with only a JDK and rustup. macOS is
-# left out: it costs ten times as many Actions minutes as Linux on a private repository, so build it locally.
+# Builds from a fresh clone through mise on Linux. macOS and Windows are left out: on a private repository they cost ten
+# and two times as many Actions minutes as Linux, so build them locally. Releases build the native library for more
+# platforms (publish.yml).
 name: CI
 
 on:
@@ -7,9 +8,14 @@ on:
     branches: [main]
   pull_request:
 
+# A new push to a pull request supersedes its running check; runs on main all finish.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   # The tests start servers in process (embedded PostgreSQL, Temporal's test server); a hang there should fail the job
-  # long before GitHub's 6-hour default. A build with no caches took about 14 minutes on Linux and 21 on Windows.
+  # long before GitHub's 6-hour default. A build with no caches took about 12 minutes, two thirds of it in cargo.
   mise:
     name: mise run check (Linux)
     runs-on: ubuntu-latest
@@ -17,6 +23,13 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
+      # Gradle's dependencies, its build cache and its JDK toolchains. Saved from main only, and restored everywhere.
+      - uses: gradle/actions/setup-gradle@v6
+      # cargo's registry and the native library's dependencies, built in ffi/build/cargo (see ffi/build.gradle.kts).
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ffi/rust -> ../build/cargo
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: mise run check
       # The log is quiet (`gradle --quiet`), so a failed test is known only from its report.
       - name: Upload test reports
@@ -24,31 +37,6 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: test-reports-linux
-          path: |
-            **/build/reports/tests/
-            **/build/test-results/
-          if-no-files-found: ignore
-          retention-days: 14
-
-  plain:
-    name: ./gradlew check, JDK and rustup only (Windows)
-    runs-on: windows-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v7
-      # Any JDK 17+ runs Gradle; the build's JDK 27 toolchain is downloaded by Gradle, and Rust by rustup from
-      # ffi/rust/rust-toolchain.toml.
-      - uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: 17
-      - run: ./gradlew check
-        shell: bash
-      - name: Upload test reports
-        if: failure()
-        uses: actions/upload-artifact@v7
-        with:
-          name: test-reports-windows
           path: |
             **/build/reports/tests/
             **/build/test-results/
