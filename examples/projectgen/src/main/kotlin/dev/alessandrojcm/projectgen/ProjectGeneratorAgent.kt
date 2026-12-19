@@ -5,6 +5,7 @@ import ai.koog.agents.core.agent.GraphAIAgent
 import ai.koog.agents.core.agent.config.AIAgentConfig
 import ai.koog.agents.core.agent.entity.AIAgentGraphStrategy
 import ai.koog.agents.core.dsl.builder.strategy
+import ai.koog.agents.core.tools.ToolRegistry
 import ai.koog.agents.core.tools.annotations.LLMDescription
 import ai.koog.agents.snapshot.providers.InMemoryPersistenceStorageProvider
 import ai.koog.prompt.dsl.prompt
@@ -30,13 +31,35 @@ private const val MAX_AGENT_ITERATIONS = 200
 
 private const val FINISH = "finalize_task_result"
 
-private val SYSTEM_PROMPT =
-    """
-    You work on a software project in an initially empty project root, through a code-mode tool: it runs a JavaScript
-    program whose tools work on the project's files and directories and run bash commands. Paths are relative to the
-    project root. Do each task in as few programs as you can, ideally one, and end it by calling $FINISH. Only call
-    tools; don't chat.
-    """.trimIndent().replace("\n", " ")
+/** How the project generator's subgraphs reach the file and command tools. */
+enum class ProjectGenMode(
+    internal val systemPrompt: String,
+) {
+    /**
+     * The LLM calls the file and command tools itself, one round trip at a time, as Koog's example does. The tools
+     * apply every call: this mode is not durable, and a retried attempt starts over in the same project root.
+     */
+    TOOL_CALLING(
+        """
+        You work on a software project in an initially empty project root, through tools that work on the project's
+        files and directories and run bash commands. Paths are relative to the project root. Call independent tools
+        together, in one response. End each task by calling $FINISH. Only call tools; don't chat.
+        """.trimIndent().replace("\n", " "),
+    ),
+
+    /**
+     * The LLM writes JavaScript programs for a code-mode tool, which call the file and command tools. Durable: see
+     * [ProjectGeneratorAgent].
+     */
+    CODE_MODE(
+        """
+        You work on a software project in an initially empty project root, through a code-mode tool: it runs a JavaScript
+        program whose tools work on the project's files and directories and run bash commands. Paths are relative to the
+        project root. Do each task in as few programs as you can, ideally one, and end it by calling $FINISH. Only call
+        tools; don't chat.
+        """.trimIndent().replace("\n", " "),
+    ),
+}
 
 /** What the verification subgraph finds. */
 @Serializable
@@ -75,14 +98,16 @@ internal fun fixTask(feedback: String): String =
 
 /**
  * Where a durable project generator keeps what outlives an attempt: program-run journals and snapshots and the graph's
- * checkpoints in [durable], and the tools' [effects]. Every attempt of a
- * session needs the same storage. This example keeps it in memory, for a `LocalSupervisor` in one process;
- * `examples/durable` shows the shared stores a failover between nodes needs.
+ * checkpoints in [durable], and the tools' [effects]; and [programRuns], told how each of its durable program runs
+ * ended, including how much of it was recovered. Every attempt of a session needs the same storage. This example keeps
+ * it in memory, for a `LocalSupervisor` in one process; `examples/durable` shows the shared stores a failover between
+ * nodes needs. Only code mode is durable: tool-calling mode uses none of it.
  */
 class ProjectStorage(
     val durable: DurableStorage =
         DurableStorage(InMemoryJournalStore(), InMemoryPersistenceStorageProvider(), InMemorySnapshotStore()),
     val effects: IdempotencyStore = InMemoryIdempotencyStore(),
+    val programRuns: ProgramRunListener = ProgramRunListener {},
 )
 
 /** The LLM an agent talks to: [executor], running [model] with [params]. */
@@ -93,25 +118,29 @@ class Llm(
 )
 
 /**
- * Koog's SubgraphWithTask project generator in code mode: three subgraphs with tasks, generate, verify and fix, as in
- * Koog's `customWizardStrategy`, each doing its file and command work in programs for its code-mode tool, confined to
- * [root], and ending with Koog's finish tool. They are [resumableSubgraphWithTask] rather than Koog's own
- * `subgraphWithTask`, which runs code mode too, but can't be resumed from a checkpoint taken inside it.
+ * Koog's SubgraphWithTask project generator: three subgraphs with tasks, generate, verify and fix, as in Koog's
+ * `customWizardStrategy`, each doing its file and command work confined to [root], and ending with Koog's finish tool.
+ * They are [resumableSubgraphWithTask] rather than Koog's own `subgraphWithTask`, which can't be resumed from a
+ * checkpoint taken inside it. The graph is the same in both [modes][ProjectGenMode]; only how the subgraphs call the
+ * tools differs.
  *
- * As in Koog's example, each subgraph has its own tools: generate and fix programs call them all through [codeMode],
- * while verify programs call only the tools that read files and run commands, through [verifyCodeMode].
+ * As in Koog's example, each subgraph has its own tools: generate and fix call them all, while verify calls only the
+ * tools that read files and run commands. In [ProjectGenMode.CODE_MODE] the LLM writes programs that call them,
+ * through [codeMode] and [verifyCodeMode]; in [ProjectGenMode.TOOL_CALLING] it calls them itself.
  *
- * Durable: `DurableCodeMode` journals every program's calls and `Persistence` checkpoints the graph, both in
- * [storage], and the tools are idempotent on the call key through its [idempotency store][ProjectStorage.effects]. A
- * session run by a supervisor that dies mid-program resumes the program without asking the LLM for it again, and
- * without applying an effect twice.
+ * Durable in code mode: `DurableCodeMode` journals every program's calls and `Persistence` checkpoints the graph,
+ * both in [storage], and the tools are idempotent on the call key through its
+ * [idempotency store][ProjectStorage.effects]. A session run by a supervisor that dies mid-program resumes the program
+ * without asking the LLM for it again, and without applying an effect twice. In tool-calling mode, as in Koog's
+ * example, nothing is journaled or checkpointed and the tools apply every call: a supervisor's retry starts the
+ * session over, in a project root an earlier attempt may have written to.
  *
  * @param llm the LLM.
  * @param root the project root, the only directory the tools touch.
- * @param storage what every attempt of a session shares.
+ * @param storage what every attempt of a session shares; unused in tool-calling mode.
  * @param onEffect told of every side effect a tool applies, before the tool answers; see [ProjectGeneratorTools].
  * @param installFeatures more features for each agent instance, such as event handlers.
- * @param programRuns told how each durable program run ended, including how much of it was recovered.
+ * @param mode how the LLM calls the tools.
  */
 class ProjectGeneratorAgent(
     private val llm: Llm,
@@ -119,9 +148,14 @@ class ProjectGeneratorAgent(
     private val storage: ProjectStorage = ProjectStorage(),
     onEffect: suspend (Effect) -> Unit = {},
     private val installFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
-    private val programRuns: ProgramRunListener = ProgramRunListener {},
+    private val mode: ProjectGenMode = ProjectGenMode.CODE_MODE,
 ) {
-    private val tools = ProjectGeneratorTools(root, storage.effects, onEffect)
+    private val tools =
+        ProjectGeneratorTools(
+            root,
+            storage.effects.takeIf { mode == ProjectGenMode.CODE_MODE },
+            onEffect,
+        )
 
     /** `run_code`, whose programs call every tool. */
     val codeMode: CodeModeTool = CodeModeTool(tools.all)
@@ -140,21 +174,37 @@ class ProjectGeneratorAgent(
         AIAgent(
             promptExecutor = llm.executor,
             agentConfig =
-                AIAgentConfig(prompt(NAME, llm.params) { system(SYSTEM_PROMPT) }, llm.model, MAX_AGENT_ITERATIONS),
+                AIAgentConfig(
+                    prompt(NAME, llm.params) { system(mode.systemPrompt) },
+                    llm.model,
+                    MAX_AGENT_ITERATIONS,
+                ),
             strategy = strategy(),
             // The finish tool isn't registered: the subgraphs decode its calls themselves, as Koog's do.
-            toolRegistry = codeMode.toolRegistry + verifyCodeMode.toolRegistry,
+            toolRegistry =
+                when (mode) {
+                    ProjectGenMode.TOOL_CALLING -> ToolRegistry { tools(tools.all) }
+                    ProjectGenMode.CODE_MODE -> codeMode.toolRegistry + verifyCodeMode.toolRegistry
+                },
             installFeatures = {
                 installFeatures()
-                installDurableCodeMode(storage.durable) { onProgramRun(programRuns) }
+                if (mode == ProjectGenMode.CODE_MODE) {
+                    installDurableCodeMode(storage.durable) { onProgramRun(storage.programRuns) }
+                }
             },
         )
 
-    private fun strategy(): AIAgentGraphStrategy<String, String> =
-        strategy(NAME) {
-            val generate by resumableSubgraphWithTask<String, String>("generate", codeMode) { generateTask(it) }
-            val verify by resumableSubgraphWithTask<String, Verification>("verify", verifyCodeMode) { verifyTask(it) }
-            val fix by resumableSubgraphWithTask<Verification, String>("fix", codeMode) { fixTask(it.feedback) }
+    private fun strategy(): AIAgentGraphStrategy<String, String> {
+        // What each subgraph offers the LLM besides the finish tool.
+        val (changing, inspecting) =
+            when (mode) {
+                ProjectGenMode.TOOL_CALLING -> tools.all.map { it.descriptor } to tools.inspection.map { it.descriptor }
+                ProjectGenMode.CODE_MODE -> listOf(codeMode.descriptor) to listOf(verifyCodeMode.descriptor)
+            }
+        return strategy(NAME) {
+            val generate by resumableSubgraphWithTask<String, String>("generate", changing) { generateTask(it) }
+            val verify by resumableSubgraphWithTask<String, Verification>("verify", inspecting) { verifyTask(it) }
+            val fix by resumableSubgraphWithTask<Verification, String>("fix", changing) { fixTask(it.feedback) }
 
             edge(nodeStart forwardTo generate)
             edge(generate forwardTo verify transformed { JUST_GENERATED })
@@ -162,6 +212,7 @@ class ProjectGeneratorAgent(
             edge(verify forwardTo fix onCondition { !it.successful })
             edge(fix forwardTo verify transformed { JUST_FIXED })
         }
+    }
 
     companion object {
         /** The name [supervised] is registered under. */

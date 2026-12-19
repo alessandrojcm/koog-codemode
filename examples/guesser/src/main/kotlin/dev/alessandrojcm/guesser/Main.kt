@@ -6,6 +6,7 @@ import ai.koog.prompt.llm.LLModel
 import ai.koog.prompt.params.LLMParams
 import ai.koog.utils.io.use
 import dev.alessandrojcm.codemode.CodeModeLimits
+import dev.alessandrojcm.examples.support.GoModel
 import dev.alessandrojcm.examples.support.OpenCodeGo
 
 /**
@@ -45,37 +46,47 @@ internal const val START_PROMPT = "start"
 /** Run interactively with [ConsoleGuesserUser] instead of a scripted secret. */
 private const val CONSOLE_FLAG = "--console"
 
+/** Play in [GuesserMode.TOOL_CALLING], one question per LLM round trip, instead of [GuesserMode.CODE_MODE]. */
+private const val TOOL_CALLING_FLAG = "--tool-calling"
+
+private val FLAGS = setOf(CONSOLE_FLAG, TOOL_CALLING_FLAG)
+
 /** The default secret for an unattended run. */
 private const val DEFAULT_SECRET = 42
 
-/** The model live runs use, and its parameters: hy4-flash accepts only reasoning effort none or high. */
-internal val LIVE_MODEL: LLModel = OpenCodeGo.hy4Flash
-internal val LIVE_PARAMS: LLMParams = OpenCodeGo.defaultReasoningParams
+/** The model live runs use, and its parameters: hy4-flash, unless `OPENCODE_GO_MODEL` picks another model. */
+private val LIVE_LLM: GoModel = OpenCodeGo.live(OpenCodeGo.hy4Flash)
+internal val LIVE_MODEL: LLModel = LIVE_LLM.model
+internal val LIVE_PARAMS: LLMParams = LIVE_LLM.params
 
 /**
- * `[--console] [secret] [range]`: guesses [secret][DEFAULT_SECRET] between 1 and [range][DEFAULT_RANGE] against
- * OpenCode Go, or a number a person at the console has in mind.
+ * `[--console] [--tool-calling] [secret] [range]`: guesses [secret][DEFAULT_SECRET] between 1 and
+ * [range][DEFAULT_RANGE] against OpenCode Go, or a number a person at the console has in mind. Code mode by default;
+ * `--tool-calling` plays the same game with the LLM asking one question per round trip, as Koog's notebook does.
  */
 suspend fun main(args: Array<String>) {
     val apiKey = OpenCodeGo.apiKey()
-    val console = args.firstOrNull() == CONSOLE_FLAG
-    val positional = args.drop(if (console) 1 else 0)
+    val flags = args.takeWhile { it in FLAGS }.toSet()
+    val console = CONSOLE_FLAG in flags
+    val mode = if (TOOL_CALLING_FLAG in flags) GuesserMode.TOOL_CALLING else GuesserMode.CODE_MODE
+    val positional = args.drop(flags.size)
     val secret = positional.getOrNull(0)?.toIntOrNull() ?: DEFAULT_SECRET
     val range = positional.getOrNull(1)?.toIntOrNull() ?: DEFAULT_RANGE
     val user = if (console) ConsoleGuesserUser() else ScriptedGuesserUser(secret)
     println(
-        "Guessing the number of ${if (console) "a human" else "the scripted secret $secret"}, between 1 and $range.",
+        "Guessing the number of ${if (console) "a human" else "the scripted secret $secret"}, between 1 and $range, " +
+            "in ${mode.name}.",
     )
 
     OpenCodeGo.executor(apiKey).use { executor ->
         // The default timeout counts the time a person takes to answer, so a console run is bounded otherwise.
         val limits = if (console) CONSOLE_LIMITS else CodeModeLimits()
-        play(executor, user, GuesserGame(range, LIVE_PARAMS, limits))
+        play(executor, user, GuesserGame(range, LIVE_PARAMS, limits, mode))
     }
 }
 
 /**
- * Plays one game on [executor] with the live model, printing every tool call, including those the program makes, and
+ * Plays one game on [executor] with the live model, printing every tool call, including those a program makes, and
  * returns the agent's answer. A test runs it on a mock executor.
  */
 internal suspend fun play(

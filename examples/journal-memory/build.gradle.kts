@@ -3,7 +3,9 @@ import org.jetbrains.kotlin.gradle.ExperimentalKotlinGradlePluginApi
 import org.jetbrains.kotlin.gradle.dsl.ReturnValueCheckerMode
 
 // An example: durable code mode in one process, on the in-memory journal and snapshot stores and LocalSupervisor. An
-// agent run that crashes mid-program is retried and resumes the program instead of charging anyone twice.
+// agent run that crashes mid-program is retried and resumes the program instead of charging anyone twice. It also runs
+// with plain tool calling, where the LLM calls the charge tool itself and the retry starts over, and `compare` runs the
+// same crash in both modes against OpenCode Go.
 plugins {
     kotlin("jvm")
     kotlin("plugin.serialization")
@@ -48,6 +50,15 @@ application {
 }
 
 tasks.named<JavaExec>("run") {
+    jvmArgs(codeModeJvmArgs)
+}
+
+tasks.register<JavaExec>("compare") {
+    description =
+        "Bills five invoices through a crash with and without code mode against OpenCode Go and compares the runs"
+    group = ApplicationPlugin.APPLICATION_GROUP
+    classpath = sourceSets.main.get().runtimeClasspath
+    mainClass = "dev.alessandrojcm.journal.memory.compare.CompareKt"
     jvmArgs(codeModeJvmArgs)
 }
 

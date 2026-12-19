@@ -132,16 +132,27 @@ fnox exec -- gradle --quiet :examples:calculator:run ${args:+"--args=$args"}
 [tasks.custom-subgraph]
 description = "Run the custom subgraph example (research in code mode, plan, write) against OpenCode Go (key from fnox)"
 usage = '''
+flag "--tool-calling" help="Research with plain tool calling instead of code mode"
 arg "[topic]" help="Topic to research; omit for the history of artificial intelligence"
 '''
-# Gradle rejects an empty --args, so it is passed only with a topic.
+# Gradle rejects an empty --args, so it is passed only with a flag or a topic.
 run = '''
-if [ -n "${usage_topic:-}" ]; then
-  fnox exec -- gradle --quiet :examples:custom-subgraph:run --args="$usage_topic"
+args="${usage_topic:-}"
+if [ "${usage_tool_calling:-false}" = "true" ]; then args="--tool-calling $args"; fi
+if [ -n "$args" ]; then
+  fnox exec -- gradle --quiet :examples:custom-subgraph:run --args="$args"
 else
   fnox exec -- gradle --quiet :examples:custom-subgraph:run
 fi
 '''
+
+[tasks."custom-subgraph:compare"]
+description = "Research one topic with and without code mode against OpenCode Go, comparing time, tokens and tool calls"
+usage = '''
+arg "[runs]" help="Runs per mode (default 1)"
+arg "[modes]..." help="Modes to run: TOOL_CALLING, CODE_MODE (default both)"
+'''
+run = 'fnox exec -- gradle --quiet :examples:custom-subgraph:compare --args="${usage_runs:-} ${usage_modes:-}"'
 
 [tasks."calculator:compare"]
 description = "Solve one problem with and without code mode against OpenCode Go, comparing time, tokens and tool calls"
@@ -175,46 +186,91 @@ run = 'fnox exec -- gradle --quiet :examples:tone:compare --args="${usage_runs:-
 description = "Run the number-guessing example in code mode against OpenCode Go (key from fnox)"
 usage = '''
 flag "--console" help="Answer the questions interactively instead of from a scripted secret"
+flag "--tool-calling" help="Have the agent ask each question itself instead of writing one program"
 arg "[secret]" help="The secret number to guess (default 42)"
 arg "[range]" help="The upper bound of the range, 1..range (default 100)"
 '''
 run = '''
 args="${usage_secret:-} ${usage_range:-}"
+if [ "${usage_tool_calling:-false}" = "true" ]; then args="--tool-calling $args"; fi
 if [ "${usage_console:-false}" = "true" ]; then args="--console $args"; fi
 fnox exec -- gradle --quiet :examples:guesser:run --args="$args"
 '''
 
+[tasks."guesser:compare"]
+description = "Guess a scripted number with and without code mode against OpenCode Go, comparing time, tokens and tool calls"
+usage = '''
+arg "[runs]" help="Runs per mode (default 1)"
+arg "[modes]..." help="Modes to run: TOOL_CALLING, CODE_MODE (default both)"
+'''
+run = 'fnox exec -- gradle --quiet :examples:guesser:compare --args="${usage_runs:-} ${usage_modes:-}"'
+
 [tasks.banking]
 description = "Run the banking example against OpenCode Go (key from fnox)"
 usage = '''
+flag "--tool-calling" help="Have the agent call the tools itself instead of writing programs"
 arg "[request]" help="User request; omit to run the notebook demo prompts"
 '''
-run = 'fnox exec -- gradle --quiet :examples:banking:run ${usage_request:+"--args=$usage_request"}'
+run = '''
+args="${usage_request:-}"
+if [ "${usage_tool_calling:-false}" = "true" ]; then args="--tool-calling $args"; fi
+fnox exec -- gradle --quiet :examples:banking:run ${args:+"--args=$args"}
+'''
+
+[tasks."banking:compare"]
+description = "Run the banking demo with and without code mode against OpenCode Go, comparing time, tokens and tool calls"
+usage = '''
+arg "[runs]" help="Runs per mode (default 1)"
+arg "[modes]..." help="Modes to run: TOOL_CALLING, CODE_MODE (default both)"
+'''
+run = 'fnox exec -- gradle --quiet :examples:banking:compare --args="${usage_runs:-} ${usage_modes:-}"'
 
 [tasks.projectgen]
 description = "Run the project generator example against OpenCode Go (key from fnox), in a temporary directory"
 usage = '''
 flag "--deepseek" help="Use DeepSeek V4.1 Flash instead of Hy4 Flash"
+flag "--tool-calling" help="Have the LLM call the file and command tools itself instead of writing programs"
 arg "[request]" help="The project to generate; omit for a Kotlin hello-world app"
 '''
 run = '''
 args="${usage_request:-}"
 if [ "${usage_deepseek:-false}" = "true" ]; then args="--deepseek $args"; fi
+if [ "${usage_tool_calling:-false}" = "true" ]; then args="--tool-calling $args"; fi
 fnox exec -- gradle --quiet :examples:projectgen:run ${args:+"--args=$args"}
 '''
+
+[tasks."projectgen:compare"]
+description = "Generate one project with and without code mode against OpenCode Go, comparing time, tokens and tool calls"
+usage = '''
+arg "[runs]" help="Runs per mode (default 1)"
+arg "[modes]..." help="Modes to run: TOOL_CALLING, CODE_MODE (default both)"
+'''
+run = 'fnox exec -- gradle --quiet :examples:projectgen:compare --args="${usage_runs:-} ${usage_modes:-}"'
 
 [tasks."journal-memory"]
 description = "Durable code mode in memory: an agent run crashes mid-program and is retried in the same process"
 usage = '''
 flag "--live" help="Run against OpenCode Go (hy4-flash, key from fnox) instead of the mock LLM"
+flag "--tool-calling" help="Bill with plain tool calling instead of durable code mode"
 '''
 run = '''
+args=""
+if [ "${usage_live:-false}" = "true" ]; then args="--live"; fi
+if [ "${usage_tool_calling:-false}" = "true" ]; then args="$args --tool-calling"; fi
 if [ "${usage_live:-false}" = "true" ]; then
-  fnox exec -- gradle --quiet :examples:journal-memory:run --args=--live
+  fnox exec -- gradle --quiet :examples:journal-memory:run --args="$args"
 else
-  gradle --quiet :examples:journal-memory:run
+  gradle --quiet :examples:journal-memory:run ${args:+"--args=$args"}
 fi
 '''
+
+[tasks."journal-memory:compare"]
+description = "Bill five invoices through a crash with and without code mode against OpenCode Go, comparing double charges, time and tokens"
+usage = '''
+arg "[runs]" help="Runs per mode (default 1)"
+arg "[modes]..." help="Modes to run: TOOL_CALLING, CODE_MODE (default both)"
+'''
+run = 'fnox exec -- gradle --quiet :examples:journal-memory:compare --args="${usage_runs:-} ${usage_modes:-}"'
 
 [tasks."journal-postgres:up"]
 description = "Start the journal-postgres example's PostgreSQL in Docker (localhost:55432)"

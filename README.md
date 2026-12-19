@@ -587,7 +587,9 @@ mise run calculator:compare 3   # one multi-step problem, 3 runs per mode
 
 Without mise, run `OPENCODE_KEY=... ./gradlew :examples:calculator:run --args="--code-mode <expression>"`. For the
 comparison, run `:examples:calculator:compare --args="<runs> [TOOL_CALLING|CODE_MODE]"`. The comparison prints wall
-time, LLM calls, tool calls, tokens and an estimated cost for each run.
+time, LLM calls, tool calls, tokens and an estimated cost for each run. Set `OPENCODE_GO_MODEL=subq-savant-1.4-free` to
+run it on a free model. Every other example that talks to an LLM has the same comparison; see
+[`examples/README.md`](examples/README.md#before-and-after).
 
 `examples/durable` is durable code mode end to end, described [above](#durable-code-mode). Its test needs no network.
 
@@ -649,7 +651,7 @@ system property `koog.codemode.library` at a `koog_codemode` library built for t
   memory in one process, and on PostgreSQL in Docker across two processes.
 - `examples/journal-redis`: extending durable code mode with your own storage, with journal and snapshot stores on Redis
   tested against Redis in Docker.
-- `examples/support`: what the examples share, OpenCode Go for their live runs.
+- `examples/support`: what the examples share: OpenCode Go for their live runs, and the before-and-after comparisons.
 - `tear/`: property and model tests with [tear](https://github.com/anomalyco/tear), outside `mise run check` (see its
   [README](tear/README.md)).
 - `ffi/`: the native library. `ffi/rust` is a Rust crate wrapping psychoscript. Its Kotlin bindings are generated

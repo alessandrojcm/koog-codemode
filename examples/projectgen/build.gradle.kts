@@ -2,9 +2,10 @@ import dev.detekt.gradle.Detekt
 import org.jetbrains.kotlin.gradle.ExperimentalKotlinGradlePluginApi
 import org.jetbrains.kotlin.gradle.dsl.ReturnValueCheckerMode
 
-// An example: Koog's SubgraphWithTask project generator, ported to code mode. File and command work runs inside a
-// code-mode subgraph-with-task, confined to a temporary directory, made durable with DurableCodeMode and
-// LocalSupervisor. The side-effecting tools are idempotent on the call key, so a recovery does not redo work.
+// An example: Koog's SubgraphWithTask project generator, with and without code mode. Its generate, verify and fix
+// subgraphs do their file and command work confined to a temporary directory, either by calling the tools themselves,
+// as Koog's example does, or in code-mode programs, made durable with DurableCodeMode and LocalSupervisor. In code mode
+// the side-effecting tools are idempotent on the call key, so a recovery does not redo work.
 plugins {
     kotlin("jvm")
     kotlin("plugin.serialization")
@@ -50,6 +51,14 @@ application {
 }
 
 tasks.named<JavaExec>("run") {
+    jvmArgs(codeModeJvmArgs)
+}
+
+tasks.register<JavaExec>("compare") {
+    description = "Generates one project with and without code mode against OpenCode Go and compares the runs"
+    group = ApplicationPlugin.APPLICATION_GROUP
+    classpath = sourceSets.main.get().runtimeClasspath
+    mainClass = "dev.alessandrojcm.projectgen.compare.CompareKt"
     jvmArgs(codeModeJvmArgs)
 }
 

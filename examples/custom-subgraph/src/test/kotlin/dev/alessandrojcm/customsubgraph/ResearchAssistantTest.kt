@@ -1,15 +1,18 @@
 package dev.alessandrojcm.customsubgraph
 
+import ai.koog.agents.core.tools.reflect.ToolFromCallable
 import ai.koog.agents.ext.agent.SubgraphWithTaskUtils
 import ai.koog.agents.features.eventHandler.feature.handleEvents
 import ai.koog.agents.snapshot.providers.InMemoryPersistenceStorageProvider
 import ai.koog.agents.testing.tools.MockExecutorDSLBuilder
 import ai.koog.agents.testing.tools.getMockExecutor
+import ai.koog.prompt.executor.model.PromptExecutor
 import ai.koog.prompt.llm.LLMCapability
 import ai.koog.prompt.llm.LLMProvider
 import ai.koog.prompt.llm.LLModel
 import ai.koog.prompt.message.Message
 import ai.koog.prompt.message.MessagePart
+import ai.koog.prompt.params.LLMParams
 import ai.koog.utils.io.use
 import dev.alessandrojcm.codemode.CodeModeTool
 import dev.alessandrojcm.codemode.durable.DurableStorage
@@ -19,10 +22,13 @@ import dev.alessandrojcm.codemode.durable.installDurableCodeMode
 import dev.alessandrojcm.codemode.supervision.LocalSupervisor
 import dev.alessandrojcm.codemode.supervision.SupervisedAgent
 import dev.alessandrojcm.codemode.testing.mockLLMProgram
+import dev.alessandrojcm.examples.support.GoModel
+import dev.alessandrojcm.examples.support.Price
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.builtins.serializer
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.reflect.KParameter
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -33,7 +39,8 @@ private const val TOPIC = "the history of artificial intelligence"
 private const val SESSION = "research-1"
 private const val CALL_ID = "call-research"
 private const val FOLLOW_UP = "Dartmouth workshop"
-private const val SUMMARY = "AI has had booms and winters since Dartmouth."
+private const val SUMMARY =
+    "AI began at the 1956 Dartmouth workshop, lived through two winters, and boomed with deep learning."
 
 private val FIRST_QUERIES = listOf("history of AI", "AI winter", "deep learning")
 
@@ -84,6 +91,35 @@ private fun executor(
     mockLLMAnswer("unexpected request").asDefaultResponse
 }
 
+/**
+ * An LLM that, in tool calling, calls `web_search` for each of [FIRST_QUERIES] in one response, then finishes research
+ * with their results restated as [Research], then calls the finish tools of plan and write.
+ */
+private suspend fun toolCallingExecutor(): PromptExecutor {
+    val research = firstResearch()
+    return getMockExecutor {
+        val search = WebSearchTools().asTools().single { it.name == WebSearchTools.WEB_SEARCH }
+        val query = search.callable.parameters.single { it.kind == KParameter.Kind.VALUE }
+        mockLLMToolCall(
+            FIRST_QUERIES.map { search to ToolFromCallable.Args(mapOf(query to it)) },
+        ) onRequestEquals toolCallingResearchTask(TOPIC)
+        // The search results come back as JSON; plan's task spells them out without it.
+        mockLLMToolCall(SubgraphWithTaskUtils.finishTool<Research>(), research) onRequestContains "\"snippets\""
+        mockLLMToolCall(SubgraphWithTaskUtils.finishTool<Outline>(), OUTLINE) onRequestContains "structured outline"
+        mockLLMToolCall(SubgraphWithTaskUtils.finishTool<String>(), SUMMARY) onRequestContains "informative summary"
+        mockLLMAnswer("unexpected request").asDefaultResponse
+    }
+}
+
+/** What the searches of [FIRST_QUERIES] find, in order. */
+private suspend fun firstResearch(): Research {
+    val search = WebSearchTools()
+    return Research(FIRST_QUERIES.map { search.webSearch(it) })
+}
+
+/** The mock [model] as the agent's model, free, at temperature 0 as the live runs ask for. */
+private val mockLLM = GoModel(model, LLMParams(temperature = 0.0), Price(0.0, 0.0))
+
 /** One LLM call: the tools it offered and the last message it sent. */
 private data class LLMCall(
     val tools: List<String>,
@@ -105,7 +141,7 @@ class ResearchAssistantTest {
     fun `each subgraph offers its own tools, and the research program's value reaches plan as Research`() =
         runTest(timeout = 30.seconds) {
             val summary =
-                researchAssistant(executor(), model, webSearch = recordingSearch()) {
+                researchAssistant(executor(), mockLLM, webSearch = recordingSearch()) {
                     handleEvents {
                         onLLMCallStarting {
                             llmCalls += LLMCall(it.tools.map { t -> t.name }, it.prompt.messages.last())
@@ -142,7 +178,7 @@ class ResearchAssistantTest {
                 }
 
             val summary =
-                researchAssistant(executor, model, webSearch = recordingSearch()) {
+                researchAssistant(executor, mockLLM, webSearch = recordingSearch()) {
                     handleEvents {
                         onLLMCallStarting {
                             llmCalls += LLMCall(it.tools.map { t -> t.name }, it.prompt.messages.last())
@@ -169,7 +205,7 @@ class ResearchAssistantTest {
                 }
 
             val summary =
-                researchAssistant(executor, model, webSearch = recordingSearch()) {
+                researchAssistant(executor, mockLLM, webSearch = recordingSearch()) {
                     handleEvents {
                         onLLMCallStarting {
                             sentToLLM +=
@@ -201,7 +237,7 @@ class ResearchAssistantTest {
             val reports = ConcurrentLinkedQueue<ProgramRunReport>()
             val assistant =
                 SupervisedAgent("research-assistant", String.serializer(), String.serializer()) { topic, sessionId ->
-                    researchAssistant(executor, model, webSearch = search) {
+                    researchAssistant(executor, mockLLM, webSearch = search) {
                         handleEvents {
                             onLLMCallStarting {
                                 llmCalls += LLMCall(it.tools.map { t -> t.name }, it.prompt.messages.last())
@@ -226,5 +262,61 @@ class ResearchAssistantTest {
             // The program was asked for once; attempt 2 took it from its checkpoint.
             assertEquals(1, llmCalls.count { CodeModeTool.DEFAULT_NAME in it.tools })
             assertEquals(3, llmCalls.size)
+        }
+
+    @Test
+    fun `in tool calling the LLM calls web_search itself and restates the results as Research for plan`() =
+        runTest(timeout = 30.seconds) {
+            val summary =
+                researchAssistant(
+                    toolCallingExecutor(),
+                    mockLLM,
+                    mode = ResearchMode.TOOL_CALLING,
+                    webSearch = recordingSearch(),
+                ) {
+                    handleEvents {
+                        onLLMCallStarting {
+                            llmCalls += LLMCall(it.tools.map { t -> t.name }, it.prompt.messages.last())
+                        }
+                        onSubgraphExecutionCompleted { subgraphOutputs += it.subgraph.name to it.output }
+                    }
+                }.use { it.run(TOPIC) }
+
+            assertEquals(SUMMARY, summary)
+            val finish = SubgraphWithTaskUtils.finishTool<Outline>().name
+            // Research offers web_search and its finish tool, and takes a round trip for the searches and one to
+            // finish; plan and write are as in code mode.
+            assertEquals(
+                listOf(
+                    setOf(WebSearchTools.WEB_SEARCH, finish),
+                    setOf(WebSearchTools.WEB_SEARCH, finish),
+                    setOf(finish),
+                    setOf(finish),
+                ),
+                llmCalls.map { it.tools.toSet() },
+            )
+            assertEquals(FIRST_QUERIES.sorted(), searches.sorted())
+            val research = firstResearch()
+            assertEquals(
+                listOf("research" to research, "plan" to OUTLINE, "write" to SUMMARY),
+                subgraphOutputs.toList(),
+            )
+            assertEquals(planTask(research), llmCalls.elementAt(2).lastMessage.textContent())
+        }
+
+    @Test
+    fun `a measured run counts each mode's LLM calls and searches, and checks the summary uses the research`() =
+        runTest(timeout = 30.seconds) {
+            val toolCalling = measuredRun(toolCallingExecutor(), TOPIC, ResearchMode.TOOL_CALLING, mockLLM)
+            val codeMode = measuredRun(executor(), TOPIC, ResearchMode.CODE_MODE, mockLLM)
+
+            assertTrue(toolCalling.outcome.correct)
+            assertTrue(codeMode.outcome.correct)
+            assertEquals(SUMMARY, codeMode.outcome.answer)
+            assertEquals(4, toolCalling.stats.llmCallCount)
+            assertEquals(3, codeMode.stats.llmCallCount)
+            assertEquals(3, toolCalling.stats.toolRunsByName[WebSearchTools.WEB_SEARCH])
+            assertEquals(4, codeMode.stats.toolRunsByName[WebSearchTools.WEB_SEARCH])
+            assertEquals(1, codeMode.stats.programCount)
         }
 }

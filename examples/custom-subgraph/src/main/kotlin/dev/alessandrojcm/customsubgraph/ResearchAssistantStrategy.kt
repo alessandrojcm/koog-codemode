@@ -1,6 +1,7 @@
 package dev.alessandrojcm.customsubgraph
 
 import ai.koog.agents.core.agent.entity.AIAgentGraphStrategy
+import ai.koog.agents.core.dsl.builder.AIAgentSubgraphDelegate
 import ai.koog.agents.core.dsl.builder.strategy
 import ai.koog.agents.core.tools.annotations.LLMDescription
 import ai.koog.agents.ext.agent.subgraphWithTask
@@ -8,9 +9,10 @@ import dev.alessandrojcm.codemode.CodeModeTool
 import dev.alessandrojcm.codemode.subgraphWithCodeMode
 import kotlinx.serialization.Serializable
 
-/** What the research subgraph hands the plan subgraph: every search its program ran, as the program returned them. */
+/** What the research subgraph hands the plan subgraph: every search it ran, as the search returned them. */
 @Serializable
 data class Research(
+    @property:LLMDescription("Every search result, exactly as web_search returned it.")
     val findings: List<SearchResult>,
 )
 
@@ -23,14 +25,25 @@ data class Outline(
     val keyPoints: List<String>,
 )
 
-/** The research subgraph's task: one program for [CodeModeTool.DEFAULT_NAME] that runs several searches at once. */
+private fun researchTopic(topic: String): String =
+    "You are a research assistant. Research the following topic: $topic\n"
+
+/** The research subgraph's task in code mode: one program for [CodeModeTool.DEFAULT_NAME] that runs every search. */
 fun researchTask(topic: String): String =
-    "You are a research assistant. Research the following topic: $topic\n" +
+    researchTopic(topic) +
         "Write one program for the ${CodeModeTool.DEFAULT_NAME} tool. " +
         "It runs several web searches on different aspects of the topic at once with Promise.all, " +
         "and may run follow-up searches based on what they find. " +
         "The program's value must be an object whose findings are the array of search results, exactly as " +
         "${WebSearchTools.WEB_SEARCH} returned them: { findings: [...] }."
+
+/** The research subgraph's task in tool calling: the same searches, called by the LLM, then the same findings. */
+fun toolCallingResearchTask(topic: String): String =
+    researchTopic(topic) +
+        "Call the ${WebSearchTools.WEB_SEARCH} tool to run several web searches on different aspects of the topic, " +
+        "and run follow-up searches based on what they find. " +
+        "Then finish with the findings: the array of search results, exactly as " +
+        "${WebSearchTools.WEB_SEARCH} returned them."
 
 /** The plan subgraph's task, as Koog's example words it, with the research spelled out. */
 fun planTask(research: Research): String =
@@ -47,8 +60,8 @@ fun writeTask(outline: Outline): String =
         outline.keyPoints.joinToString("\n") { "- $it" }
 
 /**
- * Koog's CustomSubgraph example: research a topic, plan an outline from the research, and write a summary from the
- * outline, each in a subgraph of its own.
+ * Koog's CustomSubgraph example in code mode: research a topic, plan an outline from the research, and write a summary
+ * from the outline, each in a subgraph of its own.
  *
  * The research subgraph is the library's [subgraphWithCodeMode]: its LLM sees only [codeMode], and writes one program
  * that runs its searches in parallel. The program's value is the subgraph's output, decoded as [Research], so the
@@ -59,8 +72,32 @@ fun writeTask(outline: Outline): String =
  * structured [Outline] and the summary.
  */
 fun researchAssistantStrategy(codeMode: CodeModeTool): AIAgentGraphStrategy<String, String> =
+    researchAssistantStrategy(
+        subgraphWithCodeMode<String, Research>(codeMode, RESEARCH) { topic -> researchTask(topic) },
+    )
+
+/**
+ * Koog's CustomSubgraph example as Koog wrote it, the "before" of [researchAssistantStrategy]: the research subgraph
+ * is Koog's [subgraphWithTask] over [webSearch]. Its LLM calls `web_search` itself, a round trip per response, with
+ * the calls of one response run in parallel, and finishes by restating the results as [Research]. Plan and write are
+ * the same as in code mode.
+ */
+fun toolCallingResearchAssistantStrategy(webSearch: WebSearchTools): AIAgentGraphStrategy<String, String> =
+    researchAssistantStrategy(
+        subgraphWithTask<String, Research>(
+            tools = webSearch.asTools(),
+            name = RESEARCH,
+            parallelTools = true,
+        ) { topic -> toolCallingResearchTask(topic) },
+    )
+
+private const val RESEARCH = "research"
+
+private fun researchAssistantStrategy(
+    researchSubgraph: AIAgentSubgraphDelegate<String, Research>,
+): AIAgentGraphStrategy<String, String> =
     strategy("research-assistant") {
-        val research by subgraphWithCodeMode<String, Research>(codeMode, "research") { topic -> researchTask(topic) }
+        val research by researchSubgraph
 
         val plan by subgraphWithTask<Research, Outline>(tools = emptyList(), name = "plan") { research ->
             planTask(research)

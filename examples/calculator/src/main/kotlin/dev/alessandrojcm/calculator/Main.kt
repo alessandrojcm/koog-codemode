@@ -15,9 +15,8 @@ private val demoPrompts =
 private const val CODE_MODE_FLAG = "--code-mode"
 
 suspend fun main(args: Array<String>) {
-    val apiKey =
-        System.getenv(OpenCodeGo.API_KEY_ENV)
-            ?: error("Set ${OpenCodeGo.API_KEY_ENV} (run through `mise run run`, which loads it with fnox).")
+    val apiKey = OpenCodeGo.apiKey()
+    val llm = OpenCodeGo.live(OpenCodeGo.deepSeekV41Flash)
     val mode = if (args.firstOrNull() == CODE_MODE_FLAG) CalculatorMode.CODE_MODE else CalculatorMode.TOOL_CALLING
     val prompts =
         args
@@ -30,7 +29,7 @@ suspend fun main(args: Array<String>) {
     OpenCodeGo.executor(apiKey).use { executor ->
         // In code mode the tool events include each call the program makes, after its run_code call.
         val agent =
-            calculatorAgent(executor, OpenCodeGo.deepSeekV41Flash, OpenCodeGo.params, mode) {
+            calculatorAgent(executor, llm.model, llm.params, mode) {
                 handleEvents {
                     onToolCallStarting { println("Tool called: ${it.toolName}, args=${it.toolArgs}") }
                     onToolCallCompleted { println("Tool result: ${it.toolName} -> ${it.toolResult ?: "(none)"}") }

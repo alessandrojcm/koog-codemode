@@ -80,6 +80,7 @@ class BillingAgentTest {
                 "every invoice charged exactly once",
             )
             assertEquals((1..5).map { "rcpt-$it" }, process.ledger.charges.map { it.receipt })
+            assertTrue(LedgerAudit(process.ledger.charges).chargedExactlyOnce)
 
             val (crashed, recovered) = process.reports.toList()
             assertIs<SimulatedCrash>(crashed.failure)

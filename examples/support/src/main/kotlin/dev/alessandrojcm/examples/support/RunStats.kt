@@ -1,4 +1,4 @@
-package dev.alessandrojcm.tone
+package dev.alessandrojcm.examples.support
 
 import ai.koog.agents.features.eventHandler.feature.EventHandlerConfig
 import ai.koog.prompt.message.MessagePart
@@ -28,7 +28,10 @@ class RunStats {
     /** Every tool that ran, by name. */
     val toolRunsByName: Map<String, Int> get() = toolRuns.toSortedMap()
 
-    /** How many leaf tone-tool calls ran, whether the LLM made them or a program did. */
+    /** How many tools ran in all, whether the LLM called them or a program did. */
+    val toolRunCount: Int get() = toolRuns.values.sum()
+
+    /** How many tools ran other than `run_code` programs, whether the LLM called them or a program did. */
     val leafToolRunCount: Int get() = toolRuns.entries.filter { it.key != CodeModeTool.DEFAULT_NAME }.sumOf { it.value }
 
     /** How many `run_code` programs the LLM wrote and ran. */

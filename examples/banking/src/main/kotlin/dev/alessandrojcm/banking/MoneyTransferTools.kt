@@ -13,6 +13,7 @@ import dev.alessandrojcm.codemode.durable.InMemoryIdempotencyStore
 import dev.alessandrojcm.codemode.durable.once
 import kotlinx.serialization.Serializable
 import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.ConcurrentLinkedQueue
 
 private const val DEFAULT_CURRENCY = "EUR"
@@ -132,21 +133,26 @@ class Payments(
 }
 
 /**
- * The one effectful transfer tool. It reads its call key from [ToolCallMetadata] with [CodeModeTool.callKeyOf] and
- * sends the transfer through [payments] at most once per key, so that a durable program run that repeats the call
- * after a crash does not send the money twice.
+ * The one effectful transfer tool. In code mode it reads its call key from [ToolCallMetadata] with
+ * [CodeModeTool.callKeyOf] and sends the transfer through [payments] at most once per key, so that a durable program
+ * run that repeats the call after a crash does not send the money twice.
+ *
+ * With [keyed] false, for [BankingMode.TOOL_CALLING], the LLM calls it directly and there is no call key: Koog gives a
+ * plain tool call no metadata to dedupe on. Then each confirmed call sends a transfer, under a key of its own, as the
+ * notebook's `sendMoney` does. Keyed, a call without a call key fails rather than send money without the guarantee.
  *
  * Reading the call key needs a [ToolBase]: Koog's `@Tool` methods and [Tool] subclasses do not receive the call's
  * metadata.
  */
 class SendMoneyTool(
     private val payments: Payments,
+    private val keyed: Boolean = true,
 ) : ToolBase<SendMoneyTool.Args, String>(
         typeToken<Args>(),
         typeToken<String>(),
         "sendMoney",
-        "Sends money from the user to a contact. If confirmed=false, returns REQUIRES_CONFIRMATION. " +
-            "The transfer is applied at most once per call, so retrying it after a crash is safe.",
+        "Sends money from the user to a contact. If confirmed=false, returns REQUIRES_CONFIRMATION." +
+            if (keyed) " The transfer is applied at most once per call, so retrying it after a crash is safe." else "",
     ) {
     /** `sendMoney`'s arguments. */
     @Serializable
@@ -182,8 +188,12 @@ class SendMoneyTool(
             return "REQUIRES_CONFIRMATION: $summary"
         }
         val callKey =
-            checkNotNull(CodeModeTool.callKeyOf(metadata)) {
-                "sendMoney runs only in a code-mode program, which gives each call a call key"
+            if (keyed) {
+                checkNotNull(CodeModeTool.callKeyOf(metadata)) {
+                    "A keyed sendMoney runs only in a code-mode program, which gives each call a call key"
+                }
+            } else {
+                "unkeyed:${UUID.randomUUID()}"
             }
         val transfer = Transfer(callKey, args.senderId, args.amount, args.recipientId, args.purpose)
         // In a real system the payment API call goes here, inside the once-per-key guard.

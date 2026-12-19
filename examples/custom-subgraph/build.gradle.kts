@@ -2,8 +2,9 @@ import dev.detekt.gradle.Detekt
 import org.jetbrains.kotlin.gradle.ExperimentalKotlinGradlePluginApi
 import org.jetbrains.kotlin.gradle.dsl.ReturnValueCheckerMode
 
-// An example: a port of Koog's CustomSubgraph example (Java) to Kotlin, with its research subgraph in code mode. Three
-// subgraphs in sequence: research with a canned web search, planning an outline, and writing a summary.
+// An example: a port of Koog's CustomSubgraph example (Java) to Kotlin. Three subgraphs in sequence: research with a
+// canned web search, planning an outline, and writing a summary. The research subgraph either has the LLM call the
+// search itself, as Koog's example does, or, by default, write one program in code mode that runs every search.
 plugins {
     kotlin("jvm")
     kotlin("plugin.serialization")
@@ -49,6 +50,14 @@ application {
 }
 
 tasks.named<JavaExec>("run") {
+    jvmArgs(codeModeJvmArgs)
+}
+
+tasks.register<JavaExec>("compare") {
+    description = "Researches one topic with and without code mode against OpenCode Go and compares the runs"
+    group = ApplicationPlugin.APPLICATION_GROUP
+    classpath = sourceSets.main.get().runtimeClasspath
+    mainClass = "dev.alessandrojcm.customsubgraph.compare.CompareKt"
     jvmArgs(codeModeJvmArgs)
 }
 

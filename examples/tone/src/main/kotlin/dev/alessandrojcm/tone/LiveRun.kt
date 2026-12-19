@@ -3,15 +3,14 @@ package dev.alessandrojcm.tone
 import ai.koog.agents.features.eventHandler.feature.handleEvents
 import ai.koog.prompt.executor.model.PromptExecutor
 import ai.koog.utils.io.use
+import dev.alessandrojcm.examples.support.GoModel
+import dev.alessandrojcm.examples.support.MeasuredRun
 import dev.alessandrojcm.examples.support.OpenCodeGo
-import kotlin.time.Duration
-import kotlin.time.TimeSource
+import dev.alessandrojcm.examples.support.Outcome
+import dev.alessandrojcm.examples.support.measureRun
 
-/**
- * What live runs call: hy4-flash, the cheapest model on OpenCode Go with tool calling on Chat Completions. It accepts
- * only reasoning effort `none` or `high`, so live runs keep the model's default.
- */
-val LIVE_LLM: LlmSetup = LlmSetup(OpenCodeGo.hy4Flash, OpenCodeGo.defaultReasoningParams)
+/** What live runs call: hy4-flash, unless `OPENCODE_GO_MODEL` picks another model. */
+val LIVE_LLM: GoModel = OpenCodeGo.live(OpenCodeGo.hy4Flash)
 
 /** A preview of a tool result short enough for a live run's log, so the structured results stay readable. */
 private const val RESULT_PREVIEW = 120
@@ -40,28 +39,24 @@ suspend fun analyseLogging(
 
 private fun preview(result: String?): String = result?.take(RESULT_PREVIEW) ?: "(none)"
 
-/** One measured run of the agent: what it took, from Koog's events, and its answer. */
-class MeasuredRun(
-    val stats: RunStats,
-    val wallTime: Duration,
-    val answer: String,
-)
-
-/** Analyses [document] in [mode] on [executor] and measures the run. `Compare`'s run. */
+/**
+ * Analyses [document] in [mode] on [executor] with [llm] and measures the run; it is correct when its answer
+ * [reports] the document's [summarize]. `Compare`'s run.
+ */
 suspend fun measuredRun(
     executor: PromptExecutor,
     document: String,
     mode: ToneMode,
-): MeasuredRun {
-    val stats = RunStats()
-    return toneAgent(executor, mode) {
-        handleEvents { stats.record(this) }
-    }.use { agent ->
-        val start = TimeSource.Monotonic.markNow()
-        val answer = agent.run(document)
-        MeasuredRun(stats, start.elapsedNow(), answer)
+    llm: GoModel = LIVE_LLM,
+): MeasuredRun =
+    measureRun { stats ->
+        toneAgent(executor, mode, llm = llm) {
+            handleEvents { stats.record(this) }
+        }.use { agent ->
+            val answer = agent.run(document)
+            Outcome(answer, reports(answer, summarize(document)))
+        }
     }
-}
 
 /** The tone an answer gives as overall: the first tone after "overall" in its sentence, or one right before it. */
 private val OVERALL_TONE =

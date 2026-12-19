@@ -3,6 +3,7 @@ package dev.alessandrojcm.journal.memory
 import ai.koog.agents.core.agent.AIAgent
 import ai.koog.agents.core.agent.GraphAIAgent
 import ai.koog.agents.core.agent.config.AIAgentConfig
+import ai.koog.agents.core.tools.ToolRegistry
 import ai.koog.agents.snapshot.providers.InMemoryPersistenceStorageProvider
 import ai.koog.prompt.dsl.prompt
 import ai.koog.prompt.executor.model.PromptExecutor
@@ -24,15 +25,38 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.serialization.builtins.serializer
 
-/** Room for a few rounds of tool calls: each takes two or three node runs. */
-private const val MAX_AGENT_ITERATIONS = 20
+/**
+ * Room for a few rounds of tool calls: each takes two or three node runs, and an LLM calling `charge` itself may take
+ * a round per invoice.
+ */
+private const val MAX_AGENT_ITERATIONS = 50
 
 /** Small, so that a five-call program takes a snapshot before the crash. The default is 32. */
 private const val SNAPSHOT_EVERY = 2
 
-private const val SYSTEM_PROMPT =
-    "You bill customers. Do all of the work in a single program for the ${CodeModeTool.DEFAULT_NAME} tool: " +
-        "charge each invoice once, one after another, and return the receipt ids. Then answer with the receipt ids."
+/** How the agent bills the invoices. */
+enum class BillingMode(
+    val systemPrompt: String,
+) {
+    /**
+     * Plain Koog tool calling, the "before": the LLM calls `charge` itself, a round trip at a time, with no code mode
+     * and no journal. A retried attempt starts the conversation over.
+     */
+    TOOL_CALLING(
+        "You bill customers. Charge each invoice once, one after another, with the charge tool. " +
+            "Then answer with the receipt ids.",
+    ),
+
+    /**
+     * Durable code mode, the "after": the LLM writes one program that calls `charge` for each invoice, and a retried
+     * attempt resumes the graph from its checkpoint and the program from its snapshot and journal.
+     */
+    CODE_MODE(
+        "You bill customers. Do all of the work in a single program for the ${CodeModeTool.DEFAULT_NAME} tool: " +
+            "charge each invoice once, one after another, and return the receipt ids. " +
+            "Then answer with the receipt ids.",
+    ),
+}
 
 /**
  * The LLM an agent talks to: the client, the model and its parameters.
@@ -86,25 +110,30 @@ class WatchedSnapshotStore(
 }
 
 /**
- * An agent that bills customers in code mode, durably within this process: the LLM writes one program that calls
- * [charge] for each invoice, and if the agent run dies mid-program, [LocalSupervisor][dev.alessandrojcm.codemode.supervision.LocalSupervisor]
- * runs it again, and the new attempt resumes the graph from its checkpoint and the program from its snapshot and
- * journal.
+ * An agent that bills customers, run by [LocalSupervisor][dev.alessandrojcm.codemode.supervision.LocalSupervisor],
+ * which runs it again if an attempt dies.
+ *
+ * In [BillingMode.CODE_MODE] it is durable within this process: the LLM writes one program that calls [charge] for each
+ * invoice, and the new attempt resumes the graph from its checkpoint and the program from its snapshot and journal. In
+ * [BillingMode.TOOL_CALLING] the LLM calls [charge] itself, as a plain Koog agent does, and the new attempt starts
+ * over: nothing records which charges the dead attempt made.
  *
  * @param llm the LLM.
  * @param charge the `charge` tool.
- * @param durability the stores every attempt shares.
+ * @param durability the stores every attempt shares; code mode only.
+ * @param mode how the agent bills.
  * @param installFeatures more features for each agent instance, such as event handlers.
- * @param programRuns told how each execution of a durable program run ended.
+ * @param programRuns told how each execution of a durable program run ended; code mode only.
  */
 class BillingAgent(
     private val llm: Llm,
-    charge: ChargeTool,
-    private val durability: InMemoryDurability,
+    private val charge: ChargeTool,
+    private val durability: InMemoryDurability = InMemoryDurability(),
+    private val mode: BillingMode = BillingMode.CODE_MODE,
     private val installFeatures: GraphAIAgent.FeatureContext.() -> Unit = {},
     private val programRuns: ProgramRunListener = ProgramRunListener {},
 ) {
-    /** The code-mode tool, whose program calls [charge]. */
+    /** The code-mode tool, whose program calls [charge]. Unused in [BillingMode.TOOL_CALLING]. */
     val codeMode: CodeModeTool = CodeModeTool(listOf(charge))
 
     /**
@@ -117,23 +146,37 @@ class BillingAgent(
         }
 
     /** A new agent instance. */
-    fun agent(): GraphAIAgent<String, String> =
-        AIAgent(
-            promptExecutor = llm.executor,
-            agentConfig =
-                AIAgentConfig(prompt("billing", llm.params) { system(SYSTEM_PROMPT) }, llm.model, MAX_AGENT_ITERATIONS),
-            strategy = strategy(),
-            toolRegistry = codeMode.toolRegistry,
-            installFeatures = {
-                installFeatures()
-                installDurableCodeMode(durability.storage) {
-                    snapshotEvery = SNAPSHOT_EVERY
-                    onProgramRun(programRuns)
-                }
-            },
-        )
+    fun agent(): GraphAIAgent<String, String> {
+        val agentConfig =
+            AIAgentConfig(prompt("billing", llm.params) { system(mode.systemPrompt) }, llm.model, MAX_AGENT_ITERATIONS)
+        return when (mode) {
+            BillingMode.TOOL_CALLING -> {
+                AIAgent(
+                    promptExecutor = llm.executor,
+                    agentConfig = agentConfig,
+                    strategy = toolCallingStrategy(),
+                    toolRegistry = ToolRegistry { tool(charge) },
+                    installFeatures = installFeatures,
+                )
+            }
 
-    private fun strategy() = codeModeStrategy(codeMode, "durable-billing")
+            BillingMode.CODE_MODE -> {
+                AIAgent(
+                    promptExecutor = llm.executor,
+                    agentConfig = agentConfig,
+                    strategy = codeModeStrategy(codeMode, "durable-billing"),
+                    toolRegistry = codeMode.toolRegistry,
+                    installFeatures = {
+                        installFeatures()
+                        installDurableCodeMode(durability.storage) {
+                            snapshotEvery = SNAPSHOT_EVERY
+                            onProgramRun(programRuns)
+                        }
+                    },
+                )
+            }
+        }
+    }
 
     companion object {
         /** The name of [supervised]. */

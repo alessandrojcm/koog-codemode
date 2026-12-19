@@ -43,27 +43,34 @@ data class ListResult(
 )
 
 /**
- * One side effect a tool applied: the call key it applied it under, the tool, and what it touched (a path or a
- * command).
+ * One side effect a tool applied: the call key it applied it under (`null` in tool-calling mode, which has none), the
+ * tool, and what it touched (a path or a command).
  */
 data class Effect(
-    val callKey: String,
+    val callKey: String?,
     val tool: String,
     val target: String,
 )
 
 /**
- * The project generator's tools, confined to [root]: Koog's example's tools, adapted to code mode. The ones with side
- * effects are idempotent on the call key through [idempotency], the library's [IdempotencyStore]: a call that was in
- * flight when a durable program run died runs again on recovery with the same call key, and gets the result it recorded
- * the first time instead of applying its effect again. The record and the effect are not atomic: a node dying after the
- * effect but before the record applies it again on recovery, which a file system can't prevent. After applying an
- * effect and recording it, they call [onEffect], before answering; the crash test throws from it to kill a run with a
- * call in flight.
+ * The project generator's tools, confined to [root]: Koog's example's tools, adapted to code mode.
+ *
+ * In code mode ([idempotency] given), the ones with side effects are idempotent on the call key through [idempotency],
+ * the library's [IdempotencyStore]: a call that was in flight when a durable program run died runs again on recovery
+ * with the same call key, and gets the result it recorded the first time instead of applying its effect again. The
+ * record and the effect are not atomic: a node dying after the effect but before the record applies it again on
+ * recovery, which a file system can't prevent. They refuse a call without a call key, one not made by a code-mode
+ * program, rather than apply it unguarded.
+ *
+ * In tool-calling mode ([idempotency] `null`), the LLM calls them itself, and they apply every call, as Koog's
+ * example's tools do: nothing makes such a run durable, so there is no recovery to guard against.
+ *
+ * After applying an effect (and recording it, in code mode), they call [onEffect], before answering; the crash test
+ * throws from it to kill a run with a call in flight.
  */
 class ProjectGeneratorTools(
     root: Path,
-    private val idempotency: IdempotencyStore,
+    private val idempotency: IdempotencyStore?,
     private val onEffect: suspend (Effect) -> Unit = {},
 ) {
     private val absoluteRoot = root.toAbsolutePath().normalize()
@@ -83,9 +90,9 @@ class ProjectGeneratorTools(
     }
 
     /**
-     * Runs [apply] once per call key, the one in [metadata]: a call key [idempotency] has a result for gets that result
-     * without [apply] running. Otherwise [apply] runs, its result is recorded (a failure too, so that a recovery
-     * answers it the same way), and [onEffect] hears of it.
+     * In code mode, runs [apply] once per call key, the one in [metadata]: a call key [idempotency] has a result for
+     * gets that result without [apply] running. Otherwise [apply] runs, its result is recorded (a failure too, so that
+     * a recovery answers it the same way), and [onEffect] hears of it. In tool-calling mode, [apply] runs every time.
      */
     private suspend fun effect(
         metadata: ToolCallMetadata,
@@ -93,6 +100,11 @@ class ProjectGeneratorTools(
         target: String,
         apply: () -> OpResult,
     ): OpResult {
+        if (idempotency == null) {
+            val result = attempt(apply)
+            onEffect(Effect(null, tool, target))
+            return result
+        }
         val callKey =
             checkNotNull(CodeModeTool.callKeyOf(metadata)) {
                 "$tool runs only in a code-mode program, which gives each call a call key"
@@ -101,17 +113,21 @@ class ProjectGeneratorTools(
         val result =
             idempotency.once(callKey) {
                 applied = true
-                try {
-                    apply()
-                } catch (failure: IOException) {
-                    OpResult(ok = false, message = failure.message)
-                } catch (failure: IllegalArgumentException) {
-                    OpResult(ok = false, message = failure.message)
-                }
+                attempt(apply)
             }
         if (applied) onEffect(Effect(callKey, tool, target))
         return result
     }
+
+    /** Runs [apply], answering a file-system failure or a path outside the root as a failed result. */
+    private fun attempt(apply: () -> OpResult): OpResult =
+        try {
+            apply()
+        } catch (failure: IOException) {
+            OpResult(ok = false, message = failure.message)
+        } catch (failure: IllegalArgumentException) {
+            OpResult(ok = false, message = failure.message)
+        }
 
     /** A path argument. */
     @Serializable

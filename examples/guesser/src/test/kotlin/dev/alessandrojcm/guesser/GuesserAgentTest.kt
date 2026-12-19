@@ -108,7 +108,7 @@ class GuesserAgentTest {
                 mockLLMAnswer(ANSWER).asDefaultResponse
             }
         val game = GuesserGame(range, codeModeLimits = limits)
-        return guesserAgent(executor, OpenCodeGo.deepSeekV41Flash, user, game) {
+        return guesserAgent(executor, OpenCodeGo.deepSeekV41Flash.model, user, game) {
             observed.install(this)
         }.use { it.run(START_PROMPT) }
     }

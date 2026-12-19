@@ -1,10 +1,12 @@
 package dev.alessandrojcm.journal.memory
 
+import ai.koog.agents.core.tools.Tool
 import ai.koog.agents.testing.tools.getMockExecutor
 import ai.koog.prompt.executor.model.PromptExecutor
 import ai.koog.prompt.llm.LLMCapability
 import ai.koog.prompt.llm.LLMProvider
 import ai.koog.prompt.llm.LLModel
+import ai.koog.serialization.typeToken
 import dev.alessandrojcm.codemode.testing.mockLLMProgram
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -58,6 +60,39 @@ fun mockLLM(): PromptExecutor =
         mockLLMAnswer(ANSWER) onRequestContains "rcpt-5"
         mockLLMAnswer("unexpected request").asDefaultResponse
     }
+
+/**
+ * What the tool-calling mock LLM answers once it has the receipts. It gets them only in the retry, whose five charges
+ * take the ledger's fifth to ninth receipts: the dead attempt's four charges stay applied.
+ */
+const val TOOL_CALLING_ANSWER: String = "Charged 5 invoices: rcpt-5, rcpt-6, rcpt-7, rcpt-8, rcpt-9."
+
+/**
+ * A scripted LLM for [BillingMode.TOOL_CALLING]: it answers [REQUEST] with one `charge` call per invoice, in one
+ * response, and the receipts with [TOOL_CALLING_ANSWER].
+ */
+fun mockToolCallingLLM(): PromptExecutor =
+    getMockExecutor {
+        val charge = ChargeStandIn()
+        mockLLMToolCall(
+            INVOICES.map { (customer, cents) ->
+                charge to ChargeTool.Args(customer, cents)
+            },
+        ) onRequestEquals
+            REQUEST
+        mockLLMAnswer(TOOL_CALLING_ANSWER) onRequestContains "rcpt-"
+        mockLLMAnswer("unexpected request").asDefaultResponse
+    }
+
+/**
+ * What Koog's mock needs of `charge` to encode a call of it: a [Tool] with its name and arguments. [ChargeTool] is a
+ * `ToolBase`, which the mock doesn't take; the agent's own [ChargeTool] runs the call.
+ */
+private class ChargeStandIn :
+    Tool<ChargeTool.Args, String>(typeToken<ChargeTool.Args>(), typeToken<String>(), "charge", "Charges a customer.") {
+    override suspend fun execute(args: ChargeTool.Args): String =
+        error("The mock's stand-in for charge doesn't run; put a ChargeTool in the agent's registry")
+}
 
 /** Kills the agent run, as a crash would. An `Error`, because Koog turns a tool's `Exception` into a result. */
 class SimulatedCrash(

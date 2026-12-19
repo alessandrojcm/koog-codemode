@@ -12,6 +12,54 @@ mise x -- gradle :examples:calculator:test    # or ./gradlew :examples:calculato
 Most examples can also run against a real LLM through [OpenCode Go](https://opencode.ai/docs/console/go/). Those
 commands need an `OPENCODE_KEY`, which `fnox` reads from your keychain (see `fnox.toml`).
 
+Live runs use Hy4 Flash or DeepSeek V4.1 Flash, both paid. To run any of them on a free model instead, set
+`OPENCODE_GO_MODEL`:
+
+```sh
+OPENCODE_GO_MODEL=subq-savant-1.4-free mise run tone:compare
+```
+
+`subq-savant-1.4-free` is free and doesn't train on your requests. Go's other free models only work if your account
+allows providers that train on request data.
+
+## Before and after
+
+Every example that talks to an LLM also runs without code mode, with the LLM calling the same tools itself one at a
+time, as Koog's original examples do. Its `compare` task runs one task both ways and prints, for each run, whether it
+was right, the wall time, the LLM calls, the tool calls and the tokens:
+
+```sh
+OPENCODE_GO_MODEL=subq-savant-1.4-free mise run guesser:compare 2    # 2 runs in each mode
+```
+
+Averages of 2 runs per mode on `subq-savant-1.4-free`, measured on 2026-12-19. "Correct" is each example's own check,
+the same in both modes, and doesn't trust what the agent says it did.
+
+| example | mode | correct | wall s | LLM calls | input tokens | output tokens |
+|---|---|---|---|---|---|---|
+| calculator | tool calling | 2/2 | 399.8 | 13.0 | 19,977 | 24,469 |
+| | code mode | 2/2 | 20.6 | 2.0 | 2,048 | 1,549 |
+| tone | tool calling | 2/2 | 118.9 | 3.0 | 6,003 | 7,073 |
+| | code mode | 2/2 | 25.3 | 2.0 | 3,487 | 1,824 |
+| guesser | tool calling | 2/2 | 11.1 | 8.0 | 6,056 | 398 |
+| | code mode | 2/2 | 10.1 | 2.0 | 1,535 | 600 |
+| custom-subgraph | tool calling | 2/2 | 57.5 | 8.0 | 23,379 | 4,919 |
+| | code mode | 2/2 | 42.6 | 3.0 | 5,053 | 2,276 |
+| banking | tool calling | 2/2 | 24.0 | 8.0 | 7,417 | 1,525 |
+| | code mode | 2/2 | 58.5 | 6.0 | 5,725 | 3,056 |
+| projectgen | tool calling | 2/2 | 93.2 | 20.0 | 119,565 | 4,993 |
+| | code mode | 1/2 | 179.0 | 13.5 | 68,463 | 10,760 |
+| journal-memory | tool calling | 0/2 | 21.4 | 6.5 | 3,363 | 946 |
+| | code mode | 2/2 | 7.5 | 2.0 | 1,245 | 402 |
+
+Code mode wins clearly where a task needs many tool calls that the LLM would otherwise make one round trip at a time
+(calculator, tone, custom-subgraph), and on correctness where a run must survive a crash (journal-memory, where the
+plain agent's retry charged four customers twice). Where a request needs only a handful of calls (guesser, banking),
+code mode still makes fewer LLM calls, but writing the program costs about as much as the round trips it saves.
+projectgen is slower in code mode: its programs run Gradle builds, which outlast a program's default 10-second
+timeout, so the LLM rewrites them; in the failed run the agent reported a build that the independent check found
+broken.
+
 ## Basics
 
 ### calculator
@@ -33,6 +81,7 @@ document.
 
 ```sh
 mise run tone --code-mode
+mise run tone:compare        # the demo document with and without code mode
 ```
 
 ### guesser
@@ -42,7 +91,9 @@ search is one program. The tool waits for a person to answer, so the example cha
 [limits](../docs/guide.md#limits) to allow for that.
 
 ```sh
-mise run guesser --console    # you answer the questions
+mise run guesser --console        # you answer the questions
+mise run guesser --tool-calling   # the LLM asks each question itself
+mise run guesser:compare          # guesses 42 in 1..100 both ways; correct only if 42 was confirmed
 ```
 
 ## Code mode inside a larger graph
@@ -55,7 +106,11 @@ as in [Using the program's result in your own nodes](../docs/guide.md#using-the-
 
 ```sh
 mise run custom-subgraph "the history of artificial intelligence"
+mise run custom-subgraph:compare   # research step as Koog's tool-calling task subgraph, then in code mode
 ```
+
+The comparison counts a run correct when the summary uses the research: the Dartmouth workshop, an AI winter, and deep
+learning or the Transformer.
 
 ### banking
 
@@ -67,7 +122,12 @@ a [call key](../docs/guide.md#tools-that-must-not-run-twice) so a crash never se
 
 ```sh
 mise run banking "Send 25 euros to Daniel for dinner"
+mise run banking:compare   # both demo requests, with the notebook's tools and then in code mode
 ```
+
+Without code mode, the LLM gets the notebook's own tools (`getTransactions` as text, and `sumArray`), and `sendMoney`
+has no call key to dedupe on, as in the notebook. A run is correct if exactly one 25-euro transfer reached Alice and the
+answer gives the right restaurant total.
 
 ### projectgen
 
@@ -76,7 +136,11 @@ and run commands, and each one is safe to run again after a crash.
 
 ```sh
 mise run projectgen "a Kotlin hello-world app"
+mise run projectgen:compare   # one project each way; correct only if `gradle build` passes in it afterwards
 ```
+
+Without code mode, the LLM calls the file and command tools itself and nothing makes the run durable, as in Koog's
+example, so the tools apply every call. In code mode they still refuse a call without a call key.
 
 ## Surviving crashes
 
@@ -89,6 +153,8 @@ again in the same process. The second attempt doesn't charge the first customers
 
 ```sh
 mise run journal-memory
+mise run journal-memory --tool-calling   # plain tool calling: the retry charges the first customers again
+mise run journal-memory:compare          # the same crash both ways, live; correct if everyone is charged once
 ```
 
 ### journal-postgres
@@ -124,4 +190,5 @@ mise run redis:demo
 
 ## Shared code
 
-[support](support) isn't an example. It holds the OpenCode Go client that the live runs share.
+[support](support) isn't an example. It holds the OpenCode Go client and models that the live runs share, and the
+`Comparison` that the `compare` tasks print their tables with.

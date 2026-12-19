@@ -30,13 +30,15 @@ calls the agent's tools through Koog's environment.
   `getMockExecutor` and never call an LLM. Only the `mise` tasks that run through `fnox exec` reach the network (for
   example `calculator`, `tone`, `banking`, `journal-memory --live`); they load `OPENCODE_KEY` from the keychain.
 - Talk to OpenCode Go through `OpenCodeGo` in `examples/support`, which uses Koog's `OpenAILLMClient` on Go's Chat
-  Completions endpoint. Koog's `DeepSeekLLMClient` fails there because Go's responses omit the `system_fingerprint`
-  field it requires.
+  Completions endpoint, or its Responses endpoint for models Go serves only there. Koog's `DeepSeekLLMClient` fails
+  on Chat Completions because Go's responses omit the `system_fingerprint` field it requires.
 - Go requires a custom `User-Agent` and a stable `x-opencode-session` header per conversation; `OpenCodeGo.executor`
   sends both.
-- Keep live runs few and on cheap models (currently `hy4-flash` and `deepseek-v4.1-flash`): they draw from a shared
-  subscription allowance. In tool-calling mode, `calculator:compare` takes about 10 minutes per run. List models and
-  prices with `curl https://opencode.ai/inference/go/v1/models`.
+- Run live examples you start yourself with `OPENCODE_GO_MODEL=subq-savant-1.4-free`: it is free and draws nothing
+  from the shared allowance that the examples' default models (`hy4-flash`, `deepseek-v4.1-flash`) use. Go's free
+  Chat Completions models (`beam-contributor`, `iceman-contributor-free`) reject requests unless the account allows
+  providers that train on request data; don't change that setting. In tool-calling mode, `calculator:compare` takes
+  up to 10 minutes per run. List models and prices with `curl https://opencode.ai/inference/go/v1/models`.
 
 ## Koog
 
