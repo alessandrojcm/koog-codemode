@@ -197,7 +197,7 @@ the program.
 | `slice` | none | `SliceExceeded` | How long the program computes between two tool results |
 | `maxSteps` | none | `StepExceeded` | Interpreter steps: a bound on work that doesn't depend on the machine |
 | `maxHeapBytes` | none | `MemoryLimitExceeded` | The bytes the program's heap holds |
-| `maxToolCalls` | none | `ToolCallLimitExceeded` | Tool calls per program; a call past it throws without running |
+| `maxToolCalls` | none | `ToolCallLimitExceeded` | Tool calls per program; a call past it throws without running. Through a `for…of` or `finally`, the run ends as `ExecutionFailure` |
 | `maxConcurrentToolCalls` | none | | Tool calls running at once; further calls wait |
 
 Under the default `Wall` clock the timeout counts **time spent waiting for tools**: a program whose tools are slow, such

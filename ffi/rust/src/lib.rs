@@ -138,7 +138,9 @@ pub struct RuntimeLimits {
     pub max_heap_bytes: Option<u64>,
     /// The most tool calls a run may make, counted by call id: every call the run has made, including those a durable
     /// run replays from its journal or remakes after a snapshot. A call past it throws `ToolCallLimitExceeded` in the
-    /// program without reaching the host, so it is never journaled.
+    /// program without reaching the host, so it is never journaled. An uncaught refusal ends the run with that kind,
+    /// unless it leaves a `for…of` or a `finally` on the way: psychoscript gives the program a host failure that a
+    /// handler receives, and those are handlers too, so the run ends as an `ExecutionFailure` with the same message.
     pub max_tool_calls: Option<u64>,
 }
 
@@ -242,7 +244,6 @@ pub struct CodeModeRuntime {
     random: Option<Arc<Mutex<u64>>>,
     abort: Abort,
     sequencers: Arc<Sequencers>,
-    max_tool_calls: Option<u64>,
     /// Whether a durable run waits for a suspend to be answered, which tests polling by hand wait for.
     #[cfg(any(test, feature = "testing"))]
     suspend_pending: std::sync::atomic::AtomicBool,
@@ -286,7 +287,7 @@ impl CodeModeRuntime {
         .await;
         match finished {
             None => aborted(),
-            Some(Ok(outcome)) => self.outcome(outcome),
+            Some(Ok(outcome)) => program_outcome(outcome),
             Some(Err(interrupted)) => failed("Interrupted", interrupted.to_string()),
         }
     }
@@ -423,7 +424,6 @@ impl CodeModeRuntime {
             random,
             abort: Abort::default(),
             sequencers,
-            max_tool_calls: limits.max_tool_calls,
             #[cfg(any(test, feature = "testing"))]
             suspend_pending: std::sync::atomic::AtomicBool::new(false),
         })
@@ -435,20 +435,6 @@ impl CodeModeRuntime {
         } else {
             &self.runtime
         }
-    }
-
-    /// How a finished run ended. A refused tool call that ends the run uncaught is a `ToolCallLimitExceeded`, as it is
-    /// thrown. psychoscript 0.10.2 keeps a host failure's kind only while the run never left the VM it started in: in a
-    /// run resumed from a snapshot it ends the run as an `ExecutionFailure`, so the refusal's message tells it instead.
-    fn outcome(&self, outcome: psychoscript::Outcome) -> ProgramOutcome {
-        let mut outcome = program_outcome(outcome);
-        if let (Some(max), Some(error)) = (self.max_tool_calls, outcome.error.as_mut()) {
-            let refused = format!("Error: {}", refusal(max));
-            if error.kind == "ExecutionFailure" && error.message.starts_with(&refused) {
-                error.kind = TOOL_CALL_LIMIT_EXCEEDED.to_owned();
-            }
-        }
-        outcome
     }
 
     fn random_state(&self) -> Option<u64> {
@@ -589,7 +575,7 @@ impl DurableRun<'_> {
                     self.program = None;
                     self.suspending = None;
                     match finished {
-                        Ok(RunOutcome::Done(outcome)) => return Poll::Ready((self.owner.outcome(outcome), None)),
+                        Ok(RunOutcome::Done(outcome)) => return Poll::Ready((program_outcome(outcome), None)),
                         Ok(RunOutcome::Suspended(suspended)) => {
                             if let Err(error) = self.save_and_resume(&suspended.state) {
                                 return Poll::Ready((failed("ExecutionFailure", error), None));
@@ -704,7 +690,7 @@ fn tool_function(
         async move {
             if let Some(max) = max_calls {
                 if call_id(&call_key) >= max {
-                    let message = format!("{} tools.{name} was not called.", refusal(max));
+                    let message = format!("The program made more than {max} tool calls; tools.{name} was not called.");
                     return Err(Failure::new(TOOL_CALL_LIMIT_EXCEEDED, message).into());
                 }
             }
@@ -745,11 +731,6 @@ fn tool_function(
 
 /// The diagnostic kind of a tool call refused by [`RuntimeLimits::max_tool_calls`].
 const TOOL_CALL_LIMIT_EXCEEDED: &str = "ToolCallLimitExceeded";
-
-/// How the message of a tool call refused by [`RuntimeLimits::max_tool_calls`] starts.
-fn refusal(max: u64) -> String {
-    format!("The program made more than {max} tool calls;")
-}
 
 /// The call id in a call key, `<runId>:<callId>`: the run id may hold colons, the call id never does. A key in another
 /// shape counts as past any limit, so that a change to psychoscript's keys refuses calls loudly rather than letting

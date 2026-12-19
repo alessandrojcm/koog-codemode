@@ -250,8 +250,9 @@ class DurableSnapshotsTest {
             val durable = DurableProgramRun(journal, RUN_ID, snapshots = snapshots)
             val resumed = runDurably(sequential, fromSnapshot, durable, CodeModeLimits(maxToolCalls = 4))
 
+            // The refusal leaves the program's for…of, which psychoscript treats as a handler: an ExecutionFailure.
             assertTrue(
-                resumed.startsWith("ToolCallLimitExceeded: Error: The program made more than 4 tool calls"),
+                resumed.startsWith("ExecutionFailure: Error: The program made more than 4 tool calls"),
                 resumed,
             )
             assertEquals(listOf("d"), fromSnapshot.calls)

@@ -24,7 +24,9 @@ import kotlin.time.Duration.Companion.seconds
  *   call and job, plus what built-ins spend): a bound on its work that does not depend on the machine.
  * - [maxHeapBytes] (`MemoryLimitExceeded`) is the most bytes the program's heap may hold, in psychoscript's size model.
  * - [maxToolCalls] (`ToolCallLimitExceeded`) is the most tool calls a program may make. A call past it throws in the
- *   program without running; uncaught, it ends the program with that kind.
+ *   program without running; uncaught, it ends the program with that kind. A refusal that leaves a `for…of` loop or a
+ *   `finally` on the way ends it as an `ExecutionFailure` with the same message: psychoscript treats those as handlers
+ *   that received it.
  * - [maxConcurrentToolCalls] is the most tool calls that run at once; a program's further calls wait for one to
  *   finish. Waiting counts against [timeout] like any other wait on a tool.
  *
