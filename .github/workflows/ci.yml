@@ -25,11 +25,17 @@ jobs:
       - uses: jdx/mise-action@v5
       # Gradle's dependencies, its build cache and its JDK toolchains. Saved from main only, and restored everywhere.
       - uses: gradle/actions/setup-gradle@v6
-      # cargo's registry and the native library's dependencies, built in ffi/build/cargo (see ffi/build.gradle.kts).
+      # cargo's downloaded crates. Not its target directory: mbx restores the compilations below.
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: ffi/rust -> ../build/cargo
+          workspaces: ffi/rust
+          cache-targets: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # The native library's compilations, from mbx's store (mise.toml runs cargo through mbx), saved from main only.
+      # `objects`, because Gradle builds in ffi/build/cargo, which the action's default `target` mode doesn't carry.
+      - uses: jdx/mr-boxington-action@v1
+        with:
+          github-cache-mode: objects
       - run: mise run check
       # The log is quiet (`gradle --quiet`), so a failed test is known only from its report.
       - name: Upload test reports

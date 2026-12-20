@@ -686,7 +686,8 @@ use.
 Building works on macOS, Linux and Windows. Choose one way:
 
 - **With [mise](https://mise.jdx.dev):** run `mise install`, then `mise run check`. `mise.toml` pins the JDK, Gradle,
-  Rust and ktlint.
+  Rust and ktlint, and runs cargo through [mr boxington](https://mr-boxington.jdx.dev) (mbx), which caches the native
+  library's compilations and restores them in any checkout or worktree on the machine, and in CI.
 - **Without mise:** install [rustup](https://rustup.rs) and any JDK 17 or later, then run `./gradlew check`. rustup
   installs the Rust version pinned in `ffi/rust/rust-toolchain.toml`, and Gradle downloads the JDK 27 the build
   compiles with.
