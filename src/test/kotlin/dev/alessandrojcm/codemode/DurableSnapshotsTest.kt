@@ -23,6 +23,7 @@ import dev.alessandrojcm.codemode.durable.SnapshotStore
 import dev.alessandrojcm.codemode.durable.programHash
 import io.github.oshai.kotlinlogging.KotlinLogging
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
@@ -32,6 +33,10 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.locks.LockSupport
+import kotlin.coroutines.CoroutineContext
+import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -136,6 +141,34 @@ private class WatchedSnapshots(
         store.delete(runId)
     }
 }
+
+/** Ends the program run, as a node dying would: Koog's environment turns only an `Exception` into a tool failure. */
+private class ProcessDeath : Error("simulated node crash")
+
+/** Runs coroutines on a few threads, each after a short random pause, so that races between them go every way. */
+private class JitteryDispatcher :
+    CoroutineDispatcher(),
+    AutoCloseable {
+    private val threads = Executors.newFixedThreadPool(THREADS)
+
+    override fun dispatch(
+        context: CoroutineContext,
+        block: Runnable,
+    ) = threads.execute {
+        LockSupport.parkNanos(Random.nextLong(MAX_PAUSE_NANOS))
+        block.run()
+    }
+
+    override fun close() = threads.close()
+
+    private companion object {
+        const val THREADS = 4
+        const val MAX_PAUSE_NANOS = 1_000_000L
+    }
+}
+
+/** How many times the crash-and-recover test runs its race, which went wrong about one time in five. */
+private const val CRASHES = 100
 
 private const val RUN_ID = "run-1"
 
@@ -313,6 +346,31 @@ class DurableSnapshotsTest {
             assertEquals(listOf("abc"), second.calls, "c was answered by the journal")
         }
 
+    @Test
+    fun `a snapshot taken while a call's failure ends the run doesn't hold that failure`() =
+        runTest(timeout = 60.seconds) {
+            // c fails at once, while the snapshot after b is being taken and before the run has been aborted.
+            val wrong =
+                (1..CRASHES).mapNotNull {
+                    val journal = InMemoryJournalStore()
+                    val snapshots = InMemorySnapshotStore()
+                    val first = GatedSteps("c")
+                    val _ = first.gates.getValue("c").completeExceptionally(ProcessDeath())
+                    val _ =
+                        JitteryDispatcher().use { jittery ->
+                            assertFailsWith<ProcessDeath> {
+                                withContext(jittery) { runFinishing(first, snapshots, journal) }
+                            }
+                        }
+
+                    val second = GatedSteps()
+                    val recovered = runFinishing(second, snapshots, journal)
+                    (recovered to second.calls).takeIf { ended -> ended != """["a","b","c"]""" to listOf("c") }
+                }
+
+            assertEquals(emptyList(), wrong, "${wrong.size} of $CRASHES recoveries went wrong")
+        }
+
     /** Crashes [sequential] with a snapshot, then recovers with the snapshot store [recovering] made from its one. */
     private suspend fun TestScope.recoverWith(recovering: suspend (ProgramSnapshot) -> SnapshotStore) {
         val journal = CountingJournal()
@@ -403,6 +461,7 @@ class DurableSnapshotsTest {
     private suspend fun runFinishing(
         steps: GatedSteps,
         snapshots: SnapshotStore,
+        journal: JournalStore = InMemoryJournalStore(),
     ): String =
         runDurably(
             """
@@ -411,7 +470,7 @@ class DurableSnapshotsTest {
             return [a, b, await tools.step({ name: "c" })]
             """,
             steps,
-            InMemoryJournalStore(),
+            journal,
             snapshots,
         )
 

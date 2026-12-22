@@ -15,6 +15,7 @@ import dev.alessandrojcm.codemode.ffi.RunStart
 import dev.alessandrojcm.codemode.ffi.SnapshotSink
 import dev.alessandrojcm.codemode.ffi.ToolOutcome
 import dev.alessandrojcm.codemode.ffi.ToolReply
+import dev.alessandrojcm.codemode.outcomeOf
 import dev.alessandrojcm.codemode.programResultJson
 import dev.alessandrojcm.codemode.toJson
 import kotlinx.coroutines.CompletableDeferred
@@ -167,12 +168,10 @@ internal class JournaledRun private constructor(
             }
             return first.reply.await()
         }
-        try {
-            return answer(callId, tool, argsJson, live).also { val _ = made.reply.complete(it) }
-        } finally {
-            // Unanswered: the run is ending, and a call made again ends with it.
-            made.reply.cancel()
-        }
+        // A failure, which ends the run, is the reply too: the same call made again after a snapshot ends with it.
+        val outcome = outcomeOf { answer(callId, tool, argsJson, live) }
+        val _ = outcome.fold(made.reply::complete, made.reply::completeExceptionally)
+        return outcome.getOrThrow()
     }
 
     private suspend fun answer(
