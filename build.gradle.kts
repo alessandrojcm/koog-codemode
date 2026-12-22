@@ -79,7 +79,7 @@ allprojects {
     }
 }
 
-// Publishing to GitHub Packages, which a v* tag does (.github/workflows/publish.yml): every project that applies
+// Publishing to GitHub Packages, which a merge to main does (.github/workflows/publish.yml): every project that applies
 // `maven-publish`, which are the library, its adapters and the native library (ffi), as an artifact named after the
 // project, with its sources. The version comes from gradle.properties. Credentials come from the Gradle properties
 // GitHubPackagesUsername and GitHubPackagesPassword, which CI sets from its token.

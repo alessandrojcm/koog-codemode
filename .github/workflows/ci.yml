@@ -1,5 +1,5 @@
 # Builds from a fresh clone the two ways the README describes: through mise on Linux and macOS, and with only a JDK and
-# rustup on Windows. Releases build the native library for more platforms (publish.yml).
+# rustup on Windows. A push to main that passes is then published as the next version (publish.yml).
 name: CI
 
 on:
@@ -88,3 +88,12 @@ jobs:
             **/build/test-results/
           if-no-files-found: ignore
           retention-days: 14
+
+  publish:
+    name: Publish
+    needs: [mise, plain]
+    if: github.event_name == 'push'
+    permissions:
+      contents: write
+      packages: write
+    uses: ./.github/workflows/publish.yml

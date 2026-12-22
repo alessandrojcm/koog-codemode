@@ -1,21 +1,50 @@
-# Publishes the library, its adapters and the native library to this repository's GitHub Packages Maven registry when
-# a v* tag is pushed: tag v0.2.0 publishes version 0.2.0. The native library is built on one runner per platform and
-# bundled into one koog-codemode-ffi JAR.
+# Publishes the library, its adapters and the native library to this repository's GitHub Packages Maven registry. CI
+# (ci.yml) calls it for each push to main that passes. The version is the latest v<version> tag's with its last number
+# raised by one, and the commit is tagged with it. The native library is built on one runner per platform and bundled
+# into one koog-codemode-ffi JAR.
 #
 # Linux libraries are built on Ubuntu 24.04, so that they load on any glibc that old or newer.
 name: Publish
 
 on:
-  push:
-    tags: ["v*"]
+  workflow_call:
 
 permissions:
   contents: read
 
 jobs:
+  # CI runs on main go one at a time (ci.yml's concurrency group), so no other run takes the same version.
+  version:
+    name: Next version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      # Empty if the commit is already released, as when its whole run is started again.
+      version: ${{ steps.next.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # every tag, and the history that says what they hold
+      - id: next
+        run: |
+          latest=$(git tag --list 'v*' | { grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true; } | sort -V | tail -n 1)
+          if [ -z "$latest" ]; then
+            version=0.1.0
+          elif git merge-base --is-ancestor HEAD "$latest"; then
+            echo "$latest already has this commit: nothing to publish"
+            exit 0
+          else
+            version="${latest#v}"
+            version="${version%.*}.$((${version##*.} + 1))"
+          fi
+          echo "Publishing $version, after ${latest:-no release}"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
   # The platforms other than the publishing runner's own (linux-x86_64), each uploaded as <platform>/<library>.
   native:
     name: Native library (${{ matrix.platform }})
+    needs: version
+    if: needs.version.outputs.version != ''
     strategy:
       matrix:
         include:
@@ -38,13 +67,14 @@ jobs:
 
   publish:
     name: Publish to GitHub Packages
-    needs: native
+    needs: [version, native]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
-      contents: read
+      contents: write # to push the tag
       packages: write
     env:
+      VERSION: ${{ needs.version.outputs.version }}
       PLATFORMS: linux-aarch64 linux-x86_64 macos-aarch64
     steps:
       - uses: actions/checkout@v7
@@ -56,16 +86,21 @@ jobs:
           merge-multiple: true
       - name: Check that the ffi JAR carries every platform's library
         run: |
-          version="${GITHUB_REF_NAME#v}"
-          gradle --quiet :ffi:jar -Pversion="$version" -PnativeLibraries=native
-          found=$(unzip -Z1 "ffi/build/libs/ffi-$version.jar" \
+          gradle --quiet :ffi:jar -Pversion="$VERSION" -PnativeLibraries=native
+          found=$(unzip -Z1 "ffi/build/libs/ffi-$VERSION.jar" \
             | sed -n 's|^dev/alessandrojcm/codemode/ffi/\([^/]*\)/[^/]*koog_codemode[^/]*$|\1|p' | sort | xargs)
           if [ "$found" != "$PLATFORMS" ]; then
             echo "The ffi JAR has libraries for '$found', not '$PLATFORMS'" >&2
             exit 1
           fi
+      # Before publishing, since GitHub Packages takes a version only once: if publishing fails halfway, the next merge
+      # gets a new version instead of failing on this one.
+      - name: Tag the commit
+        run: |
+          git tag "v$VERSION"
+          git push origin "v$VERSION"
       - name: Publish
         env:
           ORG_GRADLE_PROJECT_GitHubPackagesUsername: ${{ github.actor }}
           ORG_GRADLE_PROJECT_GitHubPackagesPassword: ${{ secrets.GITHUB_TOKEN }}
-        run: gradle --quiet publish -Pversion="${GITHUB_REF_NAME#v}" -PnativeLibraries=native
+        run: gradle --quiet publish -Pversion="$VERSION" -PnativeLibraries=native
