@@ -9,7 +9,34 @@ import kotlin.time.Instant
  * finished ones in bulk.
  */
 public class InMemoryJournalStore : JournalStore {
-    private val journals = mutableMapOf<String, Journal>()
+    /**
+     * A run's journal, appended to in place: copying its calls for each append would make a run's appends quadratic.
+     * Guarded by [lock]; callers get a [snapshot].
+     */
+    private class StoredJournal(
+        val header: JournalHeader,
+    ) {
+        var epoch = 0L
+        var programResultJson: String? = null
+        private val calls = mutableListOf<RecordedCall>()
+        private val deliveryIndexes = mutableSetOf<Long>()
+        private val callIndexes = mutableSetOf<Long>()
+
+        fun append(call: RecordedCall) {
+            check(call.deliveryIndex !in deliveryIndexes) {
+                "Program run ${header.runId} already has a record with seq ${call.deliveryIndex}"
+            }
+            check(callIndexes.add(call.callIndex)) {
+                "Program run ${header.runId} already has a record of call ${call.callIndex}"
+            }
+            val _ = deliveryIndexes.add(call.deliveryIndex)
+            calls += call
+        }
+
+        fun snapshot(): Journal = Journal(header, epoch, calls.toList(), programResultJson)
+    }
+
+    private val journals = mutableMapOf<String, StoredJournal>()
     private val lock = Any()
 
     override suspend fun claim(
@@ -23,9 +50,9 @@ public class InMemoryJournalStore : JournalStore {
             if (next <= currentEpoch) {
                 throw FencedOutException(header.runId, next, "the run is already at epoch $currentEpoch")
             }
-            val claimed = current?.copy(epoch = next) ?: Journal(header, next, emptyList(), programResultJson = null)
-            journals[header.runId] = claimed
-            claimed
+            val claimed = current ?: StoredJournal(header).also { journals[header.runId] = it }
+            claimed.epoch = next
+            claimed.snapshot()
         }
 
     override suspend fun recordCall(
@@ -34,14 +61,7 @@ public class InMemoryJournalStore : JournalStore {
         call: RecordedCall,
     ): Unit =
         synchronized(lock) {
-            val journal = owned(runId, epoch)
-            check(journal.calls.none { it.deliveryIndex == call.deliveryIndex }) {
-                "Program run $runId already has a record with seq ${call.deliveryIndex}"
-            }
-            check(journal.calls.none { it.callIndex == call.callIndex }) {
-                "Program run $runId already has a record of call ${call.callIndex}"
-            }
-            journals[runId] = journal.copy(calls = journal.calls + call)
+            owned(runId, epoch).append(call)
         }
 
     override suspend fun complete(
@@ -50,10 +70,10 @@ public class InMemoryJournalStore : JournalStore {
         programResultJson: String,
     ): Unit =
         synchronized(lock) {
-            journals[runId] = owned(runId, epoch).copy(programResultJson = programResultJson)
+            owned(runId, epoch).programResultJson = programResultJson
         }
 
-    override suspend fun read(runId: String): Journal? = synchronized(lock) { journals[runId] }
+    override suspend fun read(runId: String): Journal? = synchronized(lock) { journals[runId]?.snapshot() }
 
     override suspend fun listRunIds(prefix: String): List<String> =
         synchronized(lock) { journals.keys.filter { it.startsWith(prefix) } }
@@ -89,7 +109,7 @@ public class InMemoryJournalStore : JournalStore {
     private fun owned(
         runId: String,
         epoch: Long,
-    ): Journal {
+    ): StoredJournal {
         val journal = checkNotNull(journals[runId]) { "Program run $runId was never claimed" }
         if (journal.epoch != epoch) {
             throw FencedOutException(runId, epoch, "the run is at epoch ${journal.epoch}")
