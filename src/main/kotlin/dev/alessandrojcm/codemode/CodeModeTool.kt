@@ -333,7 +333,7 @@ public class CodeModeTool(
                     } else {
                         // After a failure no call may run: its effect could not be journaled.
                         if (fatal.isCompleted) throw fatal.await()
-                        journal.call(callKey, name, argsJson, live)
+                        journal.call(callKey, name, argsJson, if (isJsonObject(argsJson)) live else refused(name))
                     }
                 }
             CodeModeRuntime(toolNames, host, limits.runtimeLimits(), journal?.determinism).use { runtime ->
@@ -524,6 +524,16 @@ private class Program(
     /** The program's globals besides `tools`, as psychoscript binds them: `inputs`, if it has any. */
     fun bindingsJson(): String? = inputs?.let { JsonObject(mapOf(INPUTS_GLOBAL to it)).toString().wellFormed() }
 }
+
+/** Whether [argsJson], compact JSON the native library wrote, is an object: the only arguments a tool can take. */
+private fun isJsonObject(argsJson: String): Boolean = argsJson.startsWith('{')
+
+/**
+ * What a durable run journals for a call of [tool] with anything but an object, instead of running the tool. The native
+ * library throws the program a `TypeError` with this message; the record gives that error its place in delivery order.
+ */
+private fun refused(tool: String): suspend () -> RecordedResult =
+    { RecordedResult.Threw("tools.$tool takes one object of named arguments") }
 
 /** The global a program reads its inputs from. */
 private const val INPUTS_GLOBAL = "inputs"
