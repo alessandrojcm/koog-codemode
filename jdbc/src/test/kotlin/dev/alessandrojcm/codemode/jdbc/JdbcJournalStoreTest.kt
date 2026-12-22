@@ -161,6 +161,20 @@ class JdbcJournalStoreTest {
         }
 
     @Test
+    fun `a finished run reads back with its output, whether or not it recorded calls`() =
+        runTest {
+            val store = JdbcJournalStore(TestPostgres.shared, freshTables())
+            val calls = listOf(record(0), record(1), record(2))
+            val epoch = store.claim(header("calls"), epoch = null).epoch
+            calls.forEach { store.recordCall("calls", epoch, it) }
+            store.complete("calls", epoch, "done")
+            store.complete("none", store.claim(header("none"), epoch = null).epoch, "nothing to do")
+
+            assertEquals(Journal(header("calls"), epoch, calls, "done"), store.read("calls"))
+            assertEquals(Journal(header("none"), epoch, emptyList(), "nothing to do"), store.read("none"))
+        }
+
+    @Test
     fun `stores with different prefixes keep separate journals`() =
         runTest {
             val one = JdbcJournalStore(TestPostgres.shared, freshTables())
@@ -251,26 +265,42 @@ class JdbcJournalStoreTest {
     @Test
     fun `an append queued behind another node's claim is fenced out and writes nothing`() =
         runTest(timeout = 60.seconds) {
-            val prefix = freshTables()
-            val store = JdbcJournalStore(TestPostgres.shared, prefix)
-            val stale = store.claim(header("run"), epoch = null).epoch
-            val gate = PausedCommits(TestPostgres.shared)
-            val newOwner = JdbcJournalStore(gate, prefix)
-
-            withContext(TestPostgres.threads) {
-                val takeover = async { newOwner.claim(header("run"), epoch = null) }
-                gate.awaitPaused()
-                val append = async { assertFailsWith<FencedOutException> { store.recordCall("run", stale, record(0)) } }
-                val finish = async { assertFailsWith<FencedOutException> { store.complete("run", stale, "done") } }
-                val _ = awaitBackendWaitingOn("${prefix}records")
-                val _ = awaitBackendWaitingOn("UPDATE ${prefix}runs")
-                gate.resume()
-                assertEquals(stale + 1, takeover.await().epoch)
-                val _ = listOf(append, finish).awaitAll()
-            }
-
-            assertEquals(Journal(header("run"), stale + 1, emptyList(), null), store.read("run"))
+            appendBehindClaim(TestPostgres.shared)
         }
+
+    @Test
+    fun `an append queued behind a claim is fenced out though the pool defaults to serializable`() =
+        runTest(timeout = 60.seconds) {
+            // At SERIALIZABLE the queued writes would fail with a serialization error instead of rechecking the epoch.
+            TestPostgres.pool(isolation = "TRANSACTION_SERIALIZABLE").use { pool ->
+                appendBehindClaim(pool)
+
+                pool.connection.use { assertEquals(Connection.TRANSACTION_SERIALIZABLE, it.transactionIsolation) }
+            }
+        }
+
+    /** Queues a stale owner's writes behind another node's claim, both through [pool]. */
+    private suspend fun appendBehindClaim(pool: DataSource) {
+        val prefix = freshTables()
+        val store = JdbcJournalStore(pool, prefix)
+        val stale = store.claim(header("run"), epoch = null).epoch
+        val gate = PausedCommits(pool)
+        val newOwner = JdbcJournalStore(gate, prefix)
+
+        withContext(TestPostgres.threads) {
+            val takeover = async { newOwner.claim(header("run"), epoch = null) }
+            gate.awaitPaused()
+            val append = async { assertFailsWith<FencedOutException> { store.recordCall("run", stale, record(0)) } }
+            val finish = async { assertFailsWith<FencedOutException> { store.complete("run", stale, "done") } }
+            val _ = awaitBackendWaitingOn("${prefix}records")
+            val _ = awaitBackendWaitingOn("UPDATE ${prefix}runs")
+            gate.resume()
+            assertEquals(stale + 1, takeover.await().epoch)
+            val _ = listOf(append, finish).awaitAll()
+        }
+
+        assertEquals(Journal(header("run"), stale + 1, emptyList(), null), store.read("run"))
+    }
 
     /** A data source whose first commit waits, transaction still open, until the test resumes it. */
     private class PausedCommits(

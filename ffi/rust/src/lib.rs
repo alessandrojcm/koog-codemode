@@ -68,7 +68,9 @@ pub struct ToolReply {
 #[uniffi::export(with_foreign)]
 #[async_trait::async_trait]
 pub trait ToolHost: Send + Sync {
-    /// Runs tool `name` with `args_json`, a JSON object. `call_key` is `<runId>:<callId>`, where `callId` counts the
+    /// Runs tool `name` with `args_json`, a JSON object. In a durable run it may be other JSON, when the program passed
+    /// something else: the host must not run the tool then, only journal the call as failed and answer with its `seq`.
+    /// The program sees a `TypeError` whatever the answer's outcome. `call_key` is `<runId>:<callId>`, where `callId` counts the
     /// run's host calls in the order the program makes them.
     ///
     /// In a durable run ([`CodeModeRuntime::execute_durable`]) the same call key can arrive more than once: taking a
@@ -673,8 +675,13 @@ fn diverged(divergence: Divergence) -> (ProgramOutcome, Option<Divergence>) {
 ///
 /// A call whose call id is `max_calls` or more, the run's call past its `max_calls`th, throws `ToolCallLimitExceeded`
 /// without reaching the host. The call id counts every host call the run made, kept across a snapshot and the same in
-/// a replay, so the same calls are refused every time the run is replayed. The refusal settles on the call's first
-/// poll, which psychoscript makes when the call is made, so it reaches the program at the same point each time.
+/// a replay, so the same number of calls run every time the run is replayed. A refusal takes no turn, so where it
+/// reaches the program among the results around it depends on how those were grouped into polls, which a replay may do
+/// differently. No journaled call depends on that: every call after a refused one is refused too.
+///
+/// A call whose argument isn't an object is refused with a `TypeError`, and the program may go on to make more calls.
+/// In a durable run (`idempotent`) their call ids must not depend on the grouping, so the refusal goes through the host,
+/// which journals it, and takes its turn like any other result.
 fn tool_function(
     name: String,
     host: Arc<dyn ToolHost>,
@@ -694,12 +701,16 @@ fn tool_function(
                     return Err(Failure::new(TOOL_CALL_LIMIT_EXCEEDED, message).into());
                 }
             }
-            let args_json = match args.first().map(HostValue::to_json) {
-                None | Some(Some(Json::Null)) => "{}".to_owned(),
-                Some(Some(object @ Json::Object(_))) => object.to_string(),
-                Some(_) => {
+            let (args_json, refusal) = match args.first().map(HostValue::to_json) {
+                None | Some(Some(Json::Null)) => ("{}".to_owned(), None),
+                Some(Some(object @ Json::Object(_))) => (object.to_string(), None),
+                Some(other) => {
                     let message = format!("tools.{name} takes one object of named arguments");
-                    return Err(HostError::named("TypeError", message).into());
+                    let refusal = HostValue::from(HostError::named("TypeError", message));
+                    if !idempotent {
+                        return Err(refusal);
+                    }
+                    (other.unwrap_or(Json::Null).to_string(), Some(refusal))
                 }
             };
             let in_flight = Flight::new(Arc::clone(&sequencer));
@@ -709,6 +720,7 @@ fn tool_function(
                 .map_err(|error| HostValue::from(HostError::new(error.to_string())))?;
             drop(in_flight);
             let result = match reply.outcome {
+                _ if refusal.is_some() => Err(refusal.unwrap_or_default()),
                 ToolOutcome::Success { value_json } => serde_json::from_str::<Json>(&value_json)
                     .map(|value| HostValue::from_json(&value))
                     .map_err(|error| HostValue::from(HostError::new(format!("tool returned invalid JSON: {error}")))),

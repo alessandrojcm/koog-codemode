@@ -886,3 +886,41 @@ fn snapshot_cost() {
         );
     }
 }
+
+// ---------- Calls refused for their arguments ----------
+
+/// One chain catches a call refused for its arguments and goes on; the other makes a call after its own first result.
+const REFUSED_ARGUMENTS: &str = r#"
+    async function refused() {
+      await tools.echo({ v: "a" })
+      let caught
+      try { await tools.echo("not an object") } catch (e) { caught = e.name + ": " + e.message }
+      return [caught, await tools.echo({ v: "a2" })]
+    }
+    async function plain() {
+      await tools.echo({ v: "b" })
+      return await tools.echo({ v: "b2" })
+    }
+    return await Promise.all([refused(), plain()])
+    "#;
+
+#[test]
+fn a_replay_makes_the_same_calls_after_a_refused_one_however_its_results_are_grouped() {
+    let journal = new_journal();
+    let live = Process::new(JournalHost::new(&journal), false);
+    let original = live
+        .run(REFUSED_ARGUMENTS, live.options(None, None), &one_per_poll(&[0, 1, 2, 3, 4]))
+        .expect("the run ends");
+    let expected = serde_json::json!([["TypeError: tools.echo takes one object of named arguments", "a2"], "b2"]);
+    assert_eq!(value(&original), expected);
+
+    // The journal answers every replayed call at once, so one poll takes both chains' first results.
+    let replay = Process::new(JournalHost::new(&journal), false);
+    let replayed = replay
+        .run(REFUSED_ARGUMENTS, replay.options(None, None), &[])
+        .expect("the replay ends");
+
+    assert!(replayed.divergence.is_none(), "{:?}", replayed.divergence);
+    assert_eq!(value(&replayed), expected);
+    assert_eq!(replay.host.ran(), [0_u64; 0]);
+}

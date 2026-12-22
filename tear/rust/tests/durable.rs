@@ -6,7 +6,9 @@
 use std::collections::HashSet;
 
 use koog_codemode::{Divergence, DurableOutcome, ResumePoint, RunStart};
-use koog_codemode_tear::{journal_of, new_journal, records, value, Case, Journal, Key, Process, Record, Value};
+use koog_codemode_tear::{
+    journal_of, new_journal, records, value, AbortAt, Case, Journal, Key, Process, Record, Value,
+};
 use tear_pbt::prelude::*;
 
 /// The journal's records as the program logs them.
@@ -288,6 +290,105 @@ fn surviving_several_crashes_from_any_snapshot_gives_the_uninterrupted_result() 
                 _ => None,
             };
         }
+    })
+    .check();
+}
+
+#[tear_pbt::test]
+fn a_call_limit_holds_across_a_crash() {
+    // The limit counts calls by call id, so a recovery, from a snapshot or from the start, must neither run a call past
+    // the limit nor refuse one under it. Where the refusals land among the results is not fixed: they take no turn.
+    let gen = gens::tuple((
+        Case::gen_with_recovery(),
+        gens::usize_range(0..=12),
+        gens::u64_range(0..=12),
+        gens::option(gens::u64_range(1..=3)),
+        gens::usize_range(0..=11),
+    ));
+    property(gen, |cx, ((case, again), crash_after, limit, every, pick)| {
+        let total = case.delivery.len();
+        let limit = limit % (total as u64 + 1);
+        let limited = |journal: &Journal| Process::limited(journal, &case.failing, Some(limit));
+        let journal = new_journal();
+        let first = limited(&journal);
+        let batches = &case.releases[..case.releases.len() - 1 - crash_after % case.releases.len()];
+        // It may end before the crash, if it was refused the calls that are never answered.
+        let crashed = first.run(&case.program, first.options(every, None), batches);
+        let mut ran = first.host.ran();
+        let taken = first.snapshots.delivered();
+        let outcome = match crashed {
+            Some(outcome) => {
+                cx.collect("ended before the crash");
+                outcome
+            }
+            None => {
+                let resume = (!taken.is_empty()).then(|| first.snapshots.get(pick % taken.len()));
+                cx.collect(if resume.is_some() {
+                    "resumed from a snapshot"
+                } else {
+                    "replayed from the start"
+                });
+                let second = limited(&journal);
+                let outcome = second
+                    .run(&case.program, second.options(every, resume), &again)
+                    .expect("the recovery ends once every result is released");
+                ran.extend(second.host.ran());
+                outcome
+            }
+        };
+        prop_assert!(outcome.divergence.is_none(), "{:?}", outcome.divergence);
+        let got = value(&outcome.outcome).unwrap_or_else(|error| panic!("the run failed: {error}"));
+        let distinct: HashSet<&Key> = ran.iter().collect();
+        prop_assert_eq!(distinct.len(), ran.len(), "a call ran live twice: {ran:?}");
+        prop_assert_eq!(ran.len() as u64, limit, "not every call under the limit ran: {ran:?}");
+        prop_assert_eq!(got.log.len(), total, "a call neither ran nor was refused: {:?}", got.log);
+
+        let results: Vec<String> = got.log.into_iter().filter(|entry| !entry.contains("more than")).collect();
+        prop_assert_eq!(results, logged(&case, &journal));
+    })
+    .check();
+}
+
+#[tear_pbt::test]
+fn an_abort_ends_the_run_at_once_and_loses_nothing_journaled() {
+    let gen = gens::tuple((
+        Case::gen_with_recovery(),
+        gens::usize_range(0..=12),
+        gens::option(gens::u64_range(1..=3)),
+        gens::option(gens::usize_range(0..=11)),
+        gens::bool(),
+    ));
+    property(gen, |cx, ((case, again), abort_after, every, pick, one_poll)| {
+        let at = if one_poll { AbortAt::OnePoll } else { AbortAt::Waiting };
+        let journal = new_journal();
+        let first = Process::new(&journal, &case.failing);
+        let batches = &case.releases[..case.releases.len() - abort_after % case.releases.len()];
+        let (outcome, aborted) = first
+            .run_aborted(&case.program, first.options(every, None), batches, at)
+            .expect("an aborted run ends on its next poll");
+        if !aborted {
+            cx.collect("ended before the abort");
+            assert_recovered(&case, &journal, outcome, None, &first.host.ran());
+            return;
+        }
+        cx.collect(match at {
+            AbortAt::Waiting => "aborted while it waited",
+            AbortAt::OnePoll => "aborted after one poll",
+        });
+        prop_assert_eq!(outcome.outcome.error.map(|error| error.kind).as_deref(), Some("Aborted"));
+
+        let taken = first.snapshots.all();
+        let resume = pick
+            .filter(|_| !taken.is_empty())
+            .map(|pick| first.snapshots.get(pick % taken.len()));
+        let resumed_at = resume.as_ref().map(|point| point.delivered);
+        let second = Process::new(&journal, &case.failing);
+        let outcome = second
+            .run(&case.program, second.options(every, resume), &again)
+            .expect("the recovery ends once every result is released");
+        let mut ran = first.host.ran();
+        ran.extend(second.host.ran());
+        assert_recovered(&case, &journal, outcome, resumed_at, &ran);
     })
     .check();
 }

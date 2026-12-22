@@ -16,7 +16,7 @@ fn batching(case: &Case) -> &'static str {
 
 #[tear_pbt::test]
 fn gated_results_reach_the_program_in_seq_order_whatever_the_release_schedule() {
-    property(Case::gen(), |cx, case| {
+    property(Case::gen_answered(), |cx, case| {
         cx.collect(batching(&case));
         cx.collect(if case.releases_ahead() {
             "a result released before its call is made"
@@ -34,7 +34,7 @@ fn gated_results_reach_the_program_in_seq_order_whatever_the_release_schedule() 
 
 #[tear_pbt::test]
 fn the_release_schedule_is_not_observable() {
-    property(Case::gen(), |cx, case| {
+    property(Case::gen_answered(), |cx, case| {
         cx.collect(batching(&case));
         let one_per_poll = Case {
             releases: case.delivery.iter().map(|key| vec![*key]).collect::<Vec<Vec<Key>>>(),

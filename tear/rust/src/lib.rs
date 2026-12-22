@@ -4,7 +4,8 @@
 //!
 //! A program is a few **chains** run under `Promise.all`; chain `c` makes its calls `c.0`, `c.1`, … one after the
 //! other, each only once the previous one's result has reached it, and logs each result (`"c.i"`, or `"!c.i"` for a
-//! failed call) as it arrives. A **delivery order** is an interleaving of the chains' calls, the only orders a program
+//! failed call) as it arrives. Some calls pass a string instead of an object, which the library refuses with a
+//! `TypeError` once the host has journaled it. A **delivery order** is an interleaving of the chains' calls, the only orders a program
 //! can receive its results in. A **release schedule** is the order the host lets its calls finish in, in batches, one
 //! batch before each poll: any order at all, unrelated to the delivery order, so that results are often ready before
 //! their turn, or before their call is even made.
@@ -75,6 +76,8 @@ pub struct Program {
     /// How many microtask ticks each chain lets pass between a result and its next call, so that other chains' results
     /// and calls interleave with them inside one poll.
     pub ticks: usize,
+    /// The calls that pass their label itself instead of an object of arguments, which are refused.
+    pub refused: BTreeSet<Key>,
 }
 
 impl Program {
@@ -91,17 +94,20 @@ impl Program {
         format!(
             r#"
             const log = [], draws = []
+            const refused = new Set({refused})
+            const call = (k) => tools.{TOOL}(refused.has(k) ? k : {{ k }})
+              .catch((e) => {{ throw refused.has(k) && e.name === "TypeError" ? new Error(k) : e }})
             const got = (v) => {{ log.push(v); draws.push(Math.floor(Math.random() * 1e6)) }}
             async function ticks(t) {{ for (let j = 0; j < t; j++) await null }}
             async function awaitChain(c, n, t) {{
               for (let i = 0; i < n; i++) {{
-                try {{ got(await tools.{TOOL}({{ k: c + "." + i }})) }} catch (e) {{ got("!" + e.message) }}
+                try {{ got(await call(c + "." + i)) }} catch (e) {{ got("!" + e.message) }}
                 await ticks(t)
               }}
             }}
             function thenChain(c, n, i, t) {{
               if (i >= n) return Promise.resolve()
-              return tools.{TOOL}({{ k: c + "." + i }})
+              return call(c + "." + i)
                 .then(got, (e) => got("!" + e.message))
                 .then(() => ticks(t))
                 .then(() => thenChain(c, n, i + 1, t))
@@ -109,7 +115,8 @@ impl Program {
             await Promise.all([{}])
             return {{ log, draws }}
             "#,
-            chains.join(", ")
+            chains.join(", "),
+            refused = serde_json::json!(self.refused.iter().map(|key| key.label()).collect::<Vec<_>>()),
         )
     }
 
@@ -149,13 +156,15 @@ impl Case {
         release_keys: Vec<u8>,
         cuts: Vec<bool>,
         fails: Vec<bool>,
+        refusals: Vec<bool>,
     ) -> Self {
-        let program = Program {
+        let mut program = Program {
             chains: chains
                 .into_iter()
                 .map(|(n, then)| (n, if then { Style::Then } else { Style::Await }))
                 .collect(),
             ticks,
+            refused: BTreeSet::new(),
         };
         // An interleaving of the chains: at each step, the picked chain among those with calls left.
         let mut next = vec![0; program.chains.len()];
@@ -173,12 +182,12 @@ impl Case {
             next[chain] += 1;
         }
         let releases = schedule(&delivery, &release_keys, &cuts);
-        let failing = delivery
-            .iter()
-            .enumerate()
-            .filter(|(at, _)| fails[*at])
-            .map(|(_, key)| *key)
-            .collect();
+        let drawn = |draws: &[bool]| -> BTreeSet<Key> {
+            let picked = delivery.iter().zip(draws).filter(|(_, drawn)| **drawn);
+            picked.map(|(key, _)| *key).collect()
+        };
+        let failing = drawn(&fails);
+        program.refused = drawn(&refusals);
         Self {
             program,
             delivery,
@@ -198,9 +207,18 @@ impl Case {
             gens::vec(gens::u8_range(0..=255), MAX_KEYS),
             schedule_draws(),
             gens::vec(gens::bool_with_prob(0.2), MAX_KEYS),
+            gens::vec(gens::bool_with_prob(0.15), MAX_KEYS),
         ))
-        .map(|(chains, ticks, picks, (release_keys, cuts), fails)| {
-            Case::build(chains, ticks, picks, release_keys, cuts, fails)
+        .map(|(chains, ticks, picks, (release_keys, cuts), fails, refusals)| {
+            Case::build(chains, ticks, picks, release_keys, cuts, fails, refusals)
+        })
+    }
+
+    /// [`Case::gen`] without refused calls: outside a durable run they don't reach the host, so they have no `seq`.
+    pub fn gen_answered() -> Gen<Case> {
+        Case::gen().map(|mut case| {
+            case.program.refused.clear();
+            case
         })
     }
 
@@ -229,7 +247,7 @@ impl Case {
     }
 
     fn entry(&self, key: Key) -> String {
-        if self.failing.contains(&key) {
+        if self.failing.contains(&key) || self.program.refused.contains(&key) {
             format!("!{}", key.label())
         } else {
             key.label()
@@ -276,10 +294,10 @@ fn schedule(keys: &[Key], ranks: &[u8], cuts: &[bool]) -> Vec<Vec<Key>> {
     batches
 }
 
-/// The `k` argument of a call, as a key.
+/// The `k` argument of a call, or the string a refused call passed, as a key.
 fn key_of(args_json: &str) -> Key {
     let args: serde_json::Value = serde_json::from_str(args_json).expect("arguments are JSON");
-    let label = args["k"].as_str().unwrap_or_else(|| panic!("no k in {args_json}"));
+    let label = args["k"].as_str().or(args.as_str()).unwrap_or_else(|| panic!("no k in {args_json}"));
     let (chain, index) = label.split_once('.').expect("<chain>.<index>");
     Key {
         chain: chain.parse().expect("a chain"),
@@ -485,7 +503,7 @@ pub fn run_gated(case: &Case) -> Option<Result<Value, String>> {
         failing: case.failing.clone(),
         releases: Mutex::default(),
     });
-    let runtime = testing::in_place_runtime(vec![TOOL.to_owned()], host.clone(), TIMEOUT_MS, Some(DETERMINISM));
+    let runtime = testing::in_place_runtime(vec![TOOL.to_owned()], host.clone(), TIMEOUT_MS, None, Some(DETERMINISM));
     let run = runtime.execute(case.program.source(), Some(RUN_ID.to_owned()), None);
     drive(run, &runtime, &case.releases, |keys| {
         Releases::release(&host.releases, keys)
@@ -637,8 +655,19 @@ pub struct Process {
 
 impl Process {
     pub fn new(journal: &Journal, failing: &BTreeSet<Key>) -> Self {
+        Self::limited(journal, failing, None)
+    }
+
+    /// A process whose run may make at most `max_tool_calls` calls.
+    pub fn limited(journal: &Journal, failing: &BTreeSet<Key>, max_tool_calls: Option<u64>) -> Self {
         let host = JournalHost::new(journal, failing);
-        let runtime = testing::in_place_runtime(vec![TOOL.to_owned()], host.clone(), TIMEOUT_MS, Some(DETERMINISM));
+        let runtime = testing::in_place_runtime(
+            vec![TOOL.to_owned()],
+            host.clone(),
+            TIMEOUT_MS,
+            max_tool_calls,
+            Some(DETERMINISM),
+        );
         Self {
             runtime,
             host,
@@ -665,6 +694,59 @@ impl Process {
         drive(run, &self.runtime, batches, |keys| {
             Releases::release(&self.host.releases, keys)
         })
+    }
+}
+
+/// How [`Process::run_aborted`] aborts a run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AbortAt {
+    /// Once the run waits on the host.
+    Waiting,
+    /// Right after the poll that takes the last batch's first results, which may have just asked for a suspend.
+    OnePoll,
+}
+
+impl Process {
+    /// Runs `program` as [`Process::run`] does, then aborts it as `at` says. Returns the outcome, and whether the abort
+    /// ended the run rather than finding it finished; `None` if the aborted run still waits.
+    pub fn run_aborted(
+        &self,
+        program: &Program,
+        options: DurableOptions,
+        batches: &[Vec<Key>],
+        at: AbortAt,
+    ) -> Option<(DurableOutcome, bool)> {
+        let sink: Arc<dyn SnapshotSink> = self.snapshots.clone();
+        let mut run = pin!(self
+            .runtime
+            .execute_durable(program.source(), RUN_ID.to_owned(), None, options, sink));
+        let wakes = Arc::new(Wakes::default());
+        let waker = Waker::from(Arc::clone(&wakes));
+        let mut cx = Context::from_waker(&waker);
+        let mut outcome = settle(&mut run, &wakes, &mut cx, &self.runtime);
+        for (n, batch) in batches.iter().enumerate() {
+            if outcome.is_some() {
+                break;
+            }
+            Releases::release(&self.host.releases, batch);
+            outcome = if at == AbortAt::OnePoll && n == batches.len() - 1 {
+                match run.as_mut().poll(&mut cx) {
+                    Poll::Ready(outcome) => Some(outcome),
+                    Poll::Pending => None,
+                }
+            } else {
+                settle(&mut run, &wakes, &mut cx, &self.runtime)
+            };
+        }
+        if let Some(outcome) = outcome {
+            return Some((outcome, false));
+        }
+        self.runtime.abort();
+        // One poll must do: an abort waits for nothing, a suspend in progress included.
+        match run.as_mut().poll(&mut cx) {
+            Poll::Ready(outcome) => Some((outcome, true)),
+            Poll::Pending => None,
+        }
     }
 }
 

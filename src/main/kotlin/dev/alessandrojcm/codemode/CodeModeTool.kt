@@ -227,7 +227,7 @@ public class CodeModeTool(
         codeModeCallId: String? = null,
     ): ProgramResult {
         val durable = currentCoroutineContext()[DurableProgramRun]
-        val program = Program(code, inputValues, codeModeCallId)
+        val program = Program(code.wellFormed(), inputValues, codeModeCallId)
         val result =
             if (durable == null) {
                 runProgram(program, environment, journal = null, keys = RunKeys(runId ?: randomRunId()))
@@ -333,7 +333,7 @@ public class CodeModeTool(
                     } else {
                         // After a failure no call may run: its effect could not be journaled.
                         if (fatal.isCompleted) throw fatal.await()
-                        journal.call(callKey, name, argsJson, live)
+                        journal.call(callKey, name, argsJson, if (isJsonObject(argsJson)) live else refused(name))
                     }
                 }
             CodeModeRuntime(toolNames, host, limits.runtimeLimits(), journal?.determinism).use { runtime ->
@@ -421,6 +421,8 @@ private fun ProgramRunReport.describe(): String {
  *
  * The call reaches the environment even when its arguments don't match, so that Koog's features see it, and a tool
  * that tolerates them, such as one that ignores an unknown argument, still runs.
+ *
+ * The result is made [wellFormed] here, before it is journaled, so that a replay gives the program the same text.
  */
 private suspend fun AIAgentEnvironment.callTool(
     origin: ProgramCall,
@@ -434,9 +436,14 @@ private suspend fun AIAgentEnvironment.callTool(
     if (kind !is ToolResultKind.Success) {
         val failure = (kind as? ToolResultKind.Failure)?.error
         val readable = if (failure != null && isArgumentFailure(failure)) tool.argumentError(argsJson) else null
-        return RecordedResult.Threw(readable ?: result.output)
+        return RecordedResult.Threw((readable ?: result.output).wellFormed())
     }
-    return RecordedResult.Returned(result.result?.toKotlinxJsonElement()?.toString() ?: "null")
+    return RecordedResult.Returned(
+        result.result
+            ?.toKotlinxJsonElement()
+            ?.toString()
+            ?.wellFormed() ?: "null",
+    )
 }
 
 /**
@@ -515,8 +522,18 @@ private class Program(
     val codeModeCallId: String?,
 ) {
     /** The program's globals besides `tools`, as psychoscript binds them: `inputs`, if it has any. */
-    fun bindingsJson(): String? = inputs?.let { JsonObject(mapOf(INPUTS_GLOBAL to it)).toString() }
+    fun bindingsJson(): String? = inputs?.let { JsonObject(mapOf(INPUTS_GLOBAL to it)).toString().wellFormed() }
 }
+
+/** Whether [argsJson], compact JSON the native library wrote, is an object: the only arguments a tool can take. */
+private fun isJsonObject(argsJson: String): Boolean = argsJson.startsWith('{')
+
+/**
+ * What a durable run journals for a call of [tool] with anything but an object, instead of running the tool. The native
+ * library throws the program a `TypeError` with this message; the record gives that error its place in delivery order.
+ */
+private fun refused(tool: String): suspend () -> RecordedResult =
+    { RecordedResult.Threw("tools.$tool takes one object of named arguments") }
 
 /** The global a program reads its inputs from. */
 private const val INPUTS_GLOBAL = "inputs"

@@ -258,11 +258,15 @@ public class JdbcJournalStore(
             }
         }
 
-    /** [runId]'s journal, read in one statement so it is one consistent snapshot. */
+    /**
+     * [runId]'s journal, read in one statement so it is one consistent snapshot. Only the first row carries the run's
+     * output, which may be large: the join would repeat it for every record.
+     */
     private fun Connection.journal(runId: String): Journal? =
         prepareStatement(
             """
-            SELECT r.program_hash, r.seed, r.start_epoch_ms, r.code_mode_tool, r.epoch, r.output,
+            SELECT r.program_hash, r.seed, r.start_epoch_ms, r.code_mode_tool, r.epoch,
+                   CASE WHEN row_number() OVER (ORDER BY c.seq) = 1 THEN r.output END AS output,
                    c.seq, c.call_id, c.tool, c.args_json, c.outcome, c.result
             FROM $runs r LEFT JOIN $records c ON c.run_id = r.run_id
             WHERE r.run_id = ?

@@ -34,8 +34,11 @@ internal fun PreparedStatement.bind(vararg values: Any?): PreparedStatement {
  *
  * The transaction runs at READ COMMITTED whatever the pool's default, because the stores' fencing relies on how
  * PostgreSQL rechecks a row lock's `WHERE` at that level (see [JdbcJournalStore]). If [block] or the commit throws,
- * the transaction is rolled back and the exception propagates. The connection's auto-commit and isolation are
- * restored before it goes back to the pool.
+ * the transaction is rolled back and the exception propagates. The connection's auto-commit is restored before it goes
+ * back to the pool.
+ *
+ * The level is set for this transaction only, not on the connection: the PostgreSQL driver makes a round trip to read a
+ * connection's isolation and another each time it is set, which would add three to every journal append.
  */
 internal suspend fun <T> DataSource.transaction(
     dispatcher: CoroutineDispatcher,
@@ -47,28 +50,22 @@ internal suspend fun <T> DataSource.transaction(
 
 private fun <T> Connection.inTransaction(block: (Connection) -> T): T {
     val autoCommit = autoCommit
-    val isolation = transactionIsolation
-    transactionIsolation = Connection.TRANSACTION_READ_COMMITTED
     this.autoCommit = false
     var committed = false
     try {
+        createStatement().use { val _ = it.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED") }
         val result = block(this)
         commit()
         committed = true
         return result
     } finally {
-        if (committed) {
+        // The connection may be broken: a failure here must not hide the one that got us here, nor fail a transaction
+        // that has committed.
+        try {
+            if (!committed) rollback()
             this.autoCommit = autoCommit
-            transactionIsolation = isolation
-        } else {
-            // The connection may be broken; a failure here must not hide the one that got us here.
-            try {
-                rollback()
-                this.autoCommit = autoCommit
-                transactionIsolation = isolation
-            } catch (_: SQLException) {
-                // Closing the connection discards the transaction anyway.
-            }
+        } catch (_: SQLException) {
+            // Closing the connection discards the transaction anyway.
         }
     }
 }

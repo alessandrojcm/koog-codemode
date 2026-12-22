@@ -28,7 +28,8 @@ import kotlin.coroutines.cancellation.CancellationException
  * After a failed attempt, the next starts at once if fewer than [maxAttempts] attempts have run and [retryOn] accepts
  * the failure; otherwise the supervisor gives up and [run] throws [SupervisedSessionFailedException] with that failure
  * as its cause. An attempt cancelled from inside (its agent run threw [CancellationException]) is a failure like any
- * other.
+ * other, and so is one whose output [SupervisedAgent.output] can't encode. An exception [retryOn] throws ends the
+ * session, and [run] throws it. No failure of a session reaches [scope], so it leaves the other sessions running.
  *
  * A session is running from the first [run] call for it until it completes or the supervisor gives up. Concurrent
  * [run] calls for a running session attach to it, whatever input they pass, and get its output or failure. A
@@ -91,7 +92,8 @@ public class LocalSupervisor(
         sessions[sessionId] = session
         val running =
             scope.launch {
-                val failure = attempts(agent, sessionId, input, session)
+                // Any failure, such as one retryOn throws, is this session's: in scope it could cancel the others.
+                val failure = outcomeOf { attempts(agent, sessionId, input, session) }.fold({ it }, { it })
                 if (failure != null) {
                     synchronized(lock) { sessions.remove(sessionId) }
                     val _ = session.outputJson.completeExceptionally(failure)
@@ -119,10 +121,13 @@ public class LocalSupervisor(
             val number =
                 synchronized(lock) { (lastAttempts[sessionId] ?: 0).inc().also { lastAttempts[sessionId] = it } }
             attempts++
-            val outcome = outcomeOf(Attempt(sessionId, number, epoch = null)) { agent.run(input, sessionId) }
+            val outcome =
+                outcomeOf(Attempt(sessionId, number, epoch = null)) {
+                    Json.encodeToString(agent.output, agent.run(input, sessionId))
+                }
             val failure = outcome.exceptionOrNull()
             if (failure == null) {
-                val _ = session.outputJson.complete(Json.encodeToString(agent.output, outcome.getOrThrow()))
+                val _ = session.outputJson.complete(outcome.getOrThrow())
                 return null
             }
             if (attempts >= maxAttempts || !retryOn(failure)) {

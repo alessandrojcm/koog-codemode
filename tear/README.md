@@ -6,7 +6,7 @@ sit outside `mise run check`, which never needs tear.
 
 | Directory       | What it tests                                                                                   | Run                         |
 |-----------------|-------------------------------------------------------------------------------------------------|-----------------------------|
-| `rust/`         | the native library (`ffi/rust`): the turn gate's delivery order, durable replay, stall detection, recovery from snapshots | `mise run tear:rust [runs]` |
+| `rust/`         | the native library (`ffi/rust`): the turn gate's delivery order, durable replay, stall detection, recovery from snapshots, aborts, refused calls | `mise run tear:rust [runs]` |
 | `journal-host/` | the `JournalStore` contract, against any store, with nodes racing for the same runs              | `mise run tear:journal [store] [runs]` |
 
 ## `rust/`: property tests of the native library

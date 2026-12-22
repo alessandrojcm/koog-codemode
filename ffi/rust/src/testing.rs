@@ -8,15 +8,20 @@ use std::sync::Arc;
 
 use crate::{CodeModeRuntime, Determinism, RuntimeLimits, ToolHost};
 
-/// [`CodeModeRuntime::new`] with only a wall-clock `timeout_ms`, and offload off: every poll of a run computes on the
-/// polling thread.
+/// [`CodeModeRuntime::new`] with only a wall-clock `timeout_ms` and `max_tool_calls`, and offload off: every poll of a
+/// run computes on the polling thread.
 pub fn in_place_runtime(
     tool_names: Vec<String>,
     host: Arc<dyn ToolHost>,
     timeout_ms: Option<u64>,
+    max_tool_calls: Option<u64>,
     determinism: Option<Determinism>,
 ) -> Arc<CodeModeRuntime> {
-    CodeModeRuntime::make(tool_names, host, RuntimeLimits::timeout(timeout_ms), determinism, false)
+    let limits = RuntimeLimits {
+        max_tool_calls,
+        ..RuntimeLimits::timeout(timeout_ms)
+    };
+    CodeModeRuntime::make(tool_names, host, limits, determinism, false)
 }
 
 /// Whether a durable run of `runtime` has asked for a suspend that hasn't been answered yet: its answer wakes the run

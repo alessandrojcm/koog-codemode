@@ -502,6 +502,30 @@ class DurableCodeModeTest {
         }
 
     @Test
+    fun `a call whose argument isn't an object is journaled as failed without running its tool`() =
+        runTest(timeout = 20.seconds) {
+            val program =
+                """
+                let caught
+                try { await tools.step("a") } catch (e) { caught = e.name + ": " + e.message }
+                return [caught, await tools.step({ name: "b" })]
+                """
+            val message = "tools.step takes one object of named arguments"
+            val store = ObservedStore().apply { crashOnFinish = true }
+            val first = Steps()
+            val _ = assertFailsWith<SimulatedCrash> { runDurably(program, first, store) }
+            assertEquals(listOf("b"), first.calls)
+            assertEquals(RecordedResult.Threw(message), store.records().first().result)
+
+            store.crashOnFinish = false
+            val second = Steps()
+            val replayed = runDurably(program, second, store)
+
+            assertEquals("""["TypeError: $message","b"]""", replayed)
+            assertEquals(emptyList(), second.calls)
+        }
+
+    @Test
     fun `holding results for delivery order does not stall parallel calls`() =
         runTest(timeout = 20.seconds) {
             val program =

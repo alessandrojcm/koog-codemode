@@ -64,6 +64,7 @@ object TestPostgres {
     fun pool(
         size: Int = 8,
         statementTimeoutMs: Long? = null,
+        isolation: String? = null,
     ): HikariDataSource {
         val config = HikariConfig()
         config.jdbcUrl = postgres.getJdbcUrl("postgres", "postgres")
@@ -71,6 +72,7 @@ object TestPostgres {
         if (statementTimeoutMs != null) {
             config.addDataSourceProperty("options", "-c statement_timeout=$statementTimeoutMs")
         }
+        config.transactionIsolation = isolation
         return HikariDataSource(config)
     }
 
