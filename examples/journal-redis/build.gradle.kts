@@ -1,6 +1,9 @@
 import dev.detekt.gradle.Detekt
 import org.jetbrains.kotlin.gradle.ExperimentalKotlinGradlePluginApi
 import org.jetbrains.kotlin.gradle.dsl.ReturnValueCheckerMode
+import java.io.ByteArrayOutputStream
+import java.io.OutputStream
+import javax.inject.Inject
 
 // An example of extending the library with your own storage: a JournalStore and a SnapshotStore on Redis, through
 // Lettuce. Other builds can use it as `dev.alessandrojcm:journal-redis` (the project's name). The `demo` source set
@@ -69,31 +72,39 @@ val codeModeJvmArgs: List<String> = listOf("--enable-native-access=ALL-UNNAMED")
 // Testcontainers finds Docker through DOCKER_HOST, its own properties file or the default socket, but not through the
 // Docker CLI's current context, which is how Colima, OrbStack and Rancher Desktop are usually selected. When
 // DOCKER_HOST is unset, the tests use the current context's endpoint. Inside those VMs the daemon's socket, which
-// Testcontainers mounts into its reaper container, is /var/run/docker.sock. With no Docker CLI the tests skip.
+// Testcontainers mounts into its reaper container, is /var/run/docker.sock. With no Docker CLI this is empty, and the
+// tests skip; `providers.exec` would fail the build instead, when the configuration cache is stored.
+abstract class DockerContextHost : ValueSource<String, ValueSourceParameters.None> {
+    @get:Inject
+    abstract val exec: ExecOperations
+
+    override fun obtain(): String? {
+        val out = ByteArrayOutputStream()
+        val result =
+            runCatching {
+                exec.exec {
+                    commandLine("docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}")
+                    standardOutput = out
+                    errorOutput = OutputStream.nullOutputStream()
+                    isIgnoreExitValue = true
+                }
+            }
+        return out.toString().trim().takeIf { result.getOrNull()?.exitValue == 0 && it.isNotEmpty() }
+    }
+}
+
 val dockerHost: Provider<String> =
-    providers.environmentVariable("DOCKER_HOST").orElse(
-        providers
-            .exec {
-                commandLine("docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}")
-                isIgnoreExitValue = true
-            }.standardOutput.asText
-            .map { it.trim() },
-    )
+    providers.environmentVariable("DOCKER_HOST").orElse(providers.of(DockerContextHost::class) {})
 
 tasks.test {
     useJUnitPlatform()
     jvmArgs(codeModeJvmArgs)
     val inherited = providers.environmentVariable("DOCKER_HOST").isPresent
     val socketOverridden = providers.environmentVariable("TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE").isPresent
-    val host =
-        try {
-            dockerHost.orNull?.takeIf { it.isNotEmpty() }
-        } catch (_: Exception) {
-            null
-        }
+    val host = dockerHost.orNull?.takeIf { it.isNotEmpty() }
     // Environment variables are not task inputs: without this, results from a run with no Docker, all skipped, would
     // count as up to date in a run that has Docker.
-    inputs.property("dockerHost", providers.environmentVariable("DOCKER_HOST").orElse(host.orEmpty()))
+    inputs.property("dockerHost", host.orEmpty())
     if (!inherited && host != null) {
         environment("DOCKER_HOST", host)
         if (host.startsWith("unix://") && !socketOverridden) {
