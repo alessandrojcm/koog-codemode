@@ -1,0 +1,21 @@
+[package]
+name = "codemode_nif"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.99.1"
+publish = false
+description = "Spike: the code mode runtime of ffi/rust as an Erlang NIF"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+async-trait = "0.1"
+futures = { version = "0.3", default-features = false, features = ["std", "executor"] }
+# Used as it is, JNI scaffolding included: with no JVM registered, its `jvm::attach` does nothing.
+koog-codemode = { path = "../../../ffi/rust" }
+rustler = "0.38"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

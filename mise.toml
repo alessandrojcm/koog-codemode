@@ -303,3 +303,42 @@ run = '''
 docker compose -f examples/journal-redis/docker-compose.yml up -d --wait
 REDIS_URL=redis://localhost:16379 gradle --quiet :examples:journal-redis:demo
 '''
+
+# The Elixir spike (elixir/). Its Erlang and Elixir are the tasks' own, so that working on the library needs neither.
+[tasks."elixir:up"]
+description = "Start the Elixir spike's PostgreSQL in Docker (localhost:55433)"
+run = "docker compose -f elixir/docker-compose.yml up --detach --wait"
+
+[tasks."elixir:down"]
+description = "Stop the Elixir spike's PostgreSQL and delete its data"
+run = "docker compose -f elixir/docker-compose.yml down --volumes"
+
+[tasks."elixir:deps"]
+description = "Fetch the Elixir spike's dependencies"
+dir = "elixir"
+tools = { erlang = "29.1.3", elixir = "1.20.5-otp-29" }
+run = "mix local.hex --if-missing --force && mix deps.get"
+
+[tasks."elixir:check"]
+description = "Format check, compile (warnings are errors), lint the NIF and test the Elixir spike"
+depends = ["elixir:up", "elixir:deps"]
+dir = "elixir"
+tools = { erlang = "29.1.3", elixir = "1.20.5-otp-29" }
+run = '''
+set -e
+mix format --check-formatted
+(cd native/codemode_nif && cargo fmt --check && cargo clippy --release --locked --quiet -- -D warnings)
+MIX_ENV=test mix test
+'''
+
+[tasks."elixir:demo"]
+description = "Durable run across two BEAM nodes: kill the owner's OS process, or split the network, mid-program"
+depends = ["elixir:up", "elixir:deps"]
+dir = "elixir"
+tools = { erlang = "29.1.3", elixir = "1.20.5-otp-29" }
+usage = '''
+arg "[scenario]" default="kill" help="What happens to the node that owns the run" {
+  choices "kill" "split"
+}
+'''
+run = 'mix run --no-start demo/nodes.exs "${usage_scenario}"'
