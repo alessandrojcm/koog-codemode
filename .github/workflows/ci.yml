@@ -1,6 +1,5 @@
-# Builds from a fresh clone through mise on Linux. macOS and Windows are left out: on a private repository they cost ten
-# and two times as many Actions minutes as Linux, so build them locally. Releases build the native library for more
-# platforms (publish.yml).
+# Builds from a fresh clone the two ways the README describes: through mise on Linux and macOS, and with only a JDK and
+# rustup on Windows. Releases build the native library for more platforms (publish.yml).
 name: CI
 
 on:
@@ -17,8 +16,17 @@ jobs:
   # The tests start servers in process (embedded PostgreSQL, Temporal's test server); a hang there should fail the job
   # long before GitHub's 6-hour default. A build with no caches took about 12 minutes, two thirds of it in cargo.
   mise:
-    name: mise run check (Linux)
-    runs-on: ubuntu-latest
+    name: mise run check (${{ matrix.os }})
+    strategy:
+      # One platform's failure says nothing about the other's.
+      fail-fast: false
+      matrix:
+        include:
+          - os: Linux
+            runner: ubuntu-latest
+          - os: macOS
+            runner: macos-latest
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
@@ -42,7 +50,39 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: test-reports-linux
+          name: test-reports-${{ matrix.os }}
+          path: |
+            **/build/reports/tests/
+            **/build/test-results/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  plain:
+    name: ./gradlew check, JDK and rustup only (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      # Any JDK 17+ runs Gradle; the build's JDK 27 toolchain is downloaded by Gradle, and Rust by rustup from
+      # ffi/rust/rust-toolchain.toml.
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v6
+      # Without mise there is no mbx, so this also keeps the native library's compiled dependencies, which Gradle has
+      # cargo build in ffi/build/cargo.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ffi/rust -> ../build/cargo
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: ./gradlew check
+        shell: bash
+      - name: Upload test reports
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-reports-Windows
           path: |
             **/build/reports/tests/
             **/build/test-results/

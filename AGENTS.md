@@ -7,8 +7,7 @@ calls the agent's tools through Koog's environment.
 
 - All tooling (JDK, Gradle, Rust, ktlint) comes from `mise.toml`. Run Gradle through `mise run <task>` or
   `mise x -- gradle ...`. The Gradle wrapper and `ffi/rust/rust-toolchain.toml` are there for people without mise. When
-  you change a pinned version, update it in both places. CI builds only through mise, so nothing checks the other
-  route.
+  you change a pinned version, update it in both places; CI checks the route without mise on Windows.
 - `mise run check` is the gate: ktlint, compilation with warnings as errors, detekt with type resolution, and the
   tests. It must pass before work is reported done.
 - Fix lint findings in the code. Detekt bans `@Suppress`. If a rule is wrong for this project, change
