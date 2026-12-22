@@ -3,10 +3,14 @@ package dev.alessandrojcm.codemode.supervision
 import dev.alessandrojcm.codemode.durable.FencedOutException
 import dev.alessandrojcm.codemode.durable.ProgramMismatchException
 import dev.alessandrojcm.codemode.durable.ReplayDivergedException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.builtins.serializer
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -99,6 +103,30 @@ class LocalSupervisorTest {
 
             assertEquals("X", output)
             assertEquals(listOf(1, 2, 3), recorder.numbers)
+        }
+
+    @Test
+    fun `a session's failure outside its agent leaves the scope's other sessions running`() =
+        runTest {
+            // A plain Job, which a child's uncaught failure cancels with every other child.
+            val scope = CoroutineScope(backgroundScope.coroutineContext + Job())
+            try {
+                val notJson = SupervisedAgent("nan", String.serializer(), Double.serializer()) { _, _ -> Double.NaN }
+                val unencodable =
+                    assertFailsWith<SupervisedSessionFailedException> {
+                        LocalSupervisor(scope = scope).run(notJson, "nan", "x")
+                    }
+                assertIs<SerializationException>(unencodable.cause)
+
+                val brokenRetry = LocalSupervisor(retryOn = { error("broken predicate") }, scope = scope)
+                val thrown =
+                    assertFailsWith<IllegalStateException> { brokenRetry.run(Recorder(Flaky()).agent, "retry", "x") }
+                assertEquals("broken predicate", thrown.message)
+
+                assertEquals("X", LocalSupervisor(scope = scope).run(Recorder().agent, "other", "x"))
+            } finally {
+                scope.cancel()
+            }
         }
 
     @Test
