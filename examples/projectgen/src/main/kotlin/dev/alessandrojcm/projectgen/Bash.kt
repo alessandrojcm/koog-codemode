@@ -33,6 +33,9 @@ private val WSL_DIRECTORIES = listOf("System32", "WindowsApps")
 /**
  * Kills this process and those it started, and waits for them to end: Git's bash on Windows runs its command in a child
  * process, which would otherwise go on running.
+ *
+ * On Windows this can miss a program Git's bash started: one whose parent has exited is no longer among the
+ * descendants, and runs until it ends by itself.
  */
 internal fun Process.destroyTree() {
     val tree = descendants().toList() + toHandle()

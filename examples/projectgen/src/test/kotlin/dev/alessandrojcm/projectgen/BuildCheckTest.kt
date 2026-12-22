@@ -49,7 +49,9 @@ class BuildCheckTest {
     fun `a build that can't start or times out fails`() =
         runTest {
             val missing = checkBuild(root, listOf("no-such-build-tool-${System.nanoTime()}"))
-            val slow = checkBuild(root, listOf(BASH, "-c", "sleep 30"), timeout = 1.seconds)
+            // Waits for input that never comes, in bash itself: on Windows a program it started, such as sleep, could
+            // outlive the kill (see destroyTree) and keep the project's directory from being deleted.
+            val slow = checkBuild(root, listOf(BASH, "-c", "read -r line"), timeout = 1.seconds)
 
             assertFalse(missing.passed)
             assertNull(missing.exitCode)
