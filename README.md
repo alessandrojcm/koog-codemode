@@ -621,7 +621,8 @@ dependencyResolutionManagement {
 }
 ```
 
-and add the dependency:
+and add the dependency, with the latest version from this repository's
+[tags](https://github.com/alessandrojcm/koog-codemode/tags):
 
 ```kotlin
 dependencies {
@@ -650,10 +651,13 @@ Rust too (see [Build](#build)), and that JAR carries the library for that platfo
 
 ### Releasing
 
-Push a tag `v<version>`, for example `v0.2.0`. `.github/workflows/publish.yml` builds the native library on Linux
-x86_64, Linux aarch64 and macOS, bundles them in one `koog-codemode-ffi` JAR, and publishes every artifact as that
-version. GitHub Packages refuses to publish a version twice. `version` in `gradle.properties` is what local builds
-use.
+Every merge to `main` that passes CI is published. `.github/workflows/publish.yml` raises the last number of the latest
+`v<version>` tag by one (the first release is 0.1.0), builds the native library on Linux x86_64, Linux aarch64 and
+macOS, bundles them in one `koog-codemode-ffi` JAR, tags the commit, and publishes every artifact as that version. If
+publishing fails, the next merge publishes under a new version.
+
+To move to a new minor or major version, push a tag for it yourself, for example `v0.2.0`. That publishes nothing: the
+next merge becomes 0.2.1. `version` in `gradle.properties` is what local builds use.
 
 ## Layout
 
