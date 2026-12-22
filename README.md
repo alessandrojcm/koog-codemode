@@ -604,11 +604,21 @@ Koog's and kotlinx's API docs.
 
 ## Depend on it
 
-Nothing is published. Use it through a Gradle composite build: check this repository out next to your project, then
-add to `settings.gradle.kts`:
+Releases are published to this repository's GitHub Packages Maven registry. Reading from it takes a GitHub token with
+the `read:packages` scope, even for a build on your machine. Add the registry to `settings.gradle.kts`:
 
 ```kotlin
-includeBuild("../koog-codemode")
+dependencyResolutionManagement {
+    repositories {
+        mavenCentral()
+        maven("https://maven.pkg.github.com/alessandrojcm/koog-codemode") {
+            name = "koogCodemode"
+            // From the Gradle properties koogCodemodeUsername (your GitHub login) and koogCodemodePassword (the token),
+            // for example in ~/.gradle/gradle.properties.
+            credentials(PasswordCredentials::class)
+        }
+    }
+}
 ```
 
 and add the dependency:
@@ -625,11 +635,25 @@ dependencies {
 ```
 
 It brings Koog's agents and its `Persistence` feature (`agents-features-snapshot`), which durable code mode's API
-takes. The build compiles the native library with cargo for the machine it runs on, so the consuming build needs Rust
-too (see [Build](#build)). Pass `--enable-native-access=ALL-UNNAMED` to the JVM to silence the JDK's warning about JNI.
+takes, and `koog-codemode-ffi`, the native library. The library's store and supervisor contract suites are its test
+fixtures: `testImplementation(testFixtures("dev.alessandrojcm:koog-codemode:0.1.0"))`. Pass
+`--enable-native-access=ALL-UNNAMED` to the JVM to silence the JDK's warning about JNI.
 
-The JAR contains the native library only for the platform it was built on. To use a JAR on another platform, point the
-system property `koog.codemode.library` at a `koog_codemode` library built for that platform.
+The published JAR carries the native library for Linux on x86_64 and aarch64 (built on Ubuntu 24.04, so it needs glibc
+2.39 or later) and macOS on Apple silicon. On another platform, point the system property `koog.codemode.library` at a
+`koog_codemode` library built for it.
+
+To build from source instead, for example to try an unreleased change, use a Gradle composite build: check this
+repository out next to your project, add `includeBuild("../koog-codemode")` to `settings.gradle.kts`, and keep the same
+dependencies. The build compiles the native library with cargo for the machine it runs on, so the consuming build needs
+Rust too (see [Build](#build)), and that JAR carries the library for that platform only.
+
+### Releasing
+
+Push a tag `v<version>`, for example `v0.2.0`. `.github/workflows/publish.yml` builds the native library on Linux
+x86_64, Linux aarch64 and macOS, bundles them in one `koog-codemode-ffi` JAR, and publishes every artifact as that
+version. GitHub Packages refuses to publish a version twice. `version` in `gradle.properties` is what local builds
+use.
 
 ## Layout
 
@@ -662,11 +686,12 @@ system property `koog.codemode.library` at a `koog_codemode` library built for t
 Building works on macOS, Linux and Windows. Choose one way:
 
 - **With [mise](https://mise.jdx.dev):** run `mise install`, then `mise run check`. `mise.toml` pins the JDK, Gradle,
-  Rust and ktlint.
+  Rust and ktlint, and runs cargo through [mr boxington](https://mr-boxington.jdx.dev) (mbx), which caches the native
+  library's compilations and restores them in any checkout or worktree on the machine, and in CI.
 - **Without mise:** install [rustup](https://rustup.rs) and any JDK 17 or later, then run `./gradlew check`. rustup
   installs the Rust version pinned in `ffi/rust/rust-toolchain.toml`, and Gradle downloads the JDK 27 the build
   compiles with.
 
 `mise run check` is the gate: ktlint, compilation with warnings as errors, detekt, and the tests. `./gradlew check`
-runs the same checks except ktlint. `mise run fmt` fixes formatting. CI runs both routes, mise on Linux and the plain
-route on Windows.
+runs the same checks except ktlint. `mise run fmt` fixes formatting. CI runs both routes: mise on
+Linux and macOS, and the plain route on Windows.

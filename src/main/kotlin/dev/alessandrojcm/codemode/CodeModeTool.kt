@@ -33,6 +33,7 @@ import io.github.oshai.kotlinlogging.KotlinLogging
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -455,8 +456,11 @@ internal suspend fun <T> CodeModeRuntime.abortingOnCancel(run: suspend CodeModeR
 
 /**
  * Runs each call in [scope] instead of where UniFFI calls [call]: a `GlobalScope` coroutine of its own, which here only
- * waits. In a supervisor scope a failed call fails only its own `await`, which UniFFI hands to the program. If
- * [failures] is not null, a call that fails other than by cancellation also completes it.
+ * waits. In a supervisor scope a failed call fails only its own `await`, which UniFFI hands to the program.
+ *
+ * If [failures] is not null, a call that fails other than by cancellation completes it instead, which must end the run,
+ * and is left unanswered until [scope]'s children are cancelled. The program must not see such a failure: a snapshot
+ * taken before the run has ended would hold it, and every recovery from that snapshot would fail with it.
  */
 private class ScopedToolHost(
     private val scope: CoroutineScope,
@@ -468,15 +472,17 @@ private class ScopedToolHost(
         name: String,
         argsJson: String,
     ): ToolReply {
-        val running = scope.async { invoke(callKey, name, argsJson) }
-        if (failures != null) {
-            val _ =
-                running.invokeOnCompletion { cause ->
-                    if (cause != null && cause !is CancellationException) {
-                        val _ = failures.complete(cause)
-                    }
+        val running =
+            scope.async {
+                if (failures == null) return@async invoke(callKey, name, argsJson)
+                val outcome = outcomeOf { invoke(callKey, name, argsJson) }
+                val failure = outcome.exceptionOrNull()
+                if (failure != null && failure !is CancellationException) {
+                    val _ = failures.complete(failure)
+                    awaitCancellation()
                 }
-        }
+                outcome.getOrThrow()
+            }
         return running.await()
     }
 }

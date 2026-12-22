@@ -5,7 +5,8 @@ import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 
 /**
- * Loads the native library, which this module's JAR carries for the platform it was built on. The bindings call
+ * Loads the native library, which this module's JAR carries for the platform it was built on, and for the others a
+ * release bundles (see ffi/build.gradle.kts). The bindings call
  * [load] where UniFFI generates `System.loadLibrary` (the build patches it in), so no `java.library.path` is needed.
  *
  * A library file named by the system property [PATH_PROPERTY] is loaded instead, for a platform the JAR has no build

@@ -775,16 +775,27 @@ fn a_run_restored_into_a_fresh_vm_keeps_its_turn() {
 
 // ---------- Offload: a worker thread decides when the run is polled ----------
 
+/// The run moves to the worker only after a stretch of compute passes 1 ms, and in round-trip mode psychoscript stops
+/// for a round trip at least every 65,536 ticks (back-edges and calls), each stop starting the next stretch's 1 ms over.
+/// So `spin` does several steps of arithmetic per iteration: a stretch of that many ticks lasts several milliseconds,
+/// and the run still moves, and stays away long enough for the test to see it come back, on a fast machine.
 #[test]
 fn offloaded_stretches_of_compute_show_the_same_trace() {
     let case = Case::new(
         "offload",
         r#"
-        const spin = (n) => { let s = 0; for (let i = 0; i < n; i++) s = (s + i * 7) % 1000003; return s }
+        const spin = (n) => {
+          let s = 0
+          for (let i = 0; i < n; i++) {
+            s = (s + i * 7) % 1000003; s = (s * 31 + i) % 1000003; s = (s + i * 13) % 1000003; s = (s * 17 + i) % 1000003
+            s = (s + i * 11) % 1000003; s = (s * 29 + i) % 1000003; s = (s + i * 19) % 1000003; s = (s * 23 + i) % 1000003
+          }
+          return s
+        }
         const a = tools.echo({ v: "a" }), b = tools.echo({ v: "b" })
         const first = await Promise.race([a, b])
-        const c = tools.echo({ v: first + spin(200000) })
-        const rest = await Promise.all([a, b].map((p) => p.then((v) => v + spin(100000))))
+        const c = tools.echo({ v: first + spin(50000) })
+        const rest = await Promise.all([a, b].map((p) => p.then((v) => v + spin(25000))))
         return [first, await c, rest]
         "#,
         // b, then a, then c.

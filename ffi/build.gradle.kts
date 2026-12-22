@@ -1,5 +1,5 @@
 // The native library (rust/, built with cargo) and its generated UniFFI Kotlin bindings, as one JVM module whose JAR
-// carries the library for the platform it was built on.
+// carries the library for the platform it was built on, and for the platforms in -PnativeLibraries.
 //
 // The bindings come from UniFFI's experimental JNI backend (see rust/Cargo.toml for why not JNA). They would load the
 // library with `System.loadLibrary`, which needs it on `java.library.path`; generateBindings patches that call into
@@ -8,7 +8,11 @@
 // Generated code is not ours to lint: this module has no detekt and keeps compiler warnings as warnings.
 plugins {
     kotlin("jvm")
+    // Published as koog-codemode-ffi, which the library's POM depends on.
+    `maven-publish`
 }
+
+group = "dev.alessandrojcm"
 
 kotlin {
     jvmToolchain(27)
@@ -88,10 +92,14 @@ fun registerCargoTest(
                 "Runs the native library's tests"
             }
         workingDir = crateDir.asFile
+        // `--bins` too, though uniffi-bindgen has no tests: with the binary's test target among the units, cargo compiles
+        // the dependencies as cargoBuild did and reuses them. With `--lib` alone the test binary is their only user, so
+        // under the release profile's LTO cargo compiles them all again, as bitcode only.
         commandLine(
             "cargo",
             "test",
             "--lib",
+            "--bins",
             "--quiet",
             "--release",
             "--locked",
@@ -151,11 +159,25 @@ val generateBindings =
         outputs.dir(outDir)
     }
 
+/**
+ * Libraries built on other platforms, for a JAR that runs on all of them: a directory, relative to the repository's
+ * root, that holds a `<platform>/` directory with the library for each, as this task lays them out. A release
+ * (.github/workflows/publish.yml) builds them on their own runners.
+ */
+val otherNativeLibraries: String? = providers.gradleProperty("nativeLibraries").orNull
+
 // Where NativeLibrary looks for the library: dev/alessandrojcm/codemode/ffi/<platform>/ in the JAR.
 val bundleNativeLibrary =
     tasks.register<Sync>("bundleNativeLibrary") {
         description = "Puts the native library among this module's resources"
         from(libraryFile) { into("dev/alessandrojcm/codemode/ffi/$platform") }
+        if (otherNativeLibraries != null) {
+            from(isolated.rootProject.projectDirectory.dir(otherNativeLibraries)) {
+                into("dev/alessandrojcm/codemode/ffi")
+            }
+        }
+        // A library for this platform among the others would replace the one just built.
+        duplicatesStrategy = DuplicatesStrategy.FAIL
         into(layout.buildDirectory.dir("generated/native-resources"))
         dependsOn(cargoBuild)
     }
@@ -163,4 +185,13 @@ val bundleNativeLibrary =
 sourceSets.main {
     kotlin.srcDir(generateBindings)
     resources.srcDir(bundleNativeLibrary)
+}
+
+publishing.publications.named<MavenPublication>("maven") {
+    artifactId = "koog-codemode-ffi"
+}
+
+// The sources JAR takes every source directory, resources included: leave the libraries to the JAR.
+tasks.named<Jar>("sourcesJar") {
+    exclude("**/*.so", "**/*.dylib", "**/*.dll")
 }

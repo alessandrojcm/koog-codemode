@@ -14,10 +14,10 @@ plugins {
     // JournalStoreContract, SnapshotStoreContract and SupervisorContract: the interfaces' contracts as tests, for
     // implementations in other builds to run.
     `java-test-fixtures`
+    `maven-publish`
 }
 
 group = "dev.alessandrojcm"
-version = "0.1.0"
 
 kotlin {
     jvmToolchain(27)
@@ -75,6 +75,26 @@ allprojects {
         testLogging {
             exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
             events("failed")
+        }
+    }
+}
+
+// Publishing to GitHub Packages, which a v* tag does (.github/workflows/publish.yml): every project that applies
+// `maven-publish`, which are the library, its adapters and the native library (ffi), as an artifact named after the
+// project, with its sources. The version comes from gradle.properties. Credentials come from the Gradle properties
+// GitHubPackagesUsername and GitHubPackagesPassword, which CI sets from its token.
+allprojects {
+    pluginManager.withPlugin("maven-publish") {
+        pluginManager.withPlugin("java") {
+            extensions.configure<JavaPluginExtension> { withSourcesJar() }
+            extensions.configure<PublishingExtension> {
+                publications.register<MavenPublication>("maven") { from(components["java"]) }
+                repositories.maven {
+                    name = "GitHubPackages"
+                    url = uri("https://maven.pkg.github.com/alessandrojcm/koog-codemode")
+                    credentials(PasswordCredentials::class)
+                }
+            }
         }
     }
 }
