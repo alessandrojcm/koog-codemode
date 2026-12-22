@@ -70,7 +70,7 @@ suspend fun checkBuild(
                 }
             when {
                 !process.waitFor(timeout.inWholeSeconds, TimeUnit.SECONDS) -> {
-                    val _ = process.destroyForcibly()
+                    process.destroyTree()
                     BuildCheck(null, "timed out after $timeout")
                 }
 

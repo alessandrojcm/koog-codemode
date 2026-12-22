@@ -28,7 +28,7 @@ class BuildCheckTest {
         runTest {
             root.resolve("settings.gradle.kts").writeText("rootProject.name = rootDir.name")
 
-            val check = checkBuild(root, listOf("bash", "-c", "test -f settings.gradle.kts && echo BUILD SUCCESSFUL"))
+            val check = checkBuild(root, listOf(BASH, "-c", "test -f settings.gradle.kts && echo BUILD SUCCESSFUL"))
 
             assertTrue(check.passed, "$check")
             assertEquals(0, check.exitCode)
@@ -38,7 +38,7 @@ class BuildCheckTest {
     @Test
     fun `a build that exits otherwise fails, with its output`() =
         runTest {
-            val check = checkBuild(root, listOf("bash", "-c", "echo 'Compilation error' >&2; exit 3"))
+            val check = checkBuild(root, listOf(BASH, "-c", "echo 'Compilation error' >&2; exit 3"))
 
             assertFalse(check.passed)
             assertEquals(3, check.exitCode)
@@ -49,7 +49,7 @@ class BuildCheckTest {
     fun `a build that can't start or times out fails`() =
         runTest {
             val missing = checkBuild(root, listOf("no-such-build-tool-${System.nanoTime()}"))
-            val slow = checkBuild(root, listOf("bash", "-c", "sleep 30"), timeout = 1.seconds)
+            val slow = checkBuild(root, listOf(BASH, "-c", "sleep 30"), timeout = 1.seconds)
 
             assertFalse(missing.passed)
             assertNull(missing.exitCode)

@@ -299,13 +299,13 @@ class ProjectGeneratorTools(
             val output = Files.createTempFile("projectgen-command", ".log")
             try {
                 val process =
-                    ProcessBuilder("bash", "-c", command)
+                    ProcessBuilder(BASH, "-c", command)
                         .directory(absoluteRoot.toFile())
                         .redirectErrorStream(true)
                         .redirectOutput(output.toFile())
                         .start()
                 if (!process.waitFor(COMMAND_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
-                    val _ = process.destroyForcibly()
+                    process.destroyTree()
                     return OpResult(ok = false, message = "timed out after $COMMAND_TIMEOUT_SECONDS s")
                 }
                 val exit = process.exitValue()

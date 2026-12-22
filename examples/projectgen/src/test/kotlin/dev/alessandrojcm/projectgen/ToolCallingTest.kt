@@ -151,7 +151,7 @@ class ToolCallingTest {
     fun `Compare's run measures a tool-calling run and checks its project independently`() =
         runTest {
             val llm = Llm(toolCallingLLM(), model, LLMParams())
-            val builds = listOf("bash", "-c", "test -f settings.gradle.kts && test -f $MAIN_KT")
+            val builds = listOf(BASH, "-c", "test -f settings.gradle.kts && test -f $MAIN_KT")
 
             val run =
                 measuredRun(llm, REQUEST, ProjectGenMode.TOOL_CALLING, root) { checkBuild(it, builds) }
@@ -171,7 +171,7 @@ class ToolCallingTest {
 
             val run =
                 measuredRun(llm, REQUEST, ProjectGenMode.TOOL_CALLING, root) {
-                    checkBuild(it, listOf("bash", "-c", "test -f README.md"))
+                    checkBuild(it, listOf(BASH, "-c", "test -f README.md"))
                 }
 
             assertFalse(run.outcome.correct, run.outcome.answer)
