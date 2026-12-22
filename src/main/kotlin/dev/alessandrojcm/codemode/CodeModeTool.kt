@@ -227,7 +227,7 @@ public class CodeModeTool(
         codeModeCallId: String? = null,
     ): ProgramResult {
         val durable = currentCoroutineContext()[DurableProgramRun]
-        val program = Program(code, inputValues, codeModeCallId)
+        val program = Program(code.wellFormed(), inputValues, codeModeCallId)
         val result =
             if (durable == null) {
                 runProgram(program, environment, journal = null, keys = RunKeys(runId ?: randomRunId()))
@@ -421,6 +421,8 @@ private fun ProgramRunReport.describe(): String {
  *
  * The call reaches the environment even when its arguments don't match, so that Koog's features see it, and a tool
  * that tolerates them, such as one that ignores an unknown argument, still runs.
+ *
+ * The result is made [wellFormed] here, before it is journaled, so that a replay gives the program the same text.
  */
 private suspend fun AIAgentEnvironment.callTool(
     origin: ProgramCall,
@@ -434,9 +436,14 @@ private suspend fun AIAgentEnvironment.callTool(
     if (kind !is ToolResultKind.Success) {
         val failure = (kind as? ToolResultKind.Failure)?.error
         val readable = if (failure != null && isArgumentFailure(failure)) tool.argumentError(argsJson) else null
-        return RecordedResult.Threw(readable ?: result.output)
+        return RecordedResult.Threw((readable ?: result.output).wellFormed())
     }
-    return RecordedResult.Returned(result.result?.toKotlinxJsonElement()?.toString() ?: "null")
+    return RecordedResult.Returned(
+        result.result
+            ?.toKotlinxJsonElement()
+            ?.toString()
+            ?.wellFormed() ?: "null",
+    )
 }
 
 /**
@@ -515,7 +522,7 @@ private class Program(
     val codeModeCallId: String?,
 ) {
     /** The program's globals besides `tools`, as psychoscript binds them: `inputs`, if it has any. */
-    fun bindingsJson(): String? = inputs?.let { JsonObject(mapOf(INPUTS_GLOBAL to it)).toString() }
+    fun bindingsJson(): String? = inputs?.let { JsonObject(mapOf(INPUTS_GLOBAL to it)).toString().wellFormed() }
 }
 
 /** The global a program reads its inputs from. */
