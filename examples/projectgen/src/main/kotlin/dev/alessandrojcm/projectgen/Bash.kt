@@ -32,10 +32,19 @@ private val WSL_DIRECTORIES = listOf("System32", "WindowsApps")
 
 /**
  * Kills this process and those it started, and waits for them to end: Git's bash on Windows runs its command in a child
- * process, which would keep the output file open, so that it couldn't be deleted.
+ * process, which would otherwise go on running.
  */
 internal fun Process.destroyTree() {
     val tree = descendants().toList() + toHandle()
     tree.forEach { val _ = it.destroyForcibly() }
     tree.forEach { val _ = it.onExit().join() }
+}
+
+/**
+ * Deletes this temporary file, or if it can't be deleted yet, has the JVM delete it when it exits. Windows refuses
+ * while a process has the file open, as a command that timed out may, and that mustn't replace the command's result.
+ */
+internal fun Path.deleteNowOrOnExit() {
+    val file = toFile()
+    if (!file.delete()) file.deleteOnExit()
 }

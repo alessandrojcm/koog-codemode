@@ -311,7 +311,7 @@ class ProjectGeneratorTools(
                 val exit = process.exitValue()
                 return OpResult(ok = exit == 0, message = "exit $exit\n${output.readText()}")
             } finally {
-                Files.deleteIfExists(output)
+                output.deleteNowOrOnExit()
             }
         }
     }

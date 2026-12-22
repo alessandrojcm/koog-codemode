@@ -79,7 +79,7 @@ suspend fun checkBuild(
                 }
             }
         } finally {
-            Files.deleteIfExists(output)
+            output.deleteNowOrOnExit()
         }
     }
 
