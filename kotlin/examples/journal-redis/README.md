@@ -22,8 +22,8 @@ everything else in the database.
 
 ## Depend on it
 
-Through a composite build, as for the library (see the [main README](../../README.md#depend-on-it)). With
-`includeBuild("../koog-codemode")` in your settings, add:
+Through a composite build, as for the library (see the [library's README](../../README.md#depend-on-it)). With
+`includeBuild("../koog-codemode/kotlin")` in your settings, add:
 
 ```kotlin
 dependencies {

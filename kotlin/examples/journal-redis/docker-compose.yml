@@ -1,7 +1,7 @@
 # A Redis for the demo (`mise run redis:demo`), configured as the journal needs:
 # - AOF with an fsync before every reply, so an acknowledged append is on disk;
 # - noeviction, so Redis refuses writes when full instead of evicting journals (the default, spelled out).
-# Stop it with `docker compose -f examples/journal-redis/docker-compose.yml down -v`.
+# Stop it with `docker compose -f examples/journal-redis/docker-compose.yml down -v` in kotlin/.
 services:
   redis:
     image: redis:8.4.10-alpine

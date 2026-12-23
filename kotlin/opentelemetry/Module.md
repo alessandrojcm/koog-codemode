@@ -12,7 +12,7 @@ install(OpenTelemetry) { addSpanAdapter(programRuns) }
 install(DurableCodeMode) { onProgramRun(programRuns) }
 ```
 
-The [guide](https://github.com/alessandrojcm/koog-codemode/blob/main/docs/guide.md#surviving-a-crash-durable-code-mode)
+The [guide](https://github.com/alessandrojcm/koog-codemode/blob/main/kotlin/docs/guide.md#surviving-a-crash-durable-code-mode)
 explains durable code mode.
 
 # Package dev.alessandrojcm.codemode.opentelemetry

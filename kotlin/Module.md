@@ -6,9 +6,9 @@ program that calls your tools, and this library runs it. A task with many steps 
 instead of one per step.
 
 New to code mode? Read the
-[guide](https://github.com/alessandrojcm/koog-codemode/blob/main/docs/guide.md). It explains with diagrams how the
+[guide](https://github.com/alessandrojcm/koog-codemode/blob/main/kotlin/docs/guide.md). It explains with diagrams how the
 LLM sees your tools, how a program runs inside a Koog graph, and what the journal and the supervisor do. The
-[examples](https://github.com/alessandrojcm/koog-codemode/blob/main/examples/README.md) are complete, tested agents.
+[examples](https://github.com/alessandrojcm/koog-codemode/blob/main/kotlin/examples/README.md) are complete, tested agents.
 
 ## Where to start in the API
 

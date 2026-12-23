@@ -3,14 +3,15 @@
 Each folder here is a complete agent that uses code mode. If you haven't read it yet, start with the
 [guide](../docs/guide.md), which explains the ideas these examples use.
 
-Every example has tests that use a fake LLM, so they run without a network or an API key:
+Every example has tests that use a fake LLM, so they run without a network or an API key. Run Gradle in `kotlin/`, one
+directory up:
 
 ```sh
 mise x -- gradle :examples:calculator:test    # or ./gradlew :examples:calculator:test without mise
 ```
 
 Most examples can also run against a real LLM through [OpenCode Go](https://opencode.ai/docs/console/go/). Those
-commands need an `OPENCODE_KEY`, which `fnox` reads from your keychain (see `fnox.toml`).
+commands need an `OPENCODE_KEY`, which `fnox` reads from your keychain (see `fnox.toml` at the repository's root).
 
 Live runs use Hy4 Flash or DeepSeek V4.1 Flash, both paid. To run any of them on a free model instead, set
 `OPENCODE_GO_MODEL`:

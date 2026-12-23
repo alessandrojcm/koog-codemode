@@ -18,11 +18,11 @@ val storage = DurableStorage(JdbcJournalStore(dataSource), checkpoints, JdbcSnap
 installDurableCodeMode(storage)
 ```
 
-The [guide](https://github.com/alessandrojcm/koog-codemode/blob/main/docs/guide.md#surviving-a-crash-durable-code-mode)
+The [guide](https://github.com/alessandrojcm/koog-codemode/blob/main/kotlin/docs/guide.md#surviving-a-crash-durable-code-mode)
 explains journals, checkpoints and snapshots.
-[examples/journal-postgres](https://github.com/alessandrojcm/koog-codemode/tree/main/examples/journal-postgres) runs
+[examples/journal-postgres](https://github.com/alessandrojcm/koog-codemode/tree/main/kotlin/examples/journal-postgres) runs
 an agent in one process that crashes, and recovers it in a second process. The
-[module's README](https://github.com/alessandrojcm/koog-codemode/blob/main/jdbc/README.md) lists the tables.
+[module's README](https://github.com/alessandrojcm/koog-codemode/blob/main/kotlin/jdbc/README.md) lists the tables.
 
 # Package dev.alessandrojcm.codemode.jdbc
 

@@ -496,5 +496,5 @@ like this.
 - [`examples/README.md`](../examples/README.md) lists every example and how to run it.
 - The [README](../README.md) covers every behaviour in detail: error messages, all the limits, tracing, and cleaning
   up after a supervisor gives up.
-- `mise run docs` builds the API reference in `build/dokka/html`.
-- [GLOSSARY.md](../GLOSSARY.md) defines the project's terms precisely.
+- `mise run docs` builds the API reference in `kotlin/build/dokka/html`.
+- [GLOSSARY.md](../../GLOSSARY.md) defines the project's terms precisely.

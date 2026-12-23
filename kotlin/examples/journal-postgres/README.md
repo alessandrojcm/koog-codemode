@@ -4,7 +4,7 @@ The billing agent of [journal-memory](../journal-memory), run as two nodes, whic
 PostgreSQL database. Node A starts a session and dies (`exitProcess`) in its fourth charge, after charging the customer
 and before the program gets the receipt. Node B, started afterwards with the same session id and a fresh
 `LocalSupervisor`, recovers the session from what A left in the database. See
-[Durable code mode](../../README.md#durable-code-mode) in the main README for the guarantees and the wiring, and
+[Durable code mode](../../README.md#durable-code-mode) in the library's README for the guarantees and the wiring, and
 [`jdbc`](../../jdbc/README.md) for the stores' tables and assumptions.
 
 Each node keeps all of its state in that database:

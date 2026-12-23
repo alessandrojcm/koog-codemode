@@ -4,7 +4,7 @@ import org.jetbrains.kotlin.gradle.ExperimentalKotlinGradlePluginApi
 import org.jetbrains.kotlin.gradle.dsl.ReturnValueCheckerMode
 
 // The library: code mode for Koog agents. Other builds use it as `dev.alessandrojcm:koog-codemode`, for example
-// through `includeBuild` of this repository.
+// through `includeBuild` of this directory.
 plugins {
     alias(libs.plugins.kotlin.jvm)
     alias(libs.plugins.kotlin.serialization)
@@ -99,7 +99,7 @@ allprojects {
     }
 }
 
-// The KDoc site (`mise run docs`, in build/dokka/html): the library and each adapter that applies Dokka. Each module's
+// The KDoc site (`mise run docs`, in kotlin/build/dokka/html): the library and each adapter that applies Dokka. Each module's
 // page and package descriptions come from its Module.md; declarations link to their source on GitHub and to the KDoc of
 // Koog and kotlinx.
 allprojects {
@@ -109,7 +109,7 @@ allprojects {
                 includes.from(project.layout.projectDirectory.file("Module.md"))
                 sourceLink {
                     localDirectory = rootProject.layout.projectDirectory
-                    remoteUrl("https://github.com/alessandrojcm/koog-codemode/blob/main")
+                    remoteUrl("https://github.com/alessandrojcm/koog-codemode/blob/main/kotlin")
                     remoteLineSuffix = "#L"
                 }
                 externalDocumentationLinks.register("koog") {

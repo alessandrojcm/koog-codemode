@@ -3,7 +3,7 @@
 A billing agent whose program charges five customers, and whose agent run crashes in the fourth charge after the
 customer has been charged but before the program gets the receipt. Everything lives in one process: `Persistence` on
 `InMemoryPersistenceStorageProvider`, and `DurableCodeMode` on `InMemoryJournalStore` and `InMemorySnapshotStore`, with
-`LocalSupervisor` retrying the session. See [Durable code mode](../../README.md#durable-code-mode) in the main README
+`LocalSupervisor` retrying the session. See [Durable code mode](../../README.md#durable-code-mode) in the library's README
 for what the journal guarantees and how to wire it.
 
 - `BillingAgent`: the code-mode agent with both features installed, and the `SupervisedAgent` the supervisor runs. Each

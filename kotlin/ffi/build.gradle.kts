@@ -1,5 +1,5 @@
-// The native library (rust/, built with cargo) and its generated UniFFI Kotlin bindings, as one JVM module whose JAR
-// carries the library for the platform it was built on, and for the platforms in -PnativeLibraries.
+// The native library (the repository's rust/, built with cargo) and its generated UniFFI Kotlin bindings, as one JVM
+// module whose JAR carries the library for the platform it was built on, and for the platforms in -PnativeLibraries.
 //
 // The bindings come from UniFFI's experimental JNI backend (see rust/Cargo.toml for why not JNA). They would load the
 // library with `System.loadLibrary`, which needs it on `java.library.path`; generateBindings patches that call into
@@ -23,7 +23,8 @@ dependencies {
     implementation(libs.kotlinx.coroutines.core)
 }
 
-val crateDir: Directory = layout.projectDirectory.dir("rust")
+// The crate sits outside this Gradle build, at the root of the repository, for other languages to share.
+val crateDir: Directory = layout.projectDirectory.dir("../../rust")
 val cargoTargetDir: Provider<Directory> = layout.buildDirectory.dir("cargo")
 val nativeLibraryDir: Provider<Directory> = cargoTargetDir.map { it.dir("release") }
 val libraryFile: Provider<RegularFile> = nativeLibraryDir.map { it.file(System.mapLibraryName("koog_codemode")) }
@@ -160,9 +161,9 @@ val generateBindings =
     }
 
 /**
- * Libraries built on other platforms, for a JAR that runs on all of them: a directory, relative to the repository's
- * root, that holds a `<platform>/` directory with the library for each, as this task lays them out. A release
- * (.github/workflows/publish.yml) builds them on their own runners.
+ * Libraries built on other platforms, for a JAR that runs on all of them: a directory, relative to this Gradle
+ * build's root (the repository's kotlin/), that holds a `<platform>/` directory with the library for each, as this task
+ * lays them out. A release (.github/workflows/publish.yml) builds them on their own runners.
  */
 val otherNativeLibraries: String? = providers.gradleProperty("nativeLibraries").orNull
 

@@ -24,11 +24,11 @@ Then run sessions from any machine:
 val answer = TemporalSupervisor(client, taskQueue = "agents").run(summing, sessionId = "order-42", input = question)
 ```
 
-The [guide](https://github.com/alessandrojcm/koog-codemode/blob/main/docs/guide.md#across-machines) shows how the
+The [guide](https://github.com/alessandrojcm/koog-codemode/blob/main/kotlin/docs/guide.md#across-machines) shows how the
 machines, Temporal and the database fit together.
-[examples/durable](https://github.com/alessandrojcm/koog-codemode/tree/main/examples/durable) runs a session on two
+[examples/durable](https://github.com/alessandrojcm/koog-codemode/tree/main/kotlin/examples/durable) runs a session on two
 workers and stops one of them in the middle of a program. The
-[module's README](https://github.com/alessandrojcm/koog-codemode/blob/main/temporal/README.md) explains how
+[module's README](https://github.com/alessandrojcm/koog-codemode/blob/main/kotlin/temporal/README.md) explains how
 Temporal's retries map to attempts.
 
 # Package dev.alessandrojcm.codemode.temporal

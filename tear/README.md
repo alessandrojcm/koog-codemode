@@ -6,14 +6,14 @@ sit outside `mise run check`, which never needs tear.
 
 | Directory       | What it tests                                                                                   | Run                         |
 |-----------------|-------------------------------------------------------------------------------------------------|-----------------------------|
-| `rust/`         | the native library (`ffi/rust`): the turn gate's delivery order, durable replay, stall detection, recovery from snapshots, aborts, refused calls | `mise run tear:rust [runs]` |
+| `rust/`         | the native library ([`rust/`](../rust) at the repository's root): the turn gate's delivery order, durable replay, stall detection, recovery from snapshots, aborts, refused calls | `mise run tear:rust [runs]` |
 | `journal-host/` | the `JournalStore` contract, against any store, with nodes racing for the same runs              | `mise run tear:journal [store] [runs]` |
 
 ## `rust/`: property tests of the native library
 
 A crate of its own (it has its own workspace and lockfile), because cargo fetches a git dependency (`tear-pbt`) even
-when it's optional or only a dev-dependency; in `ffi/rust` that would mean every build of the library fetching tear.
-It reaches the library's internals through `ffi/rust`'s `testing` feature.
+when it's optional or only a dev-dependency; in the library's crate that would mean every build of the library fetching
+tear. It reaches the library's internals through that crate's `testing` feature.
 
 `mise run tear:rust` runs every property with `PBT_MAX_RUNS` cases (1000 by default), in both of psychoscript's
 snapshot modes (`PSYCHOSCRIPT_ROUNDTRIP=0` and `1`). A failure prints a replay command; add `--release`, as the task
@@ -57,8 +57,8 @@ allows only 32 segments (`sysctl kern.sysv.shmmni`). `tear:journal` deletes the 
 
 ### Testing another store
 
-The host finds stores by name through `java.util.ServiceLoader`. To test another `JournalStore`, such as the Redis
-store in `examples/journal-redis`:
+The host finds stores by name through `java.util.ServiceLoader`. To test another `JournalStore`, such as the Redis store
+in `kotlin/examples/journal-redis`:
 
 1. Implement `JournalStoreFactory` (in `journal-host/src/main/kotlin/…/JournalStoreFactory.kt`) with a public
    no-argument constructor:
@@ -74,7 +74,7 @@ store in `examples/journal-redis`:
 2. List the class in `journal-host/src/main/resources/META-INF/services/dev.alessandrojcm.codemode.tear.journal.JournalStoreFactory`,
    or in that file in your own module's resources.
 3. Put the store on the host's classpath: add its module to `journal-host/build.gradle.kts`'s dependencies as the
-   included build (`includeBuild("../..")` in `journal-host/settings.gradle.kts`) exposes it, `group:name:version`, as
+   included build (`includeBuild("../../kotlin")` in `journal-host/settings.gradle.kts`) exposes it, `group:name:version`, as
    for `koog-codemode-jdbc`.
 4. Run `mise run tear:journal redis`.
 

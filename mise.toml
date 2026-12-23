@@ -2,7 +2,7 @@
 java = "temurin-27.0.1.1+4"
 gradle = "9.9.4"
 ktlint = "2.0.0"
-# Builds the native library (ffi/rust): psychoscript and its UniFFI bindings. Cargo runs through mr boxington (mbx),
+# Builds the native library (rust/): psychoscript and its UniFFI bindings. Cargo runs through mr boxington (mbx),
 # which caches each compilation by its inputs and restores it in any target directory: other worktrees, a clean build,
 # and CI (.github/workflows/ci.yml).
 rust = { version = "1.100.1", mr_boxington = true }
@@ -14,7 +14,7 @@ fnox = "1.53.0"
 # Keep Gradle output terse and stable for humans and agents alike.
 GRADLE_OPTS = "-Dorg.gradle.console=plain"
 
-# Build outputs are excluded: they hold the generated UniFFI bindings (ffi/build/generated), which are not ours.
+# Build outputs are excluded: they hold the generated UniFFI bindings (kotlin/ffi/build/generated), which are not ours.
 [tasks.fmt]
 description = "Auto-format Kotlin sources (ktlint)"
 run = "ktlint --log-level=warn --format --relative '**/*.kt' '**/*.kts' '!**/build/**'"
@@ -25,22 +25,27 @@ run = "ktlint --log-level=warn --relative '**/*.kt' '**/*.kts' '!**/build/**'"
 
 [tasks.lint]
 description = "Static analysis with type resolution (detekt)"
+dir = "kotlin"
 run = "gradle --quiet detektMain detektTest detektTestFixtures"
 
 [tasks.build]
 description = "Compile (warnings are errors), including the native library"
+dir = "kotlin"
 run = "gradle --quiet assemble"
 
 [tasks.test]
 description = "Run unit tests (no network)"
+dir = "kotlin"
 run = "gradle --quiet test"
 
 [tasks.docs]
-description = "Generate the library's and adapters' KDoc as HTML in build/dokka/html"
+description = "Generate the library's and adapters' KDoc as HTML in kotlin/build/dokka/html"
+dir = "kotlin"
 run = "gradle --quiet :dokkaGenerate"
 
 [tasks.check]
 description = "The gate: format check, compile, lint and test. Run before declaring work done."
+dir = "kotlin"
 depends = ["fmt:check"]
 run = "gradle --quiet check"
 
@@ -122,6 +127,7 @@ exit $status
 
 [tasks.calculator]
 description = "Run the calculator example against OpenCode Go (key from fnox)"
+dir = "kotlin"
 usage = '''
 flag "--code-mode" help="Have the agent write one program that calls the tools instead of calling them one by one"
 arg "[expression]" help="Expression to evaluate; omit to run the notebook demo prompts"
@@ -134,6 +140,7 @@ fnox exec -- gradle --quiet :examples:calculator:run ${args:+"--args=$args"}
 
 [tasks.custom-subgraph]
 description = "Run the custom subgraph example (research in code mode, plan, write) against OpenCode Go (key from fnox)"
+dir = "kotlin"
 usage = '''
 flag "--tool-calling" help="Research with plain tool calling instead of code mode"
 arg "[topic]" help="Topic to research; omit for the history of artificial intelligence"
@@ -151,6 +158,7 @@ fi
 
 [tasks."custom-subgraph:compare"]
 description = "Research one topic with and without code mode against OpenCode Go, comparing time, tokens and tool calls"
+dir = "kotlin"
 usage = '''
 arg "[runs]" help="Runs per mode (default 1)"
 arg "[modes]..." help="Modes to run: TOOL_CALLING, CODE_MODE (default both)"
@@ -159,6 +167,7 @@ run = 'fnox exec -- gradle --quiet :examples:custom-subgraph:compare --args="${u
 
 [tasks."calculator:compare"]
 description = "Solve one problem with and without code mode against OpenCode Go, comparing time, tokens and tool calls"
+dir = "kotlin"
 usage = '''
 arg "[runs]" help="Runs per mode (default 3)"
 arg "[modes]..." help="Modes to run: TOOL_CALLING, CODE_MODE (default both)"
@@ -167,6 +176,7 @@ run = 'fnox exec -- gradle --quiet :examples:calculator:compare --args="${usage_
 
 [tasks.tone]
 description = "Run the tone-analysis example against OpenCode Go (key from fnox)"
+dir = "kotlin"
 usage = '''
 flag "--code-mode" help="Have the agent write one program that fans out to the tone tools instead of calling them one by one"
 arg "[document]" help="Document to analyse; omit to run the demo document"
@@ -179,6 +189,7 @@ fnox exec -- gradle --quiet :examples:tone:run ${args:+"--args=$args"}
 
 [tasks."tone:compare"]
 description = "Analyse one document with and without code mode against OpenCode Go, comparing time, tokens and tool calls"
+dir = "kotlin"
 usage = '''
 arg "[runs]" help="Runs per mode (default 1)"
 arg "[modes]..." help="Modes to run: TOOL_CALLING, CODE_MODE (default both)"
@@ -187,6 +198,7 @@ run = 'fnox exec -- gradle --quiet :examples:tone:compare --args="${usage_runs:-
 
 [tasks.guesser]
 description = "Run the number-guessing example in code mode against OpenCode Go (key from fnox)"
+dir = "kotlin"
 usage = '''
 flag "--console" help="Answer the questions interactively instead of from a scripted secret"
 flag "--tool-calling" help="Have the agent ask each question itself instead of writing one program"
@@ -202,6 +214,7 @@ fnox exec -- gradle --quiet :examples:guesser:run --args="$args"
 
 [tasks."guesser:compare"]
 description = "Guess a scripted number with and without code mode against OpenCode Go, comparing time, tokens and tool calls"
+dir = "kotlin"
 usage = '''
 arg "[runs]" help="Runs per mode (default 1)"
 arg "[modes]..." help="Modes to run: TOOL_CALLING, CODE_MODE (default both)"
@@ -210,6 +223,7 @@ run = 'fnox exec -- gradle --quiet :examples:guesser:compare --args="${usage_run
 
 [tasks.banking]
 description = "Run the banking example against OpenCode Go (key from fnox)"
+dir = "kotlin"
 usage = '''
 flag "--tool-calling" help="Have the agent call the tools itself instead of writing programs"
 arg "[request]" help="User request; omit to run the notebook demo prompts"
@@ -222,6 +236,7 @@ fnox exec -- gradle --quiet :examples:banking:run ${args:+"--args=$args"}
 
 [tasks."banking:compare"]
 description = "Run the banking demo with and without code mode against OpenCode Go, comparing time, tokens and tool calls"
+dir = "kotlin"
 usage = '''
 arg "[runs]" help="Runs per mode (default 1)"
 arg "[modes]..." help="Modes to run: TOOL_CALLING, CODE_MODE (default both)"
@@ -230,6 +245,7 @@ run = 'fnox exec -- gradle --quiet :examples:banking:compare --args="${usage_run
 
 [tasks.projectgen]
 description = "Run the project generator example against OpenCode Go (key from fnox), in a temporary directory"
+dir = "kotlin"
 usage = '''
 flag "--deepseek" help="Use DeepSeek V4.1 Flash instead of Hy4 Flash"
 flag "--tool-calling" help="Have the LLM call the file and command tools itself instead of writing programs"
@@ -244,6 +260,7 @@ fnox exec -- gradle --quiet :examples:projectgen:run ${args:+"--args=$args"}
 
 [tasks."projectgen:compare"]
 description = "Generate one project with and without code mode against OpenCode Go, comparing time, tokens and tool calls"
+dir = "kotlin"
 usage = '''
 arg "[runs]" help="Runs per mode (default 1)"
 arg "[modes]..." help="Modes to run: TOOL_CALLING, CODE_MODE (default both)"
@@ -252,6 +269,7 @@ run = 'fnox exec -- gradle --quiet :examples:projectgen:compare --args="${usage_
 
 [tasks."journal-memory"]
 description = "Durable code mode in memory: an agent run crashes mid-program and is retried in the same process"
+dir = "kotlin"
 usage = '''
 flag "--live" help="Run against OpenCode Go (hy4-flash, key from fnox) instead of the mock LLM"
 flag "--tool-calling" help="Bill with plain tool calling instead of durable code mode"
@@ -269,6 +287,7 @@ fi
 
 [tasks."journal-memory:compare"]
 description = "Bill five invoices through a crash with and without code mode against OpenCode Go, comparing double charges, time and tokens"
+dir = "kotlin"
 usage = '''
 arg "[runs]" help="Runs per mode (default 1)"
 arg "[modes]..." help="Modes to run: TOOL_CALLING, CODE_MODE (default both)"
@@ -277,14 +296,17 @@ run = 'fnox exec -- gradle --quiet :examples:journal-memory:compare --args="${us
 
 [tasks."journal-postgres:up"]
 description = "Start the journal-postgres example's PostgreSQL in Docker (localhost:55432)"
+dir = "kotlin"
 run = "docker compose -f examples/journal-postgres/docker-compose.yml up --detach --wait"
 
 [tasks."journal-postgres:down"]
 description = "Stop the journal-postgres example's PostgreSQL and delete its data"
+dir = "kotlin"
 run = "docker compose -f examples/journal-postgres/docker-compose.yml down --volumes"
 
 [tasks."journal-postgres:node"]
 description = "Run node A (dies mid-program) or node B (recovers the session) of the journal-postgres example"
+dir = "kotlin"
 usage = '''
 arg "<node>" help="A or B" {
   choices "A" "B"
@@ -299,6 +321,7 @@ gradle --quiet :examples:journal-postgres:run --args="$args"
 
 [tasks."redis:demo"]
 description = "Run the Redis journal demo: an agent crashes mid-program and recovers, journal and snapshots in Redis (Docker)"
+dir = "kotlin"
 run = '''
 docker compose -f examples/journal-redis/docker-compose.yml up -d --wait
 REDIS_URL=redis://localhost:16379 gradle --quiet :examples:journal-redis:demo
