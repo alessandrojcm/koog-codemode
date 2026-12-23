@@ -8,6 +8,7 @@ and each language's implementation is built on that library.
 | Directory                    | What it holds                                                                             |
 |------------------------------|-------------------------------------------------------------------------------------------|
 | [`kotlin/`](kotlin)          | the Kotlin library, for [Koog](https://github.com/JetBrains/koog) agents: a Gradle build with its adapters and examples |
+| [`elixir/`](elixir)          | the Elixir library, for any agent on the BEAM: a Mix project                              |
 | [`rust/`](rust)              | the native library that the implementations share                                          |
 | [`tear/`](tear)              | property and model tests of the native library and of the Kotlin journal stores           |
 | [`docs/adr/`](docs/adr)      | the design decisions and their trade-offs                                                 |
@@ -18,6 +19,7 @@ and each language's implementation is built on that library.
 - **Kotlin:** the [guide](kotlin/docs/guide.md) explains code mode from the start, the
   [README](kotlin/README.md) is the detailed reference, and the [examples](kotlin/examples/README.md) are complete
   agents.
+- **Elixir:** the [README](elixir/README.md) covers the library and how it compares with Kotlin's.
 
 ## Build
 
@@ -28,5 +30,6 @@ mise install
 mise run check
 ```
 
-`mise run check` is the gate: format checks, compilation, linting and tests. `mise tasks` lists the other tasks. To
+`mise run check` is the gate for Kotlin and the native library: format checks, compilation, linting and tests. `mise run
+elixir:check` is Elixir's, and needs Docker. `mise tasks` lists the other tasks. To
 build the Kotlin library without mise, see [its README](kotlin/README.md#build).

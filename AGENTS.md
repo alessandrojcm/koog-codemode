@@ -1,7 +1,8 @@
 # Agent Notes
 
-Code mode for Koog agents: a JavaScript program written by the LLM runs in psychoscript (Rust, behind UniFFI) and
-calls the agent's tools through Koog's environment.
+Code mode for LLM agents: a JavaScript program written by the LLM runs in psychoscript (Rust, in `rust/`) and calls the
+agent's tools. `kotlin/` is the implementation for Koog, behind UniFFI; `elixir/` the one for the BEAM, behind a
+Rustler NIF. Unless it says otherwise, what follows is about Kotlin.
 
 ## Workflow
 
@@ -14,6 +15,13 @@ calls the agent's tools through Koog's environment.
   `kotlin/config/detekt/detekt.yml` and add a comment explaining why.
 - The library and its adapter modules (`jdbc`, `temporal`, `opentelemetry`) use `explicitApi()`; everything public is
   API for other builds.
+
+## Elixir
+
+- `mise run elixir:check` is the gate for `elixir/`, separate from `mise run check` because it needs Docker for
+  PostgreSQL. Erlang and Elixir are pinned in `elixir/mise.toml`: run Mix as `mise x -- mix ...` in `elixir/`.
+- A change in `rust/` must pass both gates; the NIF in `elixir/native/codemode_nif` depends on that crate by path.
+- The two implementations share the journal's tables, the result JSON and the texts the LLM reads. Change those in both.
 
 ## Native library
 

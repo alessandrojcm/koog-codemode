@@ -326,3 +326,76 @@ run = '''
 docker compose -f examples/journal-redis/docker-compose.yml up -d --wait
 REDIS_URL=redis://localhost:16379 gradle --quiet :examples:journal-redis:demo
 '''
+
+# The Elixir library (elixir/). `mise x` there adds Erlang and Elixir, from elixir/mise.toml, so that working on Kotlin
+# installs neither.
+[tasks."elixir:up"]
+description = "Start the Elixir library's PostgreSQL in Docker (localhost:55433)"
+dir = "elixir"
+run = "docker compose up --detach --wait"
+
+[tasks."elixir:down"]
+description = "Stop the Elixir library's PostgreSQL and delete its data"
+dir = "elixir"
+run = "docker compose down --volumes"
+
+[tasks."elixir:deps"]
+description = "Fetch the Elixir library's dependencies"
+dir = "elixir"
+run = "mise x -- mix do local.hex --if-missing --force + local.rebar --if-missing --force + deps.get"
+
+[tasks."elixir:lint"]
+description = "Lint the Elixir library: package audit, Credo, architecture rules (.reach.exs), and the NIF's fmt and clippy"
+depends = ["elixir:deps"]
+dir = "elixir"
+run = [
+  "mise x -- mix hex.audit",
+  "mise x -- mix credo",
+  "mise x -- mix reach.check --arch",
+  "cargo fmt --check --manifest-path native/codemode_nif/Cargo.toml",
+  "cargo clippy --release --locked --quiet --manifest-path native/codemode_nif/Cargo.toml -- -D warnings",
+]
+
+[tasks."elixir:test"]
+description = "Test the Elixir library (needs Docker, for PostgreSQL)"
+depends = ["elixir:up", "elixir:deps"]
+dir = "elixir"
+run = "mise x -- mix test --warnings-as-errors"
+
+[tasks."elixir:precommit"]
+description = "Format the Elixir library, then lint, compile and test it (mix precommit)"
+depends = ["elixir:up", "elixir:deps"]
+dir = "elixir"
+run = "mise x -- mix precommit"
+
+[tasks."elixir:check"]
+description = "The Elixir library's gate: like CI, format check, compile (warnings are errors), lint and test"
+depends = ["elixir:up", "elixir:deps"]
+dir = "elixir"
+run = [
+  "mise x -- mix format --check-formatted",
+  "mise x -- mix deps.unlock --check-unused",
+  "mise x -- mix compile --warnings-as-errors",
+  { task = "elixir:lint" },
+  { task = "elixir:test" },
+]
+
+[tasks."elixir:demo"]
+description = "An agent session across two BEAM nodes: kill its node's OS process, or split the network, mid-program"
+depends = ["elixir:up", "elixir:deps"]
+dir = "elixir"
+usage = '''
+arg "[scenario]" default="kill" help="What happens to the node that runs the session" {
+  choices "kill" "split"
+}
+'''
+run = 'mise x -- mix run --no-start demo/nodes.exs "${usage_scenario}"'
+
+[tasks."elixir:calculator"]
+description = "Run the Elixir calculator example against OpenCode Go (key from fnox; a free model by default)"
+depends = ["elixir:deps"]
+dir = "elixir"
+usage = '''
+arg "[problem]" help="Problem to solve; omit for a demo one"
+'''
+run = 'fnox exec -- mise x -- mix run examples/calculator.exs "${usage_problem:-}"'
