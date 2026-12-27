@@ -28,7 +28,8 @@ import "../codemode"
 // fails to renew its lease.
 //
 // A session that completed or failed stays that way: running it returns its output or failure. Delete its row to run it
-// again. Set the first fields; it must not be moved once started.
+// again. A process that only asks for sessions needn't start its cluster. Set the first fields; it must not be moved once
+// started.
 Cluster :: struct {
 	db:           ^Database,
 	// Those this process runs.

@@ -306,7 +306,9 @@ random_hex :: proc(bytes: int) -> string {
 // is valid only during the call. The `opentelemetry` package makes spans of the events.
 Observer :: struct {
 	data:     rawptr,
-	on_event: proc(data: rawptr, event: Event),
+	// The observer's own, such as the span its events are part of.
+	scope:    rawptr,
+	on_event: proc(observer: Observer, event: Event),
 }
 
 Event :: union {
@@ -352,6 +354,8 @@ Tool_Ended :: struct {
 
 // What one execution of a durable run did.
 Run_Report :: struct {
+	// Which of this process's programs it is: `Program.id`.
+	program_id:               u64,
 	run_id:                   string,
 	// 0 if it stopped before claiming the run.
 	epoch:                    i64,
@@ -369,7 +373,7 @@ Run_Report :: struct {
 @(private)
 notify :: proc(observer: Observer, event: Event) {
 	if observer.on_event != nil {
-		observer.on_event(observer.data, event)
+		observer.on_event(observer, event)
 	}
 }
 

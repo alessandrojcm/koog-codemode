@@ -83,13 +83,16 @@ attempt :: proc(
 	if mode.tools == nil {
 		mode.tools = tools
 	}
-	mode.observer = {f, proc(data: rawptr, event: codemode.Event) {
+	mode.observer = {
+		data = f,
+		on_event = proc(observer: codemode.Observer, event: codemode.Event) {
 			if report, ok := event.(codemode.Run_Report); ok {
 				report := report
 				report.run_id = ""
-				append(&(^Fixture)(data).reports, report)
+				append(&(^Fixture)(observer.data).reports, report)
 			}
-		}}
+		},
+	}
 	options := codemode.Run_Options {
 		call_id = "c",
 		durable = f.durable,

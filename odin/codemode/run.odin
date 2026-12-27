@@ -183,7 +183,8 @@ run_once :: proc(r: ^Run, code: string, options: Run_Options) -> (result: Result
 @(private)
 run_durably :: proc(r: ^Run, code: string, durable: Durable, options: Run_Options) -> (result: Result, err: Error) {
 	report := Run_Report {
-		run_id = r.origin.run_id,
+		program_id = r.origin.program_id,
+		run_id     = r.origin.run_id,
 	}
 	defer {
 		report.err = err
