@@ -104,8 +104,20 @@ refuse its writes, since the new attempt has a higher epoch.
 **A call that was in flight is made again**, with the same call key. A tool with side effects has to dedupe on it; see
 `Codemode.Durable.IdempotencyStore`.
 
-`mise run elixir:demo kill` shows this with two nodes, one of which is killed while it charges an invoice, and
-`mise run elixir:demo split` cuts them off from each other instead:
+## Examples
+
+The LLM in them is scripted, so they need no network. The durability ones are the same in
+[Kotlin](../kotlin/examples/README.md) and [Odin](../odin/README.md#examples).
+
+| Command | What it shows |
+|---|---|
+| `mise run elixir:journal-memory` | An agent crashes after charging a customer, and is run again on the same node. `--tool-calling` is the same without code mode: it charges four customers twice |
+| `mise run elixir:journal-postgres A`, then `B` | OS process A dies in the middle of a program, and B, which you start, finishes it from PostgreSQL |
+| `mise run elixir:journal-redis` | Stores of your own, in Redis: [`examples/support/redis_journal_store.ex`](examples/support/redis_journal_store.ex) |
+| `mise run elixir:demo kill` | Two nodes: the one that runs the session is killed, and the other takes over by itself. `split` cuts them off from each other instead |
+| `mise run elixir:calculator` | A live agent on OpenCode Go, which needs a key |
+
+`elixir:demo kill` prints:
 
 ```
 ==> codemode_a@127.0.0.1 runs attempt 1; charge 4 is in flight, 3 results are journaled
@@ -143,13 +155,11 @@ started it: its program hash covers the tools' types, which the two describe dif
 
 ## Develop
 
-[mise](https://mise.jdx.dev) installs everything; the tests' PostgreSQL runs in Docker.
+[mise](https://mise.jdx.dev) installs everything; the tests' PostgreSQL and Redis run in Docker.
 
 | Command | What it does |
 |---|---|
 | `mise run elixir:check` | The gate: format check, compile, lint, tests |
 | `mise run elixir:precommit` | The same as `mix precommit`, which also formats |
 | `mise run elixir:lint` | `hex.audit`, Credo with ExSlop, the architecture rules in `.reach.exs`, and the NIF's `fmt` and `clippy` |
-| `mise run elixir:demo kill` | The demo above |
-| `mise run elixir:calculator` | A live agent on OpenCode Go |
-| `mise run elixir:down` | Removes the database |
+| `mise run elixir:down` | Removes the databases |

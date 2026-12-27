@@ -19,7 +19,8 @@ defmodule Codemode.MixProject do
 
   def cli, do: [preferred_envs: [precommit: :test]]
 
-  defp elixirc_paths(:test), do: ["lib", "test/support"]
+  defp elixirc_paths(:test), do: ["lib", "examples/support", "test/support"]
+  defp elixirc_paths(:dev), do: ["lib", "examples/support"]
   defp elixirc_paths(_), do: ["lib"]
 
   defp deps do
@@ -33,6 +34,8 @@ defmodule Codemode.MixProject do
       {:opentelemetry, "~> 1.7", only: :test},
       # The live example's HTTP client.
       {:req, "~> 0.7.5", only: :dev},
+      # The Redis example's client.
+      {:redix, "~> 1.5", only: [:dev, :test]},
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false},
       {:ex_slop, "~> 0.4", only: [:dev, :test], runtime: false},
       # Checks the architecture rules in .reach.exs. In :test too, because `precommit` runs there.

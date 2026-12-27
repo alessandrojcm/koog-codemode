@@ -330,12 +330,12 @@ REDIS_URL=redis://localhost:16379 gradle --quiet :examples:journal-redis:demo
 # The Elixir library (elixir/). `mise x` there adds Erlang and Elixir, from elixir/mise.toml, so that working on Kotlin
 # installs neither.
 [tasks."elixir:up"]
-description = "Start the Elixir library's PostgreSQL in Docker (localhost:55433)"
+description = "Start the Elixir library's PostgreSQL and Redis in Docker (localhost:55433 and 16381)"
 dir = "elixir"
 run = "docker compose up --detach --wait"
 
 [tasks."elixir:down"]
-description = "Stop the Elixir library's PostgreSQL and delete its data"
+description = "Stop the Elixir library's PostgreSQL and Redis and delete their data"
 dir = "elixir"
 run = "docker compose down --volumes"
 
@@ -357,7 +357,7 @@ run = [
 ]
 
 [tasks."elixir:test"]
-description = "Test the Elixir library (needs Docker, for PostgreSQL)"
+description = "Test the Elixir library (needs Docker, for PostgreSQL and Redis)"
 depends = ["elixir:up", "elixir:deps"]
 dir = "elixir"
 run = "mise x -- mix test --warnings-as-errors"
@@ -391,6 +391,33 @@ arg "[scenario]" default="kill" help="What happens to the node that runs the ses
 '''
 run = 'mise x -- mix run --no-start demo/nodes.exs "${usage_scenario}"'
 
+[tasks."elixir:journal-memory"]
+description = "Durable code mode in memory, in Elixir: an agent crashes mid-program and is retried in the same node"
+depends = ["elixir:deps"]
+dir = "elixir"
+usage = '''
+flag "--tool-calling" help="Bill with plain tool calling instead of durable code mode"
+'''
+run = 'mise x -- mix run examples/journal_memory.exs ${usage_tool_calling:+--tool-calling}'
+
+[tasks."elixir:journal-postgres"]
+description = "Run node A (dies mid-program) or node B (recovers the session) of the Elixir journal_postgres example"
+depends = ["elixir:up", "elixir:deps"]
+dir = "elixir"
+usage = '''
+arg "<node>" help="A or B" {
+  choices "A" "B"
+}
+arg "[session]" help="Session id, the same for both nodes (default invoices-2026-12)"
+'''
+run = 'mise x -- mix run examples/journal_postgres.exs "${usage_node}" "${usage_session:-}"'
+
+[tasks."elixir:journal-redis"]
+description = "Durable code mode with stores of your own, in Elixir: an agent crashes and recovers from Redis"
+depends = ["elixir:up", "elixir:deps"]
+dir = "elixir"
+run = "mise x -- mix run examples/journal_redis.exs"
+
 [tasks."elixir:calculator"]
 description = "Run the Elixir calculator example against OpenCode Go (key from fnox; a free model by default)"
 depends = ["elixir:deps"]
@@ -400,41 +427,105 @@ arg "[problem]" help="Problem to solve; omit for a demo one"
 '''
 run = 'fnox exec -- mise x -- mix run examples/calculator.exs "${usage_problem:-}"'
 
-# The Odin bindings (odin/). `mise x` there adds Odin, from odin/mise.toml, so that working on the others doesn't
+# The Odin library (odin/). `mise x` there adds Odin, from odin/mise.toml, so that working on the others doesn't
 # install it.
+[tasks."odin:up"]
+description = "Start the Odin library's PostgreSQL and Redis in Docker (localhost:55434 and 16380)"
+dir = "odin"
+run = "docker compose up --detach --wait"
+
+[tasks."odin:down"]
+description = "Stop the Odin library's PostgreSQL and Redis and delete their data"
+dir = "odin"
+run = "docker compose down --volumes"
+
 [tasks."odin:native"]
-description = "Build the C library that the Odin bindings link"
+description = "Build the C library that the Odin library links"
 dir = "odin/native/codemode_c"
 run = "cargo build --release --locked --quiet"
 
 [tasks."odin:lint"]
-description = "Lint the Odin bindings: vet the package, and the C library's fmt and clippy"
+description = "Lint the Odin library: vet its packages, and the C library's fmt and clippy"
 dir = "odin"
 run = [
   "cargo fmt --check --manifest-path native/codemode_c/Cargo.toml",
   "cargo clippy --release --locked --quiet --manifest-path native/codemode_c/Cargo.toml -- -D warnings",
-  "mise x -- odin check codemode -no-entry-point -vet -strict-style -warnings-as-errors",
+  """
+for package in codemode contract postgres opentelemetry examples/billing examples/journal_redis/redis; do
+  mise x -- odin check "$package" -no-entry-point -vet -strict-style -warnings-as-errors || exit 1
+done
+for example in calculator journal_memory journal_postgres journal_redis durable; do
+  mise x -- odin check "examples/$example" -vet -strict-style -warnings-as-errors || exit 1
+done
+""",
 ]
 
 [tasks."odin:test"]
-description = "Test the Odin bindings, in both psychoscript modes; a leak fails"
-depends = ["odin:native"]
+description = "Test the Odin library, its programs in both psychoscript modes; a leak fails (needs Docker, and libpq)"
+depends = ["odin:native", "odin:up"]
 dir = "odin"
 run = '''
 set -e
-mkdir -p build
-mise x -- odin build tests -build-mode:test -out:build/tests -vet -strict-style -warnings-as-errors \
-  -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
-PSYCHOSCRIPT_ROUNDTRIP=0 build/tests
-PSYCHOSCRIPT_ROUNDTRIP=1 build/tests
+for package in tests tests/opentelemetry tests/postgres tests/redis; do
+  ./build.sh "$package" tests-of-package -build-mode:test -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+  PSYCHOSCRIPT_ROUNDTRIP=0 build/tests-of-package
+  PSYCHOSCRIPT_ROUNDTRIP=1 build/tests-of-package
+done
 '''
 
 [tasks."odin:check"]
-description = "The Odin bindings' gate: format check, lint and test"
+description = "The Odin library's gate: format check, lint and test"
 run = [{ task = "odin:lint" }, { task = "odin:test" }]
 
 [tasks."odin:calculator"]
 description = "Run the Odin calculator example (no network)"
 depends = ["odin:native"]
 dir = "odin"
-run = "mkdir -p build && mise x -- odin run examples/calculator -vet -strict-style -warnings-as-errors -out:build/calculator"
+run = "./build.sh examples/calculator calculator && build/calculator"
+
+[tasks."odin:journal-memory"]
+description = "Durable code mode in memory, in Odin: an agent crashes mid-program and is retried in the same process"
+depends = ["odin:native"]
+dir = "odin"
+usage = '''
+flag "--tool-calling" help="Bill with plain tool calling instead of durable code mode"
+'''
+run = '''
+./build.sh examples/journal_memory journal_memory
+build/journal_memory ${usage_tool_calling:+--tool-calling}
+'''
+
+[tasks."odin:journal-postgres"]
+description = "Run node A (dies mid-program) or node B (recovers the session) of the Odin journal_postgres example"
+depends = ["odin:native", "odin:up"]
+dir = "odin"
+usage = '''
+arg "<node>" help="A or B" {
+  choices "A" "B"
+}
+arg "[session]" help="Session id, the same for both nodes (default invoices-2026-12)"
+'''
+run = '''
+./build.sh examples/journal_postgres journal_postgres
+build/journal_postgres "${usage_node}" "${usage_session:-}"
+'''
+
+[tasks."odin:journal-redis"]
+description = "Durable code mode with stores of your own, in Odin: an agent crashes and recovers from Redis"
+depends = ["odin:native", "odin:up"]
+dir = "odin"
+run = "./build.sh examples/journal_redis journal_redis && build/journal_redis"
+
+[tasks."odin:durable"]
+description = "An agent session across two processes, in Odin: kill the one that runs it, or pause it, mid-program"
+depends = ["odin:native", "odin:up"]
+dir = "odin"
+usage = '''
+arg "[scenario]" default="kill" help="What happens to the process that runs the session" {
+  choices "kill" "pause"
+}
+'''
+run = '''
+./build.sh examples/durable durable
+build/durable "${usage_scenario}"
+'''

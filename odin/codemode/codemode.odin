@@ -1,24 +1,23 @@
 /*
-Code mode for Odin programs: a JavaScript program, usually written by an LLM, runs confined in psychoscript, with no file
-system, network, processes or timers. Its only way out is `await tools.<name>({ ...args })`, which calls the host.
+Code mode for LLM agents: the LLM writes a JavaScript program that calls the agent's tools, instead of making one tool
+call per step. The program runs confined in psychoscript, with no file system, network, processes or timers. Its only way
+out is `await tools.<name>({ ...args })`.
 
-	runtime := codemode.create({"add"}, {call = on_call})
-	defer codemode.destroy(runtime)
+	Pair :: struct { a, b: f64 }
 
-	outcome := codemode.execute(runtime, `return await tools.add({ a: 1, b: 2 })`)
-	defer codemode.destroy_outcome(outcome)
-
-	on_call :: proc(_: rawptr, call: codemode.Call) {
-		args: struct { a, b: f64 }
-		if json.unmarshal_string(call.args_json, &args, allocator = context.temp_allocator) != nil {
-			codemode.reply_error(call, "add takes two numbers")
-			return
-		}
-		codemode.reply(call, args.a + args.b)
+	plus :: proc(args: Pair, call: codemode.Program_Call) -> (sum: f64, err: codemode.Tool_Error) {
+		return args.a + args.b, nil
 	}
 
-This binds koog-codemode's native library (rust/) and no more: it runs programs, and leaves the LLM, the
-tools' descriptions and the journal of a durable run to the host.
+	mode := codemode.Code_Mode{tools = {codemode.tool("plus", "Adds two numbers.", plus)}}
+	definition := codemode.definition(mode) // for the LLM
+	result, err := codemode.run(mode, `return tools.plus({ a: 1, b: 2 })`)
+	text := codemode.render(result) // for the LLM
+
+`Agent` is a loop around that, `Durable` lets a program survive a crash, and a `Supervisor` runs a session again.
+
+This file and durable.odin are the runtime underneath, koog-codemode's native library (rust/), for a host that does the
+rest itself: `create`, `execute`, and a `Host` that answers each `Call`.
 */
 package codemode
 

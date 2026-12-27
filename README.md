@@ -9,7 +9,7 @@ and each language's implementation is built on that library.
 |------------------------------|-------------------------------------------------------------------------------------------|
 | [`kotlin/`](kotlin)          | the Kotlin library, for [Koog](https://github.com/JetBrains/koog) agents: a Gradle build with its adapters and examples |
 | [`elixir/`](elixir)          | the Elixir library, for any agent on the BEAM: a Mix project                              |
-| [`odin/`](odin)              | Odin bindings of the native library                                                       |
+| [`odin/`](odin)              | the Odin library, for any agent in Odin                                                   |
 | [`rust/`](rust)              | the native library that the implementations share                                          |
 | [`tear/`](tear)              | property and model tests of the native library and of the Kotlin journal stores           |
 | [`docs/adr/`](docs/adr)      | the design decisions and their trade-offs                                                 |
@@ -21,7 +21,7 @@ and each language's implementation is built on that library.
   [README](kotlin/README.md) is the detailed reference, and the [examples](kotlin/examples/README.md) are complete
   agents.
 - **Elixir:** the [README](elixir/README.md) covers the library and how it compares with Kotlin's.
-- **Odin:** the [README](odin/README.md) covers the bindings.
+- **Odin:** the [README](odin/README.md) covers the library and what is its own.
 
 ## Build
 
@@ -33,5 +33,5 @@ mise run check
 ```
 
 `mise run check` is the gate for Kotlin and the native library: format checks, compilation, linting and tests. `mise run
-elixir:check` is Elixir's, and needs Docker; `mise run odin:check` is Odin's. `mise tasks` lists the other tasks. To
+elixir:check` is Elixir's and `mise run odin:check` Odin's; both need Docker. `mise tasks` lists the other tasks. To
 build the Kotlin library without mise, see [its README](kotlin/README.md#build).
