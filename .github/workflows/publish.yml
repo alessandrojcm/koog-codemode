@@ -58,10 +58,11 @@ jobs:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
       - run: gradle --quiet :ffi:bundleNativeLibrary
+        working-directory: kotlin
       - uses: actions/upload-artifact@v7
         with:
           name: native-${{ matrix.platform }}
-          path: ffi/build/generated/native-resources/dev/alessandrojcm/codemode/ffi/
+          path: kotlin/ffi/build/generated/native-resources/dev/alessandrojcm/codemode/ffi/
           if-no-files-found: error
           retention-days: 7
 
@@ -82,9 +83,11 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           pattern: native-*
-          path: native
+          # -PnativeLibraries below is relative to the Gradle build's root, kotlin/.
+          path: kotlin/native
           merge-multiple: true
       - name: Check that the ffi JAR carries every platform's library
+        working-directory: kotlin
         run: |
           gradle --quiet :ffi:jar -Pversion="$VERSION" -PnativeLibraries=native
           found=$(unzip -Z1 "ffi/build/libs/ffi-$VERSION.jar" \
@@ -100,6 +103,7 @@ jobs:
           git tag "v$VERSION"
           git push origin "v$VERSION"
       - name: Publish
+        working-directory: kotlin
         env:
           ORG_GRADLE_PROJECT_GitHubPackagesUsername: ${{ github.actor }}
           ORG_GRADLE_PROJECT_GitHubPackagesPassword: ${{ secrets.GITHUB_TOKEN }}

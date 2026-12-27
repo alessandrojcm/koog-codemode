@@ -2,10 +2,10 @@
 java = "temurin-27.0.1.1+4"
 gradle = "9.9.4"
 ktlint = "2.0.0"
-# Builds the native library (ffi/rust): psychoscript and its UniFFI bindings. Cargo runs through mr boxington (mbx),
+# Builds the native library (rust/): psychoscript and its UniFFI bindings. Cargo runs through mr boxington (mbx),
 # which caches each compilation by its inputs and restores it in any target directory: other worktrees, a clean build,
-# and CI (.github/workflows/ci.yml).
-rust = { version = "1.100.1", mr_boxington = true }
+# and CI (.github/workflows/ci.yml). The components are for the lint of the Elixir and Odin libraries' crates.
+rust = { version = "1.100.1", components = ["rustfmt", "clippy"], mr_boxington = true }
 mr-boxington = "2.3.0"
 # Loads OPENCODE_KEY (from the keychain, see fnox.toml) for the examples' live runs.
 fnox = "1.53.0"
@@ -14,7 +14,7 @@ fnox = "1.53.0"
 # Keep Gradle output terse and stable for humans and agents alike.
 GRADLE_OPTS = "-Dorg.gradle.console=plain"
 
-# Build outputs are excluded: they hold the generated UniFFI bindings (ffi/build/generated), which are not ours.
+# Build outputs are excluded: they hold the generated UniFFI bindings (kotlin/ffi/build/generated), which are not ours.
 [tasks.fmt]
 description = "Auto-format Kotlin sources (ktlint)"
 run = "ktlint --log-level=warn --format --relative '**/*.kt' '**/*.kts' '!**/build/**'"
@@ -25,22 +25,27 @@ run = "ktlint --log-level=warn --relative '**/*.kt' '**/*.kts' '!**/build/**'"
 
 [tasks.lint]
 description = "Static analysis with type resolution (detekt)"
+dir = "kotlin"
 run = "gradle --quiet detektMain detektTest detektTestFixtures"
 
 [tasks.build]
 description = "Compile (warnings are errors), including the native library"
+dir = "kotlin"
 run = "gradle --quiet assemble"
 
 [tasks.test]
 description = "Run unit tests (no network)"
+dir = "kotlin"
 run = "gradle --quiet test"
 
 [tasks.docs]
-description = "Generate the library's and adapters' KDoc as HTML in build/dokka/html"
+description = "Generate the library's and adapters' KDoc as HTML in kotlin/build/dokka/html"
+dir = "kotlin"
 run = "gradle --quiet :dokkaGenerate"
 
 [tasks.check]
 description = "The gate: format check, compile, lint and test. Run before declaring work done."
+dir = "kotlin"
 depends = ["fmt:check"]
 run = "gradle --quiet check"
 
@@ -122,6 +127,7 @@ exit $status
 
 [tasks.calculator]
 description = "Run the calculator example against OpenCode Go (key from fnox)"
+dir = "kotlin"
 usage = '''
 flag "--code-mode" help="Have the agent write one program that calls the tools instead of calling them one by one"
 arg "[expression]" help="Expression to evaluate; omit to run the notebook demo prompts"
@@ -134,6 +140,7 @@ fnox exec -- gradle --quiet :examples:calculator:run ${args:+"--args=$args"}
 
 [tasks.custom-subgraph]
 description = "Run the custom subgraph example (research in code mode, plan, write) against OpenCode Go (key from fnox)"
+dir = "kotlin"
 usage = '''
 flag "--tool-calling" help="Research with plain tool calling instead of code mode"
 arg "[topic]" help="Topic to research; omit for the history of artificial intelligence"
@@ -151,6 +158,7 @@ fi
 
 [tasks."custom-subgraph:compare"]
 description = "Research one topic with and without code mode against OpenCode Go, comparing time, tokens and tool calls"
+dir = "kotlin"
 usage = '''
 arg "[runs]" help="Runs per mode (default 1)"
 arg "[modes]..." help="Modes to run: TOOL_CALLING, CODE_MODE (default both)"
@@ -159,6 +167,7 @@ run = 'fnox exec -- gradle --quiet :examples:custom-subgraph:compare --args="${u
 
 [tasks."calculator:compare"]
 description = "Solve one problem with and without code mode against OpenCode Go, comparing time, tokens and tool calls"
+dir = "kotlin"
 usage = '''
 arg "[runs]" help="Runs per mode (default 3)"
 arg "[modes]..." help="Modes to run: TOOL_CALLING, CODE_MODE (default both)"
@@ -167,6 +176,7 @@ run = 'fnox exec -- gradle --quiet :examples:calculator:compare --args="${usage_
 
 [tasks.tone]
 description = "Run the tone-analysis example against OpenCode Go (key from fnox)"
+dir = "kotlin"
 usage = '''
 flag "--code-mode" help="Have the agent write one program that fans out to the tone tools instead of calling them one by one"
 arg "[document]" help="Document to analyse; omit to run the demo document"
@@ -179,6 +189,7 @@ fnox exec -- gradle --quiet :examples:tone:run ${args:+"--args=$args"}
 
 [tasks."tone:compare"]
 description = "Analyse one document with and without code mode against OpenCode Go, comparing time, tokens and tool calls"
+dir = "kotlin"
 usage = '''
 arg "[runs]" help="Runs per mode (default 1)"
 arg "[modes]..." help="Modes to run: TOOL_CALLING, CODE_MODE (default both)"
@@ -187,6 +198,7 @@ run = 'fnox exec -- gradle --quiet :examples:tone:compare --args="${usage_runs:-
 
 [tasks.guesser]
 description = "Run the number-guessing example in code mode against OpenCode Go (key from fnox)"
+dir = "kotlin"
 usage = '''
 flag "--console" help="Answer the questions interactively instead of from a scripted secret"
 flag "--tool-calling" help="Have the agent ask each question itself instead of writing one program"
@@ -202,6 +214,7 @@ fnox exec -- gradle --quiet :examples:guesser:run --args="$args"
 
 [tasks."guesser:compare"]
 description = "Guess a scripted number with and without code mode against OpenCode Go, comparing time, tokens and tool calls"
+dir = "kotlin"
 usage = '''
 arg "[runs]" help="Runs per mode (default 1)"
 arg "[modes]..." help="Modes to run: TOOL_CALLING, CODE_MODE (default both)"
@@ -210,6 +223,7 @@ run = 'fnox exec -- gradle --quiet :examples:guesser:compare --args="${usage_run
 
 [tasks.banking]
 description = "Run the banking example against OpenCode Go (key from fnox)"
+dir = "kotlin"
 usage = '''
 flag "--tool-calling" help="Have the agent call the tools itself instead of writing programs"
 arg "[request]" help="User request; omit to run the notebook demo prompts"
@@ -222,6 +236,7 @@ fnox exec -- gradle --quiet :examples:banking:run ${args:+"--args=$args"}
 
 [tasks."banking:compare"]
 description = "Run the banking demo with and without code mode against OpenCode Go, comparing time, tokens and tool calls"
+dir = "kotlin"
 usage = '''
 arg "[runs]" help="Runs per mode (default 1)"
 arg "[modes]..." help="Modes to run: TOOL_CALLING, CODE_MODE (default both)"
@@ -230,6 +245,7 @@ run = 'fnox exec -- gradle --quiet :examples:banking:compare --args="${usage_run
 
 [tasks.projectgen]
 description = "Run the project generator example against OpenCode Go (key from fnox), in a temporary directory"
+dir = "kotlin"
 usage = '''
 flag "--deepseek" help="Use DeepSeek V4.1 Flash instead of Hy4 Flash"
 flag "--tool-calling" help="Have the LLM call the file and command tools itself instead of writing programs"
@@ -244,6 +260,7 @@ fnox exec -- gradle --quiet :examples:projectgen:run ${args:+"--args=$args"}
 
 [tasks."projectgen:compare"]
 description = "Generate one project with and without code mode against OpenCode Go, comparing time, tokens and tool calls"
+dir = "kotlin"
 usage = '''
 arg "[runs]" help="Runs per mode (default 1)"
 arg "[modes]..." help="Modes to run: TOOL_CALLING, CODE_MODE (default both)"
@@ -252,6 +269,7 @@ run = 'fnox exec -- gradle --quiet :examples:projectgen:compare --args="${usage_
 
 [tasks."journal-memory"]
 description = "Durable code mode in memory: an agent run crashes mid-program and is retried in the same process"
+dir = "kotlin"
 usage = '''
 flag "--live" help="Run against OpenCode Go (hy4-flash, key from fnox) instead of the mock LLM"
 flag "--tool-calling" help="Bill with plain tool calling instead of durable code mode"
@@ -269,6 +287,7 @@ fi
 
 [tasks."journal-memory:compare"]
 description = "Bill five invoices through a crash with and without code mode against OpenCode Go, comparing double charges, time and tokens"
+dir = "kotlin"
 usage = '''
 arg "[runs]" help="Runs per mode (default 1)"
 arg "[modes]..." help="Modes to run: TOOL_CALLING, CODE_MODE (default both)"
@@ -277,14 +296,17 @@ run = 'fnox exec -- gradle --quiet :examples:journal-memory:compare --args="${us
 
 [tasks."journal-postgres:up"]
 description = "Start the journal-postgres example's PostgreSQL in Docker (localhost:55432)"
+dir = "kotlin"
 run = "docker compose -f examples/journal-postgres/docker-compose.yml up --detach --wait"
 
 [tasks."journal-postgres:down"]
 description = "Stop the journal-postgres example's PostgreSQL and delete its data"
+dir = "kotlin"
 run = "docker compose -f examples/journal-postgres/docker-compose.yml down --volumes"
 
 [tasks."journal-postgres:node"]
 description = "Run node A (dies mid-program) or node B (recovers the session) of the journal-postgres example"
+dir = "kotlin"
 usage = '''
 arg "<node>" help="A or B" {
   choices "A" "B"
@@ -299,7 +321,211 @@ gradle --quiet :examples:journal-postgres:run --args="$args"
 
 [tasks."redis:demo"]
 description = "Run the Redis journal demo: an agent crashes mid-program and recovers, journal and snapshots in Redis (Docker)"
+dir = "kotlin"
 run = '''
 docker compose -f examples/journal-redis/docker-compose.yml up -d --wait
 REDIS_URL=redis://localhost:16379 gradle --quiet :examples:journal-redis:demo
+'''
+
+# The Elixir library (elixir/). `mise x` there adds Erlang and Elixir, from elixir/mise.toml, so that working on Kotlin
+# installs neither.
+[tasks."elixir:up"]
+description = "Start the Elixir library's PostgreSQL and Redis in Docker (localhost:55433 and 16381)"
+dir = "elixir"
+run = "docker compose up --detach --wait"
+
+[tasks."elixir:down"]
+description = "Stop the Elixir library's PostgreSQL and Redis and delete their data"
+dir = "elixir"
+run = "docker compose down --volumes"
+
+[tasks."elixir:deps"]
+description = "Fetch the Elixir library's dependencies"
+dir = "elixir"
+run = "mise x -- mix do local.hex --if-missing --force + local.rebar --if-missing --force + deps.get"
+
+[tasks."elixir:lint"]
+description = "Lint the Elixir library: package audit, Credo, architecture rules (.reach.exs), and the NIF's fmt and clippy"
+depends = ["elixir:deps"]
+dir = "elixir"
+run = [
+  "mise x -- mix hex.audit",
+  "mise x -- mix credo",
+  "mise x -- mix reach.check --arch",
+  "cargo fmt --check --manifest-path native/codemode_nif/Cargo.toml",
+  "cargo clippy --release --locked --quiet --manifest-path native/codemode_nif/Cargo.toml -- -D warnings",
+]
+
+[tasks."elixir:test"]
+description = "Test the Elixir library (needs Docker, for PostgreSQL and Redis)"
+depends = ["elixir:up", "elixir:deps"]
+dir = "elixir"
+run = "mise x -- mix test --warnings-as-errors"
+
+[tasks."elixir:precommit"]
+description = "Format the Elixir library, then lint, compile and test it (mix precommit)"
+depends = ["elixir:up", "elixir:deps"]
+dir = "elixir"
+run = "mise x -- mix precommit"
+
+[tasks."elixir:check"]
+description = "The Elixir library's gate: like CI, format check, compile (warnings are errors), lint and test"
+depends = ["elixir:up", "elixir:deps"]
+dir = "elixir"
+run = [
+  "mise x -- mix format --check-formatted",
+  "mise x -- mix deps.unlock --check-unused",
+  "mise x -- mix compile --warnings-as-errors",
+  { task = "elixir:lint" },
+  { task = "elixir:test" },
+]
+
+[tasks."elixir:demo"]
+description = "An agent session across two BEAM nodes: kill its node's OS process, or split the network, mid-program"
+depends = ["elixir:up", "elixir:deps"]
+dir = "elixir"
+usage = '''
+arg "[scenario]" default="kill" help="What happens to the node that runs the session" {
+  choices "kill" "split"
+}
+'''
+run = 'mise x -- mix run --no-start demo/nodes.exs "${usage_scenario}"'
+
+[tasks."elixir:journal-memory"]
+description = "Durable code mode in memory, in Elixir: an agent crashes mid-program and is retried in the same node"
+depends = ["elixir:deps"]
+dir = "elixir"
+usage = '''
+flag "--tool-calling" help="Bill with plain tool calling instead of durable code mode"
+'''
+run = 'mise x -- mix run examples/journal_memory.exs ${usage_tool_calling:+--tool-calling}'
+
+[tasks."elixir:journal-postgres"]
+description = "Run node A (dies mid-program) or node B (recovers the session) of the Elixir journal_postgres example"
+depends = ["elixir:up", "elixir:deps"]
+dir = "elixir"
+usage = '''
+arg "<node>" help="A or B" {
+  choices "A" "B"
+}
+arg "[session]" help="Session id, the same for both nodes (default invoices-2026-12)"
+'''
+run = 'mise x -- mix run examples/journal_postgres.exs "${usage_node}" "${usage_session:-}"'
+
+[tasks."elixir:journal-redis"]
+description = "Durable code mode with stores of your own, in Elixir: an agent crashes and recovers from Redis"
+depends = ["elixir:up", "elixir:deps"]
+dir = "elixir"
+run = "mise x -- mix run examples/journal_redis.exs"
+
+[tasks."elixir:calculator"]
+description = "Run the Elixir calculator example against OpenCode Go (key from fnox; a free model by default)"
+depends = ["elixir:deps"]
+dir = "elixir"
+usage = '''
+arg "[problem]" help="Problem to solve; omit for a demo one"
+'''
+run = 'fnox exec -- mise x -- mix run examples/calculator.exs "${usage_problem:-}"'
+
+# The Odin library (odin/). `mise x` there adds Odin, from odin/mise.toml, so that working on the others doesn't
+# install it.
+[tasks."odin:up"]
+description = "Start the Odin library's PostgreSQL and Redis in Docker (localhost:55434 and 16380)"
+dir = "odin"
+run = "docker compose up --detach --wait"
+
+[tasks."odin:down"]
+description = "Stop the Odin library's PostgreSQL and Redis and delete their data"
+dir = "odin"
+run = "docker compose down --volumes"
+
+[tasks."odin:native"]
+description = "Build the C library that the Odin library links"
+dir = "odin/native/codemode_c"
+run = "cargo build --release --locked --quiet"
+
+[tasks."odin:lint"]
+description = "Lint the Odin library: vet its packages, and the C library's fmt and clippy"
+dir = "odin"
+run = [
+  "cargo fmt --check --manifest-path native/codemode_c/Cargo.toml",
+  "cargo clippy --release --locked --quiet --manifest-path native/codemode_c/Cargo.toml -- -D warnings",
+  """
+for package in codemode contract postgres opentelemetry examples/billing examples/journal_redis/redis; do
+  mise x -- odin check "$package" -no-entry-point -vet -strict-style -warnings-as-errors || exit 1
+done
+for example in calculator journal_memory journal_postgres journal_redis durable; do
+  mise x -- odin check "examples/$example" -vet -strict-style -warnings-as-errors || exit 1
+done
+""",
+]
+
+[tasks."odin:test"]
+description = "Test the Odin library, its programs in both psychoscript modes; a leak fails (needs Docker, and libpq)"
+depends = ["odin:native", "odin:up"]
+dir = "odin"
+run = '''
+set -e
+for package in tests tests/opentelemetry tests/postgres tests/redis; do
+  ./build.sh "$package" tests-of-package -build-mode:test -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+  PSYCHOSCRIPT_ROUNDTRIP=0 build/tests-of-package
+  PSYCHOSCRIPT_ROUNDTRIP=1 build/tests-of-package
+done
+'''
+
+[tasks."odin:check"]
+description = "The Odin library's gate: format check, lint and test"
+run = [{ task = "odin:lint" }, { task = "odin:test" }]
+
+[tasks."odin:calculator"]
+description = "Run the Odin calculator example (no network)"
+depends = ["odin:native"]
+dir = "odin"
+run = "./build.sh examples/calculator calculator && build/calculator"
+
+[tasks."odin:journal-memory"]
+description = "Durable code mode in memory, in Odin: an agent crashes mid-program and is retried in the same process"
+depends = ["odin:native"]
+dir = "odin"
+usage = '''
+flag "--tool-calling" help="Bill with plain tool calling instead of durable code mode"
+'''
+run = '''
+./build.sh examples/journal_memory journal_memory
+build/journal_memory ${usage_tool_calling:+--tool-calling}
+'''
+
+[tasks."odin:journal-postgres"]
+description = "Run node A (dies mid-program) or node B (recovers the session) of the Odin journal_postgres example"
+depends = ["odin:native", "odin:up"]
+dir = "odin"
+usage = '''
+arg "<node>" help="A or B" {
+  choices "A" "B"
+}
+arg "[session]" help="Session id, the same for both nodes (default invoices-2026-12)"
+'''
+run = '''
+./build.sh examples/journal_postgres journal_postgres
+build/journal_postgres "${usage_node}" "${usage_session:-}"
+'''
+
+[tasks."odin:journal-redis"]
+description = "Durable code mode with stores of your own, in Odin: an agent crashes and recovers from Redis"
+depends = ["odin:native", "odin:up"]
+dir = "odin"
+run = "./build.sh examples/journal_redis journal_redis && build/journal_redis"
+
+[tasks."odin:durable"]
+description = "An agent session across two processes, in Odin: kill the one that runs it, or pause it, mid-program"
+depends = ["odin:native", "odin:up"]
+dir = "odin"
+usage = '''
+arg "[scenario]" default="kill" help="What happens to the process that runs the session" {
+  choices "kill" "pause"
+}
+'''
+run = '''
+./build.sh examples/durable durable
+build/durable "${usage_scenario}"
 '''

@@ -1,4 +1,4 @@
-//! The turn gate ([`Sequencer`] in ffi/rust/src/lib.rs) under generated programs and schedules: what
+//! The turn gate ([`Sequencer`] in rust/src/lib.rs) under generated programs and schedules: what
 //! `delivery_order_tests` proves exhaustively for four calls and a few fixed programs, here for up to four chains of up to
 //! three dependent calls, any delivery order they allow, and any release order and grouping into polls.
 

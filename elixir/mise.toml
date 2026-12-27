@@ -1,0 +1,4 @@
+# Only the Elixir implementation's own tools; Rust comes from ../mise.toml, as do the tasks (`mise run elixir:check`).
+[tools]
+erlang = "29.1.3"
+elixir = "1.20.5-otp-29"

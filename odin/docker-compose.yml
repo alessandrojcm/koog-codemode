@@ -1,0 +1,31 @@
+# PostgreSQL and Redis for the Odin library's tests and durability examples. Start them with `mise run odin:up`.
+name: koog-codemode-odin
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_DB: codemode
+      POSTGRES_USER: codemode
+      POSTGRES_PASSWORD: codemode
+    ports:
+      # Next to the Kotlin example's 55432 and Elixir's 55433. Only on this machine.
+      - "127.0.0.1:55434:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U codemode -d codemode"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+
+  redis:
+    image: redis:8.4.10-alpine
+    # Every write is on disk before Redis replies, and nothing is evicted: what a journal needs.
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "always", "--maxmemory-policy", "noeviction"]
+    ports:
+      # Next to the Kotlin example's 16379.
+      - "127.0.0.1:16380:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 1s
+      timeout: 3s
+      retries: 30

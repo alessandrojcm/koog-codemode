@@ -1,6 +1,6 @@
 //! Durable runs ([`CodeModeRuntime::execute_durable`]) under generated programs and schedules, against a journaling host
 //! that behaves as the Kotlin journal does: the order results reach the program, stall detection on valid and broken
-//! replays, and recovering from any snapshot after a crash at any point. `durable_tests` in ffi/rust covers each of
+//! replays, and recovering from any snapshot after a crash at any point. `durable_tests` in rust/ covers each of
 //! these for one fixed program and schedule.
 
 use std::collections::HashSet;

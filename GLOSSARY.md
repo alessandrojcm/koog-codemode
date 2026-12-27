@@ -1,6 +1,6 @@
 # Code mode
 
-Code mode lets a Koog agent's LLM write one JavaScript program that calls the agent's tools, run in psychoscript instead of one model round-trip per tool call.
+Code mode lets an agent's LLM write one JavaScript program that calls the agent's tools, run in psychoscript instead of one model round-trip per tool call. Names in backticks are the Kotlin implementation's; `elixir/README.md` maps them to Elixir's.
 
 ## Language
 

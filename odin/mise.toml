@@ -1,0 +1,3 @@
+# Only the Odin bindings' own tools; Rust comes from ../mise.toml, as do the tasks (`mise run odin:check`).
+[tools]
+odin = "dev-2026-12a"

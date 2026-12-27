@@ -1,5 +1,5 @@
-# Builds from a fresh clone the two ways the README describes: through mise on Linux and macOS, and with only a JDK and
-# rustup on Windows. A push to main that passes is then published as the next version (publish.yml).
+# Builds from a fresh clone the two ways kotlin/README.md describes: through mise on Linux and macOS, and with only a JDK and
+# rustup on Windows; and the Elixir library on Linux. A push to main that passes is then published as the next version (publish.yml).
 name: CI
 
 on:
@@ -36,11 +36,11 @@ jobs:
       # cargo's downloaded crates. Not its target directory: mbx restores the compilations below.
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: ffi/rust
+          workspaces: rust
           cache-targets: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # The native library's compilations, from mbx's store (mise.toml runs cargo through mbx), saved from main only.
-      # `objects`, because Gradle builds in ffi/build/cargo, which the action's default `target` mode doesn't carry.
+      # `objects`, because Gradle builds in kotlin/ffi/build/cargo, which the action's default `target` mode doesn't carry.
       - uses: jdx/mr-boxington-action@v1
         with:
           github-cache-mode: objects
@@ -64,20 +64,21 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       # Any JDK 17+ runs Gradle; the build's JDK 27 toolchain is downloaded by Gradle, and Rust by rustup from
-      # ffi/rust/rust-toolchain.toml.
+      # rust/rust-toolchain.toml.
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: 17
       - uses: gradle/actions/setup-gradle@v6
       # Without mise there is no mbx, so this also keeps the native library's compiled dependencies, which Gradle has
-      # cargo build in ffi/build/cargo.
+      # cargo build in kotlin/ffi/build/cargo.
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: ffi/rust -> ../build/cargo
+          workspaces: rust -> ../kotlin/ffi/build/cargo
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: ./gradlew check
         shell: bash
+        working-directory: kotlin
       - name: Upload test reports
         if: failure()
         uses: actions/upload-artifact@v7
@@ -88,6 +89,42 @@ jobs:
             **/build/test-results/
           if-no-files-found: ignore
           retention-days: 14
+
+  # The checks of `mise run elixir:check`, one step each, so that a failure names itself.
+  elixir:
+    name: Elixir
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: elixir
+    steps:
+      - uses: actions/checkout@v7
+      # Rust, from mise.toml. `mise x` in elixir/ installs Erlang and Elixir, from elixir/mise.toml.
+      - uses: jdx/mise-action@v5
+        with:
+          install_args: rust mr-boxington
+      - uses: actions/cache@v4
+        with:
+          path: |
+            elixir/deps
+            elixir/_build
+          key: mix-${{ runner.os }}-${{ hashFiles('elixir/mix.lock', 'elixir/mise.toml') }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: elixir/native/codemode_nif
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: mise run elixir:deps
+      - name: Check formatting
+        run: mise x -- mix format --check-formatted
+      - name: Check for unused dependencies
+        run: mise x -- mix deps.unlock --check-unused
+      - name: Compile (warnings as errors)
+        run: mise x -- mix compile --warnings-as-errors
+      - name: Audit, Credo, architecture rules and the NIF's lint
+        run: mise run elixir:lint
+      - name: Test
+        run: mise run elixir:test
 
   publish:
     name: Publish
