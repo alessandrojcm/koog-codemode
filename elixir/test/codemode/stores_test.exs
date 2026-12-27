@@ -96,33 +96,25 @@ defmodule Codemode.PostgresSnapshotStoreTest do
   end
 end
 
-defmodule Codemode.CheckpointStoresTest do
+defmodule Codemode.InMemoryCheckpointStoreTest do
   use ExUnit.Case, async: true
+  use Codemode.Testing.CheckpointStoreContract
 
-  alias Codemode.Agent.{CheckpointStore, InMemoryCheckpointStore, PostgresCheckpointStore}
-  alias Codemode.FencedOutError
+  alias Codemode.Agent.InMemoryCheckpointStore
+
+  @impl true
+  def new_store(_context), do: InMemoryCheckpointStore.new(start_supervised!(InMemoryCheckpointStore))
+end
+
+defmodule Codemode.PostgresCheckpointStoreTest do
+  use ExUnit.Case, async: true
+  use Codemode.Testing.CheckpointStoreContract
+
+  alias Codemode.Agent.PostgresCheckpointStore
   alias Codemode.Test.Database
 
-  for kind <- [:in_memory, :postgres] do
-    test "a later attempt fences out an earlier one: #{kind}" do
-      store = new_store(unquote(kind))
-      messages = [%{"role" => "user", "content" => "hi \0"}]
-      assert {:error, %FencedOutError{}} = CheckpointStore.save(store, "s", 1, messages)
-      assert {:ok, nil} = CheckpointStore.claim(store, "s", 1)
-      assert :ok = CheckpointStore.save(store, "s", 1, messages)
-      assert {:ok, ^messages} = CheckpointStore.claim(store, "s", 1)
-      assert {:ok, ^messages} = CheckpointStore.claim(store, "s", 2)
-      assert {:error, %FencedOutError{}} = CheckpointStore.save(store, "s", 1, [])
-      assert {:error, %FencedOutError{}} = CheckpointStore.claim(store, "s", 1)
-      assert {:ok, ^messages} = CheckpointStore.claim(store, "s", 2)
-      assert :ok = store.__struct__.delete(store, "s")
-      assert {:ok, nil} = CheckpointStore.claim(store, "s", 1)
-    end
-  end
-
-  defp new_store(:in_memory), do: InMemoryCheckpointStore.new(start_supervised!(InMemoryCheckpointStore))
-
-  defp new_store(:postgres) do
+  @impl true
+  def new_store(_context) do
     {[conn], prefix} = Database.start()
     PostgresCheckpointStore.new(conn, prefix: prefix)
   end

@@ -24,6 +24,8 @@ defmodule Codemode.Agent.CheckpointStore do
   def claim(%store{} = s, session_id, epoch), do: store.claim(s, session_id, epoch)
   @doc false
   def save(%store{} = s, session_id, epoch, messages), do: store.save(s, session_id, epoch, messages)
+  @doc false
+  def delete(%store{} = s, session_id), do: store.delete(s, session_id)
 
   @doc false
   def fenced(session_id, epoch) do
