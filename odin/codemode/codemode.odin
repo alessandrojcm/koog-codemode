@@ -76,6 +76,8 @@ Limits :: struct {
 	max_heap_bytes: u64,
 	// Tool calls. One past it throws `ToolCallLimitExceeded` in the program without reaching the host.
 	max_tool_calls: u64,
+	// Tool calls running at once; further ones wait. Only `run` keeps it: with `execute`, it is the host's to keep.
+	max_concurrent_tool_calls: int,
 }
 
 // The timeout Kotlin's `CodeModeTool` has by default.
