@@ -4,8 +4,8 @@ gradle = "9.9.4"
 ktlint = "2.0.0"
 # Builds the native library (rust/): psychoscript and its UniFFI bindings. Cargo runs through mr boxington (mbx),
 # which caches each compilation by its inputs and restores it in any target directory: other worktrees, a clean build,
-# and CI (.github/workflows/ci.yml).
-rust = { version = "1.100.1", mr_boxington = true }
+# and CI (.github/workflows/ci.yml). The components are for the lint of the Elixir and Odin libraries' crates.
+rust = { version = "1.100.1", components = ["rustfmt", "clippy"], mr_boxington = true }
 mr-boxington = "2.3.0"
 # Loads OPENCODE_KEY (from the keychain, see fnox.toml) for the examples' live runs.
 fnox = "1.53.0"
