@@ -1,8 +1,8 @@
 [versions]
 kotlin = "2.5.0"
-koog = "1.4.0"
+koog = "1.5.0"
 # Koog publishes its beta modules (e.g. agents-ext) under a "-beta" suffix of the same release.
-koog-beta = "1.4.0-beta"
+koog-beta = "1.5.0-beta"
 coroutines = "1.11.0"
 detekt = "2.0.0-alpha.8"
 # KDoc as HTML: `mise run docs`.

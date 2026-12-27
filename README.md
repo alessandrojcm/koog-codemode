@@ -440,7 +440,7 @@ val answer = TemporalSupervisor(client, taskQueue = "agents").run(planner, "orde
 
 The checkpoints need a store every node can read too. Koog ships one for PostgreSQL,
 `PostgresPersistenceStorageProvider` in `ai.koog:agents-features-sql`, built on Exposed
-(`org.jetbrains.exposed.sql.Database`); `migrate()` creates its `agent_checkpoints` table. The same module has MySQL and H2 providers. If you set its `ttlSeconds`, keep it longer
+(`org.jetbrains.exposed.v1.jdbc.Database`); `migrate()` creates its `agent_checkpoints` table. The same module has MySQL and H2 providers. If you set its `ttlSeconds`, keep it longer
 than a session can be retried: a retry that finds no checkpoint asks the LLM again, which gives its calls new ids and
 so new program runs.
 
