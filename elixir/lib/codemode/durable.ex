@@ -20,7 +20,7 @@ defmodule Codemode.Durable do
   With `:snapshots`, a recovery resumes from the latest snapshot, taken about every `:snapshot_every` results, and
   replays only the results after it. Snapshots only save time; a missing or unusable one means a full replay.
 
-  What makes a run unsafe to continue raises from `Codemode.run/3`, so that the LLM never reads it:
+  What makes a run unsafe to continue is an `{:error, exception}` of `Codemode.run/3`, not a result for the LLM:
   `Codemode.FencedOutError`, `Codemode.ProgramMismatchError`, `Codemode.ReplayDivergedError`, `Codemode.SetupError` and
   the journal store's own errors.
 

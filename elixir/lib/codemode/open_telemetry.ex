@@ -61,8 +61,9 @@ if Code.ensure_loaded?(OpenTelemetry.Tracer) do
     defp failure(:exception, %{reason: reason}),
       do: if(is_exception(reason), do: Exception.message(reason), else: inspect(reason))
 
+    defp failure(:stop, %{result: {:error, error}}) when is_exception(error), do: Exception.message(error)
     defp failure(:stop, %{result: {:error, message}}), do: message
-    defp failure(:stop, %{result: %Result.Failure{} = failure}), do: "#{failure.kind}: #{failure.message}"
+    defp failure(:stop, %{result: {:ok, %Result.Failure{} = failure}}), do: "#{failure.kind}: #{failure.message}"
     defp failure(:stop, _metadata), do: nil
 
     defp attributes(kind, metadata) do

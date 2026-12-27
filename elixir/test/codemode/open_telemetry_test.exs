@@ -28,7 +28,7 @@ defmodule Codemode.OpenTelemetryTest do
     inner = Tool.new("inner", "", run: fn _ -> Tracer.with_span("query", do: 1) end)
 
     Tracer.with_span "agent" do
-      Codemode.run(
+      Codemode.run!(
         Codemode.new([inner | Tools.arithmetic()]),
         "await tools.inner(); await tools.divide({ a: 1, b: 0 })",
         call_id: "c1"
@@ -57,11 +57,18 @@ defmodule Codemode.OpenTelemetryTest do
     code_mode = Codemode.new(Tools.arithmetic())
 
     for recorded <- [false, true] do
-      Codemode.run(code_mode, "return tools.plus({ a: 1, b: 2 })", opts)
+      Codemode.run!(code_mode, "return tools.plus({ a: 1, b: 2 })", opts)
       attributes = "execute_tool run_code" |> finished() |> attributes() |> Map.new(fn {k, v} -> {to_string(k), v} end)
       assert attributes["codemode.run.id"] == "s:c"
       assert attributes["codemode.run.recorded_result"] == recorded
       assert attributes["codemode.run.live_calls"] == if(recorded, do: 0, else: 1)
     end
+  end
+
+  test "a run that couldn't go on is a failed span" do
+    durable = Durable.new(journal: InMemoryJournalStore.new(start_supervised!(InMemoryJournalStore)))
+    assert {:error, error} = Codemode.run(Codemode.new([]), "return 1", durable: durable)
+    message = Exception.message(error)
+    assert {:status, :error, ^message} = "execute_tool run_code" |> finished() |> span(:status)
   end
 end

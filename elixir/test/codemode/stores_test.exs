@@ -100,7 +100,7 @@ defmodule Codemode.InMemoryCheckpointStoreTest do
   use ExUnit.Case, async: true
   use Codemode.Testing.CheckpointStoreContract
 
-  alias Codemode.Agent.InMemoryCheckpointStore
+  alias Codemode.Session.InMemoryCheckpointStore
 
   @impl true
   def new_store(_context), do: InMemoryCheckpointStore.new(start_supervised!(InMemoryCheckpointStore))
@@ -110,7 +110,7 @@ defmodule Codemode.PostgresCheckpointStoreTest do
   use ExUnit.Case, async: true
   use Codemode.Testing.CheckpointStoreContract
 
-  alias Codemode.Agent.PostgresCheckpointStore
+  alias Codemode.Session.PostgresCheckpointStore
   alias Codemode.Test.Database
 
   @impl true

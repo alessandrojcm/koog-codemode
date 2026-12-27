@@ -4,8 +4,8 @@
 {:module, _, node_module, _} =
   defmodule Demo.Node do
     @moduledoc "What runs on each node: the database, the supervisor and the agent."
-    alias Codemode.Agent, as: CodeAgent
-    alias Codemode.Agent.PostgresCheckpointStore
+    alias Codemode.Session
+    alias Codemode.Session.PostgresCheckpointStore
     alias Codemode.{Durable, Tool}
     alias Codemode.Durable.{Postgres, PostgresJournalStore, PostgresSnapshotStore}
     alias Codemode.Supervision.{Cluster, SupervisedAgent}
@@ -56,7 +56,7 @@
       invoices = Codemode.Input.new("invoices", {:list, :integer}, "The invoices to charge.", & &1)
 
       agent =
-        CodeAgent.new(Codemode.new([charge(), receipt()], inputs: [invoices]),
+        Session.new(Codemode.new([charge(), receipt()], inputs: [invoices]),
           chat: ScriptedLLM.chat([{:program, @program}]),
           output: {:object, total: :integer, receipts: {:list, :string}},
           durable:
@@ -71,8 +71,7 @@
       %SupervisedAgent{
         name: "billing",
         run: fn invoices, attempt ->
-          {:ok, output} = CodeAgent.run(agent, invoices, attempt)
-          output
+          Session.run!(agent, invoices, attempt)
         end
       }
     end

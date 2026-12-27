@@ -2,7 +2,7 @@ if Code.ensure_loaded?(Postgrex) do
   defmodule Codemode.Durable.Postgres do
     @moduledoc """
     The PostgreSQL tables of `Codemode.Durable.PostgresJournalStore`, `Codemode.Durable.PostgresSnapshotStore`,
-    `Codemode.Agent.PostgresCheckpointStore` and `Codemode.Supervision.Cluster`, named by a prefix (`codemode_` by
+    `Codemode.Session.PostgresCheckpointStore` and `Codemode.Supervision.Cluster`, named by a prefix (`codemode_` by
     default, optionally with a schema: `app.codemode_`).
 
     `<prefix>runs`, `<prefix>records` and `<prefix>snapshots` are the Kotlin `jdbc` module's tables, so its operator

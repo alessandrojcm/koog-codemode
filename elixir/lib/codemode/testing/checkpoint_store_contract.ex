@@ -1,9 +1,9 @@
 defmodule Codemode.Testing.CheckpointStoreContract do
   @moduledoc """
-  The `Codemode.Agent.CheckpointStore` contract as tests. Use it in your store's tests, as
+  The `Codemode.Session.CheckpointStore` contract as tests. Use it in your store's tests, as
   `Codemode.Testing.JournalStoreContract`, and define `new_store/1`, which returns one that holds no sessions.
   """
-  alias Codemode.Agent.CheckpointStore
+  alias Codemode.Session.CheckpointStore
 
   @doc "A store holding no sessions."
   @callback new_store(map()) :: CheckpointStore.t()
@@ -12,7 +12,7 @@ defmodule Codemode.Testing.CheckpointStoreContract do
     quote location: :keep do
       @behaviour Codemode.Testing.CheckpointStoreContract
 
-      alias Codemode.Agent.CheckpointStore
+      alias Codemode.Session.CheckpointStore
       alias Codemode.FencedOutError
 
       @messages [%{"role" => "user", "content" => "hi \0"}]

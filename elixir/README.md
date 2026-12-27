@@ -19,12 +19,13 @@ code_mode = Codemode.new([plus])
 Codemode.definition(code_mode)
 
 # What to do when it calls that tool, and what to send back.
-result = Codemode.run(code_mode, "return tools.plus({ a: 1, b: await tools.plus({ a: 2, b: 3 }) })")
+{:ok, result} = Codemode.run(code_mode, "return tools.plus({ a: 1, b: await tools.plus({ a: 2, b: 3 }) })")
 Codemode.Result.render(result)
 #=> "6"
 ```
 
 A program that fails is a result as well: the LLM reads the error, the limit it hit, and which tool calls completed.
+`{:error, exception}` is a run that couldn't go on, which the LLM must not read. `run!` raises it instead.
 Each module's documentation is the reference; `mix docs` renders it.
 
 ## Install
@@ -52,7 +53,7 @@ supervision tree.
 | `Codemode.Limits` | Time, steps, memory, tool calls, and tool calls at once. By default only a 10-second timeout |
 | `Codemode.Input` | Values a program reads as `inputs.<name>`, instead of the LLM copying them into it |
 | `Codemode.Result` | How a program ended; `fetch_value/2` checks its value against a type |
-| `Codemode.Agent` | A small agent loop that works with any LLM API, with typed output and checkpoints |
+| `Codemode.Session` | An agent's loop, which works with any LLM API, with typed output and checkpoints |
 | `Codemode.Durable` | A journal for each program, so that a crash doesn't repeat its tool calls; snapshots shorten the replay |
 | `Codemode.Durable.Runs` | Lists, abandons and deletes durable runs |
 | `Codemode.Durable.IdempotencyStore` | Applies a tool's side effect once per call key |
@@ -68,22 +69,21 @@ that notices when its process or node dies.
 ```elixir
 alias Codemode.Durable.{Postgres, PostgresJournalStore, PostgresSnapshotStore}
 
-agent =
-  Codemode.Agent.new(code_mode,
+session =
+  Codemode.Session.new(code_mode,
     chat: &MyApp.LLM.chat/1,
     durable:
       Codemode.Durable.new(
         journal: PostgresJournalStore.new(MyApp.DB),
         snapshots: PostgresSnapshotStore.new(MyApp.DB)
       ),
-    checkpoints: Codemode.Agent.PostgresCheckpointStore.new(MyApp.DB)
+    checkpoints: Codemode.Session.PostgresCheckpointStore.new(MyApp.DB)
   )
 
 billing = %Codemode.Supervision.SupervisedAgent{
   name: "billing",
   run: fn input, attempt ->
-    {:ok, answer} = Codemode.Agent.run(agent, input, attempt)
-    answer
+    Codemode.Session.run!(session, input, attempt)
   end
 }
 
@@ -134,8 +134,8 @@ Programs, limits, error texts, journals and their guarantees are the same. What 
 | Kotlin | Elixir |
 |---|---|
 | Koog tools, their types from serializers | `Codemode.Tool`, its types written as data (`Codemode.Type`) |
-| Koog's agent graph, and the code-mode subgraph with a typed result | `Codemode.Agent`, with `:output` |
-| Koog's `Persistence` | `Codemode.Agent.CheckpointStore` |
+| Koog's agent graph, and the code-mode subgraph with a typed result | `Codemode.Session`, with `:output` |
+| Koog's `Persistence` | `Codemode.Session.CheckpointStore` |
 | JDBC stores | `Postgrex` stores, over the same tables |
 | `LocalSupervisor` | `Codemode.Supervision.Local` |
 | Temporal | `Codemode.Supervision.Cluster`: leases in PostgreSQL, no other service |

@@ -13,8 +13,9 @@ if Code.ensure_loaded?(Postgrex) do
     it is stopped when it fails to renew its lease.
 
     Options: `:conn`, a `Postgrex` pool; `:agents`, those this node runs; `:max_attempts` (3) in a session's life;
-    `:retry?` (`Codemode.Supervision.retryable?/1`); `:lease_ms` (10,000), the longest a dead node's session waits;
-    `:poll_ms` (1,000), how often to look for sessions; `:max_sessions` (100) at once on this node; `:prefix`; `:name`.
+    `:retry?` (`Codemode.Supervision.retryable?/1`); `:lease` (10,000), the longest a dead node's session waits, and
+    `:poll_interval` (1,000), how often to look for sessions, both in milliseconds; `:max_sessions` (100) at once on this node;
+    `:prefix`; `:name`.
 
     A session that completed or failed stays that way: `run/5` returns its output or failure without running it. Delete
     its row to run it again. A failure comes back as a `Codemode.Supervision.RemoteError`, which names the
@@ -41,8 +42,8 @@ if Code.ensure_loaded?(Postgrex) do
           :agents,
           max_attempts: 3,
           retry?: &Supervision.retryable?/1,
-          lease_ms: 10_000,
-          poll_ms: 1_000,
+          lease: 10_000,
+          poll_interval: 1_000,
           max_sessions: 100,
           prefix: Postgres.default_prefix()
         ])
@@ -103,8 +104,8 @@ if Code.ensure_loaded?(Postgrex) do
       _ignored = :net_kernel.monitor_nodes(true)
       agents = Map.new(opts.agents, &{&1.name, &1})
       table = Postgres.validate_prefix!(opts.prefix) <> "sessions"
-      :timer.send_interval(opts.poll_ms, :poll)
-      :timer.send_interval(max(div(opts.lease_ms, 3), 1), :renew)
+      :timer.send_interval(opts.poll_interval, :poll)
+      :timer.send_interval(max(div(opts.lease, 3), 1), :renew)
       # attempts: monitor => %{session_id, number, pid}
       {:ok, Map.merge(opts, %{agents: agents, table: table, attempts: %{}}), {:continue, :poll}}
     end
@@ -170,7 +171,7 @@ if Code.ensure_loaded?(Postgrex) do
       """
 
       room = state.max_sessions - map_size(state.attempts)
-      params = [names, held, state.max_attempts, Atom.to_string(node()), state.lease_ms, max(room, 0)]
+      params = [names, held, state.max_attempts, Atom.to_string(node()), state.lease, max(room, 0)]
       state |> query(sql, params) |> Enum.reduce(state, &start_attempt/2)
     end
 
@@ -194,7 +195,7 @@ if Code.ensure_loaded?(Postgrex) do
       """
 
       held = Map.values(state.attempts)
-      params = [Enum.map(held, & &1.session_id), Enum.map(held, & &1.number), state.lease_ms, Atom.to_string(node())]
+      params = [Enum.map(held, & &1.session_id), Enum.map(held, & &1.number), state.lease, Atom.to_string(node())]
 
       case Postgrex.query(state.conn, sql, params) do
         {:ok, %{rows: rows}} ->

@@ -1,8 +1,8 @@
-defmodule Codemode.AgentTest do
+defmodule Codemode.SessionTest do
   use ExUnit.Case, async: true
 
-  alias Codemode.Agent, as: CodeAgent
-  alias Codemode.Agent.{ChatError, CheckpointStore, InMemoryCheckpointStore}
+  alias Codemode.Session
+  alias Codemode.Session.{ChatError, CheckpointStore, InMemoryCheckpointStore}
   alias Codemode.{Durable, FencedOutError, SetupError, Tool}
   alias Codemode.Durable.{InMemoryJournalStore, Runs}
   alias Codemode.Supervision.{Attempt, Local, SessionFailedError, SupervisedAgent}
@@ -11,7 +11,7 @@ defmodule Codemode.AgentTest do
 
   defp agent(script, opts \\ []),
     do:
-      CodeAgent.new(
+      Session.new(
         Codemode.new(opts[:tools] || Tools.arithmetic()),
         [chat: ScriptedLLM.chat(script)] ++ Keyword.delete(opts, :tools)
       )
@@ -50,7 +50,7 @@ defmodule Codemode.AgentTest do
       fn request -> "It is #{last(request)["content"]}." end
     ]
 
-    assert {:ok, "It is 3."} = CodeAgent.run(agent(script, system: "Calculate."), "1 + 2?")
+    assert {:ok, "It is 3."} = Session.run(agent(script, system: "Calculate."), "1 + 2?")
   end
 
   test "calls the LLM got wrong are answered, and direct tools run" do
@@ -73,7 +73,7 @@ defmodule Codemode.AgentTest do
       end
     ]
 
-    assert {:ok, json} = CodeAgent.run(%{agent(script) | tools: [now]}, "go", "s")
+    assert {:ok, json} = Session.run(%{agent(script) | tools: [now]}, "go", "s")
 
     assert [["a", false, ~s("s:a")], ["b", true, missing], ["c", true, wrong], ["d", true, mismatch]] =
              JSON.decode!(json)
@@ -96,11 +96,12 @@ defmodule Codemode.AgentTest do
       fn _request -> flunk("asked again") end
     ]
 
-    assert {:ok, %{"n" => 3}} = CodeAgent.run(agent(script, output: {:object, n: :number}), %{"a" => 1})
+    assert {:ok, %{"n" => 3}} = Session.run(agent(script, output: {:object, n: :number}), %{"a" => 1})
   end
 
-  test "an LLM that fails, or never answers, raises" do
-    assert_raise RuntimeError, fn -> CodeAgent.run(agent([]), "x") end
+  test "an LLM that fails, or never answers, is an error" do
+    assert {:error, %RuntimeError{}} = Session.run(agent([]), "x")
+    assert_raise RuntimeError, fn -> Session.run!(agent([]), "x") end
 
     looping = %{
       agent([])
@@ -110,7 +111,7 @@ defmodule Codemode.AgentTest do
         max_turns: 3
     }
 
-    assert_raise ChatError, fn -> CodeAgent.run(looping, "x") end
+    assert {:error, %ChatError{}} = Session.run(looping, "x")
   end
 
   test "a supervised session killed mid-program resumes from its checkpoint and replays its journal" do
@@ -131,8 +132,7 @@ defmodule Codemode.AgentTest do
       name: "sum",
       run: fn input, attempt ->
         send(test, {:attempt, self()})
-        {:ok, output} = CodeAgent.run(agent, input, attempt)
-        output
+        Session.run!(agent, input, attempt)
       end
     }
 
@@ -161,14 +161,14 @@ defmodule Codemode.AgentTest do
     assert {:ok, [_]} = Runs.list(agent.durable, "s")
 
     # Finished, it gives its output from the checkpoint.
-    assert {:ok, "Total 60"} = CodeAgent.run(%{agent | chat: fn _ -> flunk("asked") end}, "Sum.", "s")
+    assert {:ok, "Total 60"} = Session.run(%{agent | chat: fn _ -> flunk("asked") end}, "Sum.", "s")
   end
 
   test "a typed session that died after its program finished ends with the recorded value" do
     options = durable()
     typed = agent([{:program, "return 3"}, fn _ -> raise "asked again" end], [output: :integer] ++ options)
-    assert {:ok, 3} = CodeAgent.run(typed, "x", "s")
-    assert {:ok, 3} = CodeAgent.run(typed, "x", "s")
+    assert {:ok, 3} = Session.run(typed, "x", "s")
+    assert {:ok, 3} = Session.run(typed, "x", "s")
   end
 
   test "an attempt that was taken over can't go on" do
@@ -182,9 +182,8 @@ defmodule Codemode.AgentTest do
       end
     ]
 
-    assert_raise FencedOutError, fn ->
-      CodeAgent.run(agent(script, options), "x", %Attempt{session_id: "s", number: 1, epoch: 1})
-    end
+    assert {:error, %FencedOutError{}} =
+             Session.run(agent(script, options), "x", %Attempt{session_id: "s", number: 1, epoch: 1})
   end
 
   test "a durable agent that couldn't recover fails at once, without retries" do
@@ -199,7 +198,7 @@ defmodule Codemode.AgentTest do
     for {id, script} <- [{"none", [[call]]}, {"repeated", [[repeated], [repeated]]}] do
       supervised = %SupervisedAgent{
         name: "a",
-        run: fn input, attempt -> elem(CodeAgent.run(agent(script, options), input, attempt), 1) end
+        run: fn input, attempt -> Session.run!(agent(script, options), input, attempt) end
       }
 
       assert {:error, %SessionFailedError{attempts: 1, cause: %SetupError{}}} =

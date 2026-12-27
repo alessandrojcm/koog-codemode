@@ -5,8 +5,8 @@
 # starts over, and charges four customers again.
 defmodule JournalMemory do
   @moduledoc false
-  alias Codemode.Agent, as: CodeAgent
-  alias Codemode.Agent.InMemoryCheckpointStore
+  alias Codemode.Session
+  alias Codemode.Session.InMemoryCheckpointStore
   alias Codemode.Durable.{InMemoryJournalStore, InMemorySnapshotStore}
   alias Codemode.Examples.Billing
   alias Codemode.Supervision.Local
@@ -29,7 +29,7 @@ defmodule JournalMemory do
 
     agent =
       if tool_calling?,
-        do: CodeAgent.new(Codemode.new([]), tools: [charge], chat: ScriptedLLM.chat(tool_calls())),
+        do: Session.new(Codemode.new([]), tools: [charge], chat: ScriptedLLM.chat(tool_calls())),
         else:
           Billing.agent(charge, InMemoryJournalStore.new(journal), snapshots, InMemoryCheckpointStore.new(checkpoints))
 

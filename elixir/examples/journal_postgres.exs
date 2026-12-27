@@ -4,7 +4,7 @@
 # cluster does that.
 defmodule JournalPostgres do
   @moduledoc false
-  alias Codemode.Agent.PostgresCheckpointStore
+  alias Codemode.Session.PostgresCheckpointStore
   alias Codemode.Durable.{Postgres, PostgresJournalStore, PostgresSnapshotStore, Runs}
   alias Codemode.Examples.Billing
   alias Codemode.Supervision.Local

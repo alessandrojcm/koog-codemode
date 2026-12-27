@@ -3,12 +3,12 @@ defmodule Codemode.Telemetry do
   The `:telemetry` events:
 
   - `[:codemode, :program, :start | :stop | :exception]`, a `:telemetry.span/3` around each `Codemode.run/3`, in its
-    process. Metadata: `:tool` (the code-mode tool's name), `:code`, `:session_id`, `:call_id`, and `:result` on stop.
-    `:exception` is for a run that could not go on, not for a program that failed.
+    process. Metadata: `:tool` (the code-mode tool's name), `:code`, `:session_id`, `:call_id`, and on stop
+    `:result`, what `Codemode.run/3` returns: `{:ok, result}`, also for a program that failed, or `{:error, exception}`.
   - `[:codemode, :tool, :start | :stop]`, around each tool call a program makes, in the process running it. Metadata:
     `:tool`, `:args`, `:program_call` (a `Codemode.ProgramCall`), and on stop `:result`: `{:ok, json}` or
     `{:error, message}`. Replayed calls don't run, so they emit none.
-  - `[:codemode, :durable, :stop]`, once per execution of a durable run, before its program's `:stop` or `:exception`.
+  - `[:codemode, :durable, :stop]`, once per execution of a durable run, before its program's `:stop`.
     Metadata: `:report`, a `Codemode.Durable.Report`.
 
   `Codemode.OpenTelemetry` turns them into spans.

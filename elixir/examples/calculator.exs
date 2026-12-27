@@ -2,7 +2,7 @@
 # `mise run elixir:calculator "What is (17 + 4) * 3 - 8 / 2?"`; the model is OPENCODE_GO_MODEL's.
 defmodule Calculator.OpenCodeGo do
   @moduledoc "A `:chat` function for models that OpenCode Go serves on its Responses API."
-  alias Codemode.Agent.{ChatError, Request}
+  alias Codemode.Session.{ChatError, Request}
 
   @url "https://opencode.ai/inference/go/openai/v1/responses"
 
@@ -74,21 +74,24 @@ defmodule Calculator do
     )
 
     agent =
-      Codemode.Agent.new(Codemode.new(tools()),
+      Codemode.Session.new(Codemode.new(tools()),
         chat: &Calculator.OpenCodeGo.chat/1,
         system: "You are a calculator. Do all arithmetic with the tools, then answer in one short sentence."
       )
 
     IO.puts("> #{problem}")
-    {:ok, answer} = Codemode.Agent.run(agent, problem)
+    {:ok, answer} = Codemode.Session.run(agent, problem)
     IO.puts(answer)
   end
 
   def show([:codemode, :program, :stop], _measurements, metadata, _config),
-    do: IO.puts("program:\n#{metadata.code}\nresult: #{Codemode.Result.render(metadata.result)}")
+    do: IO.puts("program:\n#{metadata.code}\nresult: #{render(metadata.result)}")
 
   def show([:codemode, :tool, :stop], _measurements, metadata, _config),
     do: IO.puts("  #{metadata.tool}(#{JSON.encode!(metadata.args)}) -> #{elem(metadata.result, 1)}")
+
+  defp render({:ok, result}), do: Codemode.Result.render(result)
+  defp render({:error, error}), do: Exception.message(error)
 
   defp tools do
     for {name, description, function} <- [

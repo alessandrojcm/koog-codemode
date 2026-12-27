@@ -2,15 +2,15 @@
 # `mise run elixir:check`. There is no baseline: every finding fails.
 [
   layers: [
-    agent: ["Codemode.Agent", "Codemode.Agent.*"],
+    session: ["Codemode.Session", "Codemode.Session.*"],
     supervision: ["Codemode.Supervision", "Codemode.Supervision.*"],
     durable: ["Codemode.Durable", "Codemode.Durable.*"]
   ],
   deps: [
     forbidden: [
-      # The agent loop is one user of code mode, not part of it: nothing below may need it.
-      {:durable, :agent},
-      {:supervision, :agent},
+      # The session loop is one user of code mode, not part of it: nothing below may need it.
+      {:durable, :session},
+      {:supervision, :session},
       # Journals know nothing of who runs an attempt; they get its epoch.
       {:durable, :supervision},
       # A supervisor retries what fails, durable or not. It shares only the database setup.
@@ -27,7 +27,7 @@
        except: [
          "Codemode.Durable.Postgres",
          "Codemode.Durable.Postgres*",
-         "Codemode.Agent.PostgresCheckpointStore",
+         "Codemode.Session.PostgresCheckpointStore",
          "Codemode.Supervision.Cluster"
        ]},
       # So is OpenTelemetry. Context.capture/0 checks for it before it calls.

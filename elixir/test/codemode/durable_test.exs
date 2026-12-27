@@ -73,10 +73,9 @@ defmodule Codemode.DurableTest do
     {pid, _monitor} =
       spawn_monitor(fn ->
         outcome =
-          try do
-            Codemode.run(code_mode, code, run)
-          rescue
-            error -> error
+          case Codemode.run(code_mode, code, run) do
+            {:ok, result} -> result
+            {:error, error} -> error
           end
 
         send(test, {:ran, self(), outcome})
@@ -275,8 +274,9 @@ defmodule Codemode.DurableTest do
 
   test "durable runs need ids", context do
     code_mode = Codemode.new([])
-    assert_raise SetupError, fn -> Codemode.run(code_mode, "1", durable: context.durable, session_id: "s") end
-    assert_raise SetupError, fn -> Codemode.run(code_mode, "1", durable: context.durable, call_id: "c") end
+    assert {:error, %SetupError{}} = Codemode.run(code_mode, "1", durable: context.durable, session_id: "s")
+    assert {:error, %SetupError{}} = Codemode.run(code_mode, "1", durable: context.durable, call_id: "c")
+    assert_raise SetupError, fn -> Codemode.run!(code_mode, "1", durable: context.durable) end
     assert_raise ArgumentError, fn -> Durable.new([]) end
     assert_raise ArgumentError, fn -> Durable.new(journal: context.durable.journal, snapshot_every: 0) end
   end
@@ -465,13 +465,14 @@ defmodule Codemode.DurableTest do
       %{amount: 1}
     end
 
-    assert IdempotencyStore.once(store, "k", effect) == %{"amount" => 1}
-    assert IdempotencyStore.once(store, "k", fn -> flunk("again") end) == %{"amount" => 1}
+    assert IdempotencyStore.once(store, "k", effect) == {:ok, %{"amount" => 1}}
+    assert IdempotencyStore.once(store, "k", fn -> flunk("again") end) == {:ok, %{"amount" => 1}}
     assert_received :effect
     assert_raise RuntimeError, fn -> IdempotencyStore.once(store, "k2", fn -> raise "no effect" end) end
-    assert IdempotencyStore.once(store, "k2", fn -> nil end) == nil
+    assert IdempotencyStore.once!(store, "k2", fn -> nil end) == nil
     assert InMemoryIdempotencyStore.size(store) == 2
-    assert InMemoryIdempotencyStore.put_if_absent(store, "k", "2") == ~s({"amount":1})
+    assert {:ok, nil} = InMemoryIdempotencyStore.get(store, "k3")
+    assert InMemoryIdempotencyStore.put_if_absent(store, "k", "2") == {:ok, ~s({"amount":1})}
   end
 
   test "the program hash covers what a replay depends on, and no wording or order" do
@@ -509,5 +510,22 @@ defmodule Codemode.DurableTest do
     live = await(start(context, "console.log(1); return { b: 1, a: 2 }"))
     assert await(start(context, "console.log(1); return { b: 1, a: 2 }")) == live
     assert Result.render(live) == ~s({"b":1,"a":2}\n\nconsole output:\n1)
+  end
+
+  defmodule Unreachable do
+    @moduledoc "An idempotency store whose database is away."
+    @behaviour IdempotencyStore
+    defstruct []
+
+    @impl true
+    def get(_store, _key), do: {:error, %RuntimeError{message: "away"}}
+    @impl true
+    def put_if_absent(_store, _key, _json), do: {:error, %RuntimeError{message: "away"}}
+  end
+
+  test "an effect isn't applied when its store can't be read" do
+    effect = fn -> flunk("applied") end
+    assert {:error, %RuntimeError{message: "away"}} = IdempotencyStore.once(%Unreachable{}, "k", effect)
+    assert_raise RuntimeError, "away", fn -> IdempotencyStore.once!(%Unreachable{}, "k", effect) end
   end
 end

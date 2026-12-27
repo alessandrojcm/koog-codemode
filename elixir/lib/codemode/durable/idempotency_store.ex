@@ -1,12 +1,12 @@
 defmodule Codemode.Durable.IdempotencyStore do
   @moduledoc """
   Where a tool with side effects records each call's result by its call key, so that a call made again gets the first
-  one's result instead of applying the effect again. Use it through `once/3`:
+  one's result instead of applying the effect again. Use it through `once!/3`:
 
       Codemode.Tool.new("charge", "Charges an invoice.",
         params: [invoice: :integer],
         run: fn %{"invoice" => invoice}, call ->
-          IdempotencyStore.once(store, call.call_key, fn -> Billing.charge(invoice) end)
+          IdempotencyStore.once!(store, call.call_key, fn -> Billing.charge(invoice) end)
         end
       )
 
@@ -15,24 +15,39 @@ defmodule Codemode.Durable.IdempotencyStore do
   between nodes needs a store every node shares.
   """
   @type t :: struct()
+  @type error :: {:error, Exception.t()}
 
   @doc "The result recorded for `key` as JSON, or `nil`."
-  @callback get(t(), key :: String.t()) :: String.t() | nil
+  @callback get(t(), key :: String.t()) :: {:ok, String.t() | nil} | error()
 
   @doc "Records `json` for `key` unless it has a result, and returns the one it has then."
-  @callback put_if_absent(t(), key :: String.t(), json :: String.t()) :: String.t()
+  @callback put_if_absent(t(), key :: String.t(), json :: String.t()) :: {:ok, String.t()} | error()
 
   @doc """
-  The result recorded for `call_key`, or else `effect`'s, recorded. It comes back as decoded JSON, the first time too,
-  so that every attempt sees the same.
+  `{:ok, result}` with the result recorded for `call_key`, or else `effect`'s, recorded. It comes back as decoded JSON,
+  the first time too, so that every attempt sees the same. `{:error, exception}` is the store's.
 
   An `effect` that raises records nothing and is run again by a recovery, so raise only when no effect took place; a
   failure the program should see again is a result, such as `%{ok: false}`.
   """
-  @spec once(t(), String.t(), (-> term())) :: term()
+  @spec once(t(), String.t(), (-> term())) :: {:ok, term()} | error()
   def once(%store{} = s, call_key, effect) do
-    json = store.get(s, call_key) || store.put_if_absent(s, call_key, JSON.encode!(effect.()))
-    JSON.decode!(json)
+    case store.get(s, call_key) do
+      {:ok, nil} -> s |> store.put_if_absent(call_key, JSON.encode!(effect.())) |> decode()
+      recorded -> decode(recorded)
+    end
+  end
+
+  defp decode({:ok, json}), do: {:ok, JSON.decode!(json)}
+  defp decode({:error, error}), do: {:error, error}
+
+  @doc "As `once/3`, but returns the result itself, as a tool does, and raises the store's error."
+  @spec once!(t(), String.t(), (-> term())) :: term()
+  def once!(store, call_key, effect) do
+    case once(store, call_key, effect) do
+      {:ok, result} -> result
+      {:error, error} -> raise error
+    end
   end
 end
 
@@ -61,13 +76,13 @@ defmodule Codemode.Durable.InMemoryIdempotencyStore do
   def size(store), do: Agent.get(store.server, &map_size/1)
 
   @impl true
-  def get(store, key), do: Agent.get(store.server, &Map.get(&1, key))
+  def get(store, key), do: {:ok, Agent.get(store.server, &Map.get(&1, key))}
 
   @impl true
   def put_if_absent(store, key, json) do
     Agent.get_and_update(store.server, fn results ->
       results = Map.put_new(results, key, json)
-      {results[key], results}
+      {{:ok, results[key]}, results}
     end)
   end
 end

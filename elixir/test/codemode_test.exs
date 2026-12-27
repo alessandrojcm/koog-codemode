@@ -7,7 +7,7 @@ defmodule CodemodeTest do
 
   defp run(program, tools \\ Tools.arithmetic(), opts \\ []) do
     {new, run} = Keyword.split(opts, [:limits, :inputs, :name])
-    tools |> Codemode.new(new) |> Codemode.run(program, run)
+    tools |> Codemode.new(new) |> Codemode.run!(program, run)
   end
 
   defp render(program, tools \\ Tools.arithmetic(), opts \\ []), do: program |> run(tools, opts) |> Result.render()
@@ -436,7 +436,7 @@ defmodule Codemode.NodeTest do
           "const f = () => f() + 1; return f()",
           "let a = []; for (let i = 0; i < 1e6; i++) a = [a]; return a"
         ],
-        do: assert(%Codemode.Result.Failure{} = Codemode.run(code_mode, code))
+        do: assert(%Codemode.Result.Failure{} = Codemode.run!(code_mode, code))
   end
 
   test "killing the process that started a run ends it, waiting or computing" do
@@ -447,7 +447,7 @@ defmodule Codemode.NodeTest do
     assert CodemodeTest.eventually(fn -> Native.active_runs() == 0 end)
 
     for rest <- ["await tools.wait({})", "while (true) {}"] do
-      owner = spawn(fn -> Codemode.run(code_mode, "await tools.called({}); #{rest}") end)
+      owner = spawn(fn -> Codemode.run!(code_mode, "await tools.called({}); #{rest}") end)
       assert_receive :called, 1000
       Process.sleep(50)
       assert Native.active_runs() == 1

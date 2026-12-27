@@ -51,7 +51,7 @@ defmodule Codemode.Supervision.ClusterTest do
   end
 
   defp start_node(conn, prefix, agents, opts) do
-    opts = Keyword.merge([conn: conn, prefix: prefix, agents: agents, poll_ms: 20, lease_ms: 300], opts)
+    opts = Keyword.merge([conn: conn, prefix: prefix, agents: agents, poll_interval: 20, lease: 300], opts)
     start_supervised!({Cluster, opts}, id: make_ref())
   end
 

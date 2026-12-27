@@ -3,7 +3,7 @@ defmodule Codemode.Examples.Billing do
   What the billing examples share: five invoices, an LLM that follows a script instead of answering over a network, and
   the printing.
   """
-  alias Codemode.Agent, as: CodeAgent
+  alias Codemode.Session
   alias Codemode.Durable.SnapshotStore
   alias Codemode.Durable.SnapshotStore.Snapshot
   alias Codemode.Supervision.SupervisedAgent
@@ -51,7 +51,7 @@ defmodule Codemode.Examples.Billing do
     # Small, so that a five-call program takes a snapshot before it dies. The default is 32.
     durable = Codemode.Durable.new(journal: journal, snapshots: snapshots, snapshot_every: 2)
     chat = ScriptedLLM.chat([{:program, @program}, &answer/1])
-    CodeAgent.new(Codemode.new([charge_tool]), chat: chat, system: @system, durable: durable, checkpoints: checkpoints)
+    Session.new(Codemode.new([charge_tool]), chat: chat, system: @system, durable: durable, checkpoints: checkpoints)
   end
 
   defp answer(request) do
@@ -65,8 +65,7 @@ defmodule Codemode.Examples.Billing do
       name: "billing",
       run: fn request, attempt ->
         on_attempt.(attempt)
-        {:ok, answer} = CodeAgent.run(agent, request, attempt)
-        answer
+        Session.run!(agent, request, attempt)
       end
     }
   end

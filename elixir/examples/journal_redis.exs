@@ -5,8 +5,8 @@
 # can reach, as the journal does.
 defmodule JournalRedis do
   @moduledoc false
-  alias Codemode.Agent, as: CodeAgent
-  alias Codemode.Agent.InMemoryCheckpointStore
+  alias Codemode.Session
+  alias Codemode.Session.InMemoryCheckpointStore
   alias Codemode.Durable
   alias Codemode.Durable.{JournalStore, Runs}
   alias Codemode.Examples.{Billing, RedisJournalStore, RedisSnapshotStore}
@@ -34,7 +34,7 @@ defmodule JournalRedis do
     snapshots = RedisSnapshotStore.new(redis, prefix: "codemode-demo:")
 
     agent =
-      CodeAgent.new(Codemode.new([step(state, snapshots)]),
+      Session.new(Codemode.new([step(state, snapshots)]),
         chat: ScriptedLLM.chat([{:program, @program}, &answer/1]),
         # A snapshot after every result, so that this short program shows one being used.
         durable: Durable.new(journal: journal, snapshots: snapshots, snapshot_every: 1),
@@ -46,8 +46,7 @@ defmodule JournalRedis do
       run: fn question, attempt ->
         pid = self()
         Agent.update(state, &%{&1 | attempt: pid})
-        {:ok, answer} = CodeAgent.run(agent, question, attempt)
-        answer
+        Session.run!(agent, question, attempt)
       end
     }
 

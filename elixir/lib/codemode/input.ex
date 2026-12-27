@@ -7,7 +7,7 @@ defmodule Codemode.Input do
         String.split(document, ". ")
       end)
 
-  The function computes the value at each run from the `:context` given to `Codemode.run/3` (`Codemode.Agent` gives the
+  The function computes the value at each run from the `:context` given to `Codemode.run/3` (`Codemode.Session` gives the
   agent's input). It must be the same on every attempt of a durable run, whose program hash covers it. `inputs` is a
   read-only global, and an object's keys reach the program sorted.
   """

@@ -1,6 +1,6 @@
 defmodule Codemode.Testing.ScriptedLLM do
   @moduledoc """
-  An LLM for tests of a `Codemode.Agent`: it answers from what the conversation holds, never from a network, so a later
+  An LLM for tests of a `Codemode.Session`: it answers from what the conversation holds, never from a network, so a later
   attempt of a session gets the answer the script has for that point.
 
       chat = Codemode.Testing.ScriptedLLM.chat([
@@ -9,9 +9,9 @@ defmodule Codemode.Testing.ScriptedLLM do
       ])
 
   The answer to the `n`th request is the script's `n`th step: text, `{:program, code}`, a list of tool calls, or a
-  function of the `Codemode.Agent.Request` that returns one of those.
+  function of the `Codemode.Session.Request` that returns one of those.
   """
-  alias Codemode.Agent.Request
+  alias Codemode.Session.Request
 
   @type answer :: String.t() | {:program, String.t()} | [map()]
   @type step :: answer() | (Request.t() -> answer())

@@ -2,7 +2,7 @@ defmodule Codemode.Supervision do
   @moduledoc """
   Runs agent sessions to completion across crashes: when an attempt fails, or the node running it dies, the session is
   run again with a higher attempt number. The new attempt resumes from what the session keeps: its checkpoint
-  (`Codemode.Agent`) and its programs' journals (`Codemode.Durable`).
+  (`Codemode.Session`) and its programs' journals (`Codemode.Durable`).
 
   `Codemode.Supervision.Local` retries on this node, `Codemode.Supervision.Cluster` on any node that shares a PostgreSQL
   database. Both keep to this contract:
@@ -14,7 +14,7 @@ defmodule Codemode.Supervision do
 
   defmodule Attempt do
     @moduledoc """
-    The attempt a session's function runs as; pass it on to `Codemode.run/3` or `Codemode.Agent.run/3`. `:epoch` is what
+    The attempt a session's function runs as; pass it on to `Codemode.run/3` or `Codemode.Session.run/3`. `:epoch` is what
     its durable runs claim their journals with: the attempt's number if two attempts could overlap, on different nodes,
     so that the later fences out the earlier; `nil`, for the journal's next, if they can't.
     """

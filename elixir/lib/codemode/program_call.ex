@@ -11,7 +11,7 @@ defmodule Codemode.ProgramCall do
   - `:code_mode_tool` and `:code_mode_call_id` name the code-mode call whose program made it; the id is `nil` if
     `Codemode.run/3` wasn't given one.
 
-  A tool the LLM calls directly, through `Codemode.Agent`, gets one too, with `:code_mode_tool` and `:call_index` `nil`
+  A tool the LLM calls directly, through `Codemode.Session`, gets one too, with `:code_mode_tool` and `:call_index` `nil`
   and the tool call's run id as its key.
   """
   @enforce_keys [:run_id, :call_key]

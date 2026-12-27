@@ -8,11 +8,11 @@ defmodule Codemode do
 
       code_mode = Codemode.new([plus])
       Codemode.definition(code_mode)  # what to give the LLM: name, description and parameters
-      result = Codemode.run(code_mode, "return tools.plus({ a: 1, b: await tools.plus({ a: 2, b: 3 }) })")
+      {:ok, result} = Codemode.run(code_mode, "return tools.plus({ a: 1, b: await tools.plus({ a: 2, b: 3 }) })")
       Codemode.Result.render(result)  # "6", what to send back
 
   A `Codemode` struct is one code-mode tool. An agent may have several, each with its own name and tools, so that some
-  programs may only read. `Codemode.Agent` is a loop around it; any other works too.
+  programs may only read. `Codemode.Session` is a loop around it; any other works too.
 
   Programs run in psychoscript, a confined interpreter with no file system, network, processes or timers, in an OS
   thread of their own rather than on a scheduler. `Codemode.Limits` bound them; by default only a 10-second timeout,
@@ -78,7 +78,9 @@ defmodule Codemode do
   end
 
   @doc """
-  Runs program `code` and returns how it ended. A program that failed is a result too, for the LLM to read.
+  Runs program `code` and returns how it ended: `{:ok, result}`. A program that failed is a result too, for the LLM to
+  read. `{:error, exception}` is what the LLM must not read: a run that couldn't go on, such as a durable one whose
+  journal can't be written.
 
   Each tool call runs in a process of its own, with this process's Logger metadata, `$callers` and OpenTelemetry
   context. They end when the program does, awaited or not, and all of it ends if this process dies.
@@ -87,11 +89,11 @@ defmodule Codemode do
 
   - `:session_id` and `:call_id`: the conversation, and the LLM's id of this tool call, which name the run. Without them
     it gets a random id.
-  - `:durable`: a `Codemode.Durable`, which makes the run durable. It then needs both ids, and raises if it can't go on.
+  - `:durable`: a `Codemode.Durable`, which makes the run durable. It then needs both ids.
   - `:attempt`: the `Codemode.Supervision.Attempt` a supervisor gave the caller, for its session id and epoch.
   - `:context`: what `Codemode.Input` functions get.
   """
-  @spec run(t(), String.t(), keyword()) :: Result.t()
+  @spec run(t(), String.t(), keyword()) :: {:ok, Result.t()} | {:error, Exception.t()}
   def run(%__MODULE__{} = code_mode, code, opts \\ []) do
     opts = Keyword.validate!(opts, [:session_id, :call_id, :durable, :attempt, :context])
     session_id = opts[:session_id] || (opts[:attempt] && opts[:attempt].session_id)
@@ -120,6 +122,15 @@ defmodule Codemode do
     end)
   end
 
+  @doc "As `run/3`, but returns the result itself, and raises the exception of a run that couldn't go on."
+  @spec run!(t(), String.t(), keyword()) :: Result.t()
+  def run!(%__MODULE__{} = code_mode, code, opts \\ []) do
+    case run(code_mode, code, opts) do
+      {:ok, result} -> result
+      {:error, error} -> raise error
+    end
+  end
+
   defp run_id(session_id, call_id) when is_binary(session_id) and is_binary(call_id),
     do: Runs.run_id(session_id, call_id)
 
@@ -128,20 +139,21 @@ defmodule Codemode do
   # Outside durable mode each execution draws a generation, so that no call key repeats even if a run id does.
   defp run_once(program) do
     generation = Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
-    bang!(Run.execute(%{program | key_prefix: "#{program.origin.run_id}:#{generation}"}).result)
+    Run.execute(%{program | key_prefix: "#{program.origin.run_id}:#{generation}"}).result
   end
 
   defp run_durably(program, %Durable{} = durable, session_id, attempt) do
     if session_id == nil or program.origin.code_mode_call_id == nil do
-      raise SetupError,
-        message:
-          "a durable run needs :session_id and :call_id, the LLM's id of the #{program.origin.code_mode_tool} call: " <>
-            "without them it would have no stable run id"
-    end
+      message =
+        "a durable run needs :session_id and :call_id, the LLM's id of the #{program.origin.code_mode_tool} call: " <>
+          "without them it would have no stable run id"
 
-    {result, report} = execute_durably(program, durable, attempt)
-    Telemetry.durable(report)
-    bang!(result)
+      {:error, %SetupError{message: message}}
+    else
+      {result, report} = execute_durably(program, durable, attempt)
+      Telemetry.durable(report)
+      result
+    end
   end
 
   defp execute_durably(program, durable, attempt) do
@@ -178,7 +190,4 @@ defmodule Codemode do
   defp integer_or_nil(value), do: if(is_integer(value), do: value)
   defp error_or_nil({:error, error}), do: error
   defp error_or_nil(nil), do: nil
-
-  defp bang!({:ok, result}), do: result
-  defp bang!({:error, error}), do: raise(error)
 end
