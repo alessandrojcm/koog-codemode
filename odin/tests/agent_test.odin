@@ -128,7 +128,7 @@ a_supervised_session_that_died_resumes_from_its_checkpoint_and_journal :: proc(t
 	}
 	b := Billing {
 		agent = {
-			mode = {tools = {codemode.tool("step", "", step, &steps)}},
+			mode = {tools = {codemode.tool("step", "", &steps, step)}},
 			chat = contract.scripted_chat(&script),
 			durable = codemode.Durable{journal = codemode.memory_journal_store(&store)},
 			checkpoints = codemode.memory_checkpoint_store(&store),
@@ -139,6 +139,12 @@ a_supervised_session_that_died_resumes_from_its_checkpoint_and_journal :: proc(t
 	defer delete(output)
 	testing.expect_value(t, err, nil)
 	testing.expect_value(t, output, `"Total 60"`)
+	sum := codemode.supervised("sum", &b, sum_session)
+	total, unread := codemode.supervise_as(string, local, sum, "s", string("Sum."), allocator = context.temp_allocator)
+	testing.expect_value(t, unread, nil)
+	testing.expect_value(t, total, "Total 60")
+	_, unread = codemode.supervise_as(int, local, sum, "s", string("Sum."))
+	expect_kind(t, .Setup, unread, "session s's output is no int")
 	testing.expect_value(t, b.attempts, 2)
 	testing.expect_value(t, fmt.tprint(steps.ran), "[0, 1, 2, 2, 3]")
 
@@ -173,14 +179,13 @@ an_attempt_that_was_taken_over_cannot_go_on :: proc(t: ^testing.T) {
 	defer codemode.destroy_memory_store(&store)
 	taken: codemode.Checkpoint_Store
 	taken = codemode.memory_checkpoint_store(&store)
-	take :: proc(_: Nothing, call: codemode.Program_Call) -> (int, codemode.Tool_Error) {
-		store := (^codemode.Checkpoint_Store)(call.data)
+	take :: proc(store: ^codemode.Checkpoint_Store, _: Nothing, call: codemode.Program_Call) -> (int, codemode.Tool_Error) {
 		_, _ = store.claim(store.data, "s", 2, context.temp_allocator)
 		return 1, nil
 	}
 	script := []contract.Step{contract.Program("return tools.take({})"), contract.Says("never")}
 	agent := codemode.Agent {
-		mode = {tools = {codemode.tool("take", "", take, &taken)}},
+		mode = {tools = {codemode.tool("take", "", &taken, take)}},
 		chat = contract.scripted_chat(&script),
 		durable = codemode.Durable{journal = codemode.memory_journal_store(&store)},
 		checkpoints = taken,

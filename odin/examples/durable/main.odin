@@ -50,8 +50,7 @@ Charged :: struct {
 
 // The effect comes first and the answer 300 ms later, so that the node dies with a charge made and not journaled: the
 // case where only the tool can prevent a double charge, by its call key.
-charge :: proc(args: Args, call: codemode.Program_Call) -> (charged: Charged, err: codemode.Tool_Error) {
-	node := (^Node)(call.data)
+charge :: proc(node: ^Node, args: Args, call: codemode.Program_Call) -> (charged: Charged, err: codemode.Tool_Error) {
 	invoice := i64(args.invoice)
 	session := call.run_id[:strings.index_byte(call.run_id, ':')]
 	_, _, attempted := postgres.query(
@@ -78,15 +77,15 @@ charge :: proc(args: Args, call: codemode.Program_Call) -> (charged: Charged, er
 	return {args.invoice, args.invoice * 100}, nil
 }
 
-receipt :: proc(args: Args, call: codemode.Program_Call) -> (string, codemode.Tool_Error) {
-	return fmt.tprintf("receipt #%d from %s", args.invoice, (^Node)(call.data).name), nil
+receipt :: proc(node: ^Node, args: Args, call: codemode.Program_Call) -> (string, codemode.Tool_Error) {
+	return fmt.tprintf("receipt #%d from %s", args.invoice, node.name), nil
 }
 
 bill :: proc(node: ^Node, invoices: []int, attempt: codemode.Attempt) -> (Bill, codemode.Error) {
 	say("%s runs attempt %d", node.name, attempt.number)
 	output, err := codemode.run_agent_as(Bill, node.agent, invoices, attempt, context.temp_allocator)
 	if f, failed := err.(codemode.Failure); failed {
-		say("%s's attempt %d stopped: %s", node.name, attempt.number, codemode.failure_message(&f))
+		say("%s's attempt %d stopped: %s", node.name, attempt.number, f.message)
 	}
 	return output, err
 }
@@ -101,7 +100,7 @@ say :: proc(format: string, args: ..any) {
 
 must :: proc(err: codemode.Error, loc := #caller_location) {
 	if f, failed := err.(codemode.Failure); failed {
-		fmt.eprintfln("%v: %s", loc, codemode.failure_message(&f))
+		fmt.eprintfln("%v: %s", loc, f.message)
 		os.exit(1)
 	}
 }
@@ -129,8 +128,8 @@ run_node :: proc(name: string) {
 	node.agent = {
 		mode = {
 			tools = {
-				codemode.tool("charge", "Charges an invoice.", charge, &node),
-				codemode.tool("receipt", "Writes an invoice's receipt.", receipt, &node),
+				codemode.tool("charge", "Charges an invoice.", &node, charge),
+				codemode.tool("receipt", "Writes an invoice's receipt.", &node, receipt),
 			},
 			inputs = {codemode.input("invoices", "The invoices to charge.", proc(invoices: []int) -> []int {
 					return invoices
@@ -239,9 +238,9 @@ main :: proc() {
 	check(posix.kill(posix.pid_t(broken.pid), signal) == .OK, "the signal should be sent")
 	cut := time.tick_now()
 
-	output, err := codemode.supervise(supervisor, billing, session, invoices, time.Minute)
+	bill, err := codemode.supervise_as(Bill, supervisor, billing, session, invoices, time.Minute)
 	must(err)
-	say("the session ended %.1f s later: %s", time.duration_seconds(time.tick_since(cut)), output)
+	say("the session ended %.1f s later: %v", time.duration_seconds(time.tick_since(cut)), bill)
 
 	if scenario == "pause" {
 		say("%s goes on", owner)
@@ -262,7 +261,7 @@ main :: proc() {
 	payments := one(&db, "SELECT count(*) FROM example_payments WHERE session = $1", session)
 	say("%d attempts to charge, %s charges", len(attempts), payments)
 
-	check(strings.contains(output, `"total":2100`), "the total should be 2100")
+	check(bill.total == 2100, "the total should be 2100")
 	check(payments == "6", "each invoice should be charged once")
 	check(finisher != owner && attempt == "2" && epoch == "2", "the other node should finish it as attempt 2")
 	say("ok")

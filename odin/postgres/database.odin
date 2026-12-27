@@ -137,37 +137,12 @@ exec :: proc(
 	repeated: bool,
 	err: codemode.Error,
 ) {
-	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD(ignore = allocator == context.temp_allocator)
-	values := make([]rawptr, len(params), context.temp_allocator)
-	lengths := make([]c.int, len(params), context.temp_allocator)
-	formats := make([]c.int, len(params), context.temp_allocator)
-	for param, i in params {
-		switch value in param {
-		case string:
-			if strings.index_byte(value, 0) >= 0 {
-				return nil, 0, false, codemode.failure(.Store, "PostgreSQL's text can't hold a NUL")
-			}
-			values[i] = rawptr(strings.clone_to_cstring(value, context.temp_allocator))
-		case i64:
-			values[i] = rawptr(fmt.ctprintf("%d", value))
-		case []byte:
-			// Not nil, which would be NULL.
-			values[i] = raw_data(value) if len(value) > 0 else raw_data(lengths)
-			lengths[i] = c.int(len(value))
-			formats[i] = 1
+	for param in params {
+		if value, is_text := param.(string); is_text && strings.index_byte(value, 0) >= 0 {
+			return nil, 0, false, codemode.failure(.Store, "PostgreSQL's text can't hold a NUL")
 		}
 	}
-	command := strings.clone_to_cstring(sql, context.temp_allocator)
-	result := PQexecParams(
-		conn,
-		command,
-		c.int(len(params)),
-		nil,
-		raw_data(values),
-		raw_data(lengths),
-		raw_data(formats),
-		0,
-	)
+	result := send(conn, sql, params)
 	defer PQclear(result)
 	switch PQresultStatus(result) {
 	case PGRES_COMMAND_OK, PGRES_TUPLES_OK:
@@ -191,6 +166,38 @@ exec :: proc(
 		}
 	}
 	return rows, affected, false, nil
+}
+
+@(private)
+send :: proc(conn: ^PGconn, sql: string, params: []Value) -> ^PGresult {
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+	values := make([]rawptr, len(params), context.temp_allocator)
+	lengths := make([]c.int, len(params), context.temp_allocator)
+	formats := make([]c.int, len(params), context.temp_allocator)
+	for param, i in params {
+		switch value in param {
+		case string:
+			values[i] = rawptr(strings.clone_to_cstring(value, context.temp_allocator))
+		case i64:
+			values[i] = rawptr(fmt.ctprintf("%d", value))
+		case []byte:
+			// Not nil, which would be NULL.
+			values[i] = raw_data(value) if len(value) > 0 else raw_data(lengths)
+			lengths[i] = c.int(len(value))
+			formats[i] = 1
+		}
+	}
+	command := strings.clone_to_cstring(sql, context.temp_allocator)
+	return PQexecParams(
+		conn,
+		command,
+		c.int(len(params)),
+		nil,
+		raw_data(values),
+		raw_data(lengths),
+		raw_data(formats),
+		0,
+	)
 }
 
 @(private)

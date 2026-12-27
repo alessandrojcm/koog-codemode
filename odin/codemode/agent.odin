@@ -10,6 +10,8 @@ import "core:strings"
 import "core:sync"
 import "core:thread"
 
+import "../internal"
+
 // A small agent loop in code mode: ask the LLM, run the programs it writes, send back their results, until it answers.
 //
 //	agent := codemode.Agent{mode = mode, chat = {ask = ask_my_llm}, system = "You are a calculator."}
@@ -108,7 +110,6 @@ run_agent :: proc(
 	output: string,
 	err: Error,
 ) {
-	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD(ignore = allocator == context.temp_allocator)
 	if (agent.durable == nil) != (agent.checkpoints == nil) {
 		return "", failure(
 			.Setup,
@@ -121,12 +122,29 @@ run_agent :: proc(
 		return "", failure(.Died, "out of memory")
 	}
 	defer virtual.arena_destroy(&arena)
+	output, err = run_session(virtual.arena_allocator(&arena), agent, input, attempt, allocator)
+	return output, clone_error(err, context.temp_allocator)
+}
 
+// Runs the session with `arena` for what it needs. An error's message is there too: what is in the temporary allocator is
+// freed on return.
+@(private)
+run_session :: proc(
+	arena: mem.Allocator,
+	agent: Agent,
+	input: any,
+	attempt: Attempt,
+	allocator: mem.Allocator,
+) -> (
+	output: string,
+	err: Error,
+) {
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD(ignore = allocator == context.temp_allocator)
 	s := Session {
 		agent     = agent,
 		attempt   = attempt,
 		input     = input,
-		allocator = virtual.arena_allocator(&arena),
+		allocator = arena,
 	}
 	if s.attempt.session_id == "" {
 		s.attempt.session_id = strings.concatenate({"ses_", random_hex(16)}, s.allocator)
@@ -138,7 +156,9 @@ run_agent :: proc(
 		s.definitions[i + 1] = tool_definition(t, s.allocator)
 	}
 
-	converse(&s) or_return
+	if failed := converse(&s); failed != nil {
+		return "", clone_error(failed, arena)
+	}
 	return strings.clone(s.output.?, allocator), nil
 }
 
@@ -339,7 +359,7 @@ run_calls :: proc(s: ^Session, calls: []Tool_Call) -> (messages: []Message, err:
 		}
 		// The last one runs here.
 		if i < len(calls) - 1 {
-			if t := start_thread(&work[i], run_call, context, s.allocator); t != nil {
+			if t := internal.start_thread(&work[i], run_call, context, s.allocator); t != nil {
 				append(&threads, t)
 				continue
 			}
@@ -369,7 +389,7 @@ run_call :: proc(work: ^Step_Call) {
 	fail :: proc(work: ^Step_Call, err: Error) {
 		sync.mutex_guard(&work.step.mutex)
 		if work.step.err == nil {
-			work.step.err = err
+			work.step.err = clone_error(err, work.step.session.allocator)
 		}
 		stop(&work.step.stop)
 	}
@@ -490,7 +510,8 @@ role_names := [Role]string {
 }
 
 // The messages as a checkpoint keeps them, close to the common chat format.
-messages_to_json :: proc(messages: []Message, allocator := context.allocator) -> string {
+@(private)
+messages_to_json :: proc(messages: []Message, allocator: mem.Allocator) -> string {
 	b := strings.builder_make(allocator)
 	strings.write_byte(&b, '[')
 	for message, i in messages {

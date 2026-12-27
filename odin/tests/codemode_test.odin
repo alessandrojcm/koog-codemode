@@ -157,9 +157,11 @@ each_limit_ends_the_run_with_its_own_kind :: proc(t: ^testing.T) {
 		kind, code: string,
 		limits:     codemode.Limits,
 	} {
-		{"TimeoutExceeded", SPIN, {timeout_ms = 30}},
-		{"TimeoutExceeded", SPIN, {timeout_ms = 30, clock = .Thread_CPU}},
-		{"SliceExceeded", SPIN, {slice_ms = 30}},
+		{"TimeoutExceeded", SPIN, {timeout = 30 * time.Millisecond}},
+		{"TimeoutExceeded", SPIN, {timeout = 30 * time.Millisecond, clock = .Thread_CPU}},
+		// Not no limit.
+		{"TimeoutExceeded", SPIN, {timeout = time.Microsecond}},
+		{"SliceExceeded", SPIN, {slice = 30 * time.Millisecond}},
 		{"StepExceeded", SPIN, {max_steps = 10_000}},
 		{"MemoryLimitExceeded", `const a = []; while (true) a.push("x".repeat(1000) + a.length)`, {max_heap_bytes = 2_000_000}},
 		{"ToolCallLimitExceeded", `await tools.add({ a: 1, b: 1 }); await tools.add({ a: 1, b: 1 })`, {max_tool_calls = 1}},
@@ -174,7 +176,7 @@ each_limit_ends_the_run_with_its_own_kind :: proc(t: ^testing.T) {
 @(test)
 a_call_never_answered_ends_at_the_timeout :: proc(t: ^testing.T) {
 	kept: codemode.Call
-	r := codemode.create({"wait"}, {call = keep, data = &kept}, {timeout_ms = 50})
+	r := codemode.create({"wait"}, {call = keep, data = &kept}, {timeout = 50 * time.Millisecond})
 	outcome := codemode.execute(r, `await tools.wait({ v: 1 })`)
 	defer codemode.destroy_outcome(outcome)
 	_ = expect_error(t, outcome, "TimeoutExceeded")

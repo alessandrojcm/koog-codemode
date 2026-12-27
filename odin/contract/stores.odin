@@ -10,6 +10,7 @@ import "core:thread"
 import "core:time"
 
 import "../codemode"
+import "../internal"
 
 @(private)
 header :: proc(run_id: string) -> codemode.Journal_Header {
@@ -270,7 +271,7 @@ deleting_by_age :: proc(s: Stores) {
 at_once :: proc(data: []$T, $body: proc(data: ^T)) {
 	threads := make([dynamic]^thread.Thread, context.temp_allocator)
 	for &item in data {
-		append(&threads, codemode.start_thread(&item, body, context, context.allocator))
+		append(&threads, internal.start_thread(&item, body, context, context.allocator))
 	}
 	for t in threads {
 		thread.destroy(t)
@@ -658,7 +659,7 @@ supervisor_contract :: proc(t: ^testing.T, supervisor: codemode.Supervisor) {
 
 	// Different sessions run at the same time.
 	both := []Caller{{supervisor, agent, "one", false}, {supervisor, agent, "two", false}}
-	opener := codemode.start_thread(&the_probe, proc(p: ^Probe) {
+	opener := internal.start_thread(&the_probe, proc(p: ^Probe) {
 			for len(attempts_of("one")) == 0 || len(attempts_of("two")) == 0 {
 				time.sleep(time.Millisecond)
 			}
@@ -683,5 +684,5 @@ expect_failed :: proc(t: ^testing.T, err: codemode.Error, attempts: int, cause: 
 	expect_kind(t, err, .Session_Failed, loc)
 	f := err.(codemode.Failure) or_else {}
 	testing.expect_value(t, f.attempts, attempts, loc)
-	testing.expect(t, strings.contains(codemode.failure_message(&f), cause), "the message should say why", loc = loc)
+	testing.expect(t, strings.contains(f.message, cause), "the message should say why", loc = loc)
 }

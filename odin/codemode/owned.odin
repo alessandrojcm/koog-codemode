@@ -213,8 +213,7 @@ replay_from_start :: proc(owned: ^Owned, reason: string) {
 }
 
 could_not :: proc(owned: ^Owned, what: string, err: Error) {
-	f := err.(Failure)
-	log.warnf("Program run %s could not %s and carries on: %s", owned.header.run_id, what, failure_message(&f))
+	log.warnf("Program run %s could not %s and carries on: %s", owned.header.run_id, what, err.(Failure).message)
 }
 
 // SHA-256 of what a replay must find unchanged: the program, its tools' names and parameters (names, types, whether

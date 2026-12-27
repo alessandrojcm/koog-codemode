@@ -11,6 +11,7 @@ import "core:time"
 import "../../codemode"
 import "../../contract"
 import "../../postgres"
+import "../../internal"
 
 CONNINFO :: "host=127.0.0.1 port=55434 user=codemode password=codemode dbname=codemode"
 
@@ -41,7 +42,7 @@ expect_kind :: proc(
 	got, failed := codemode.kind_of(err)
 	testing.expectf(t, failed && got == kind, "should have failed as %v, got %v", kind, err, loc = loc)
 	f := err.(codemode.Failure) or_else {}
-	message := codemode.failure_message(&f)
+	message := f.message
 	testing.expectf(t, strings.contains(message, part), "%q should have %q", message, part, loc = loc)
 }
 
@@ -116,9 +117,9 @@ creating_the_tables_is_idempotent_also_at_once :: proc(t: ^testing.T) {
 	threads: [8]^thread.Thread
 	for &c, i in creators {
 		c.db = &db
-		threads[i] = codemode.start_thread(
+		threads[i] = internal.start_thread(
 			&c,
-			proc(c: ^Creator) {c.err = postgres.create_tables(c.db)},
+			proc(c: ^Creator) {c.err = codemode.clone_error(postgres.create_tables(c.db))},
 			context,
 			context.allocator,
 		)
@@ -203,11 +204,13 @@ Caller :: struct {
 }
 
 call :: proc(caller: ^Caller) {
-	caller.thread = codemode.start_thread(
+	caller.thread = internal.start_thread(
 		caller,
 		proc(c: ^Caller) {
 			s := postgres.cluster_supervisor(c.cluster)
-			c.output, c.err = codemode.supervise(s, c.agent, c.id, c.id, 20 * time.Second)
+			err: codemode.Error
+			c.output, err = codemode.supervise(s, c.agent, c.id, c.id, 20 * time.Second)
+			c.err = codemode.clone_error(err)
 		},
 		context,
 		context.allocator,
@@ -288,6 +291,7 @@ a_session_whose_node_dies_on_its_last_attempt_fails :: proc(t: ^testing.T) {
 	defer postgres.stop(&second)
 	finish(&caller)
 	sync.mutex_unlock(&first.mutex)
+	defer codemode.destroy_error(caller.err)
 	expect_kind(t, .Session_Failed, caller.err, "failed after 1 attempts: its node died")
 	testing.expect_value(t, state.ran, 1)
 }

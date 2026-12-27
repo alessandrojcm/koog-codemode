@@ -10,6 +10,7 @@ import "core:thread"
 import "core:time"
 
 import "../codemode"
+import "../internal"
 
 STEPS :: "let sum = 0; for (let i = 0; i < 6; i++) sum += await tools.step({ i }); return sum"
 
@@ -25,6 +26,7 @@ Steps :: struct {
 }
 
 step :: proc(
+	s: ^Steps,
 	args: struct {
 		i: int,
 	},
@@ -33,7 +35,6 @@ step :: proc(
 	int,
 	codemode.Tool_Error,
 ) {
-	s := (^Steps)(call.data)
 	sync.mutex_guard(&s.mutex)
 	append(&s.ran, args.i)
 	delete(s.key)
@@ -79,7 +80,7 @@ attempt :: proc(
 	codemode.Error,
 ) {
 	mode := mode
-	tools := []codemode.Tool{codemode.tool("step", "Takes a step.", step, &f.steps)}
+	tools := []codemode.Tool{codemode.tool("step", "Takes a step.", &f.steps, step)}
 	if mode.tools == nil {
 		mode.tools = tools
 	}
@@ -123,7 +124,7 @@ expect_kind :: proc(
 	got, failed := codemode.kind_of(err)
 	testing.expectf(t, failed && got == kind, "should have failed as %v, got %v", kind, err, loc = loc)
 	f := err.(codemode.Failure) or_else {}
-	expect_has(t, codemode.failure_message(&f), part, loc)
+	expect_has(t, f.message, part, loc)
 }
 
 journal :: proc(f: ^Fixture) -> codemode.Journal {
@@ -200,15 +201,15 @@ a_race_has_the_same_winner_after_a_crash :: proc(t: ^testing.T) {
 	Late :: struct {
 		i, ms: int,
 	}
-	late :: proc(args: Late, call: codemode.Program_Call) -> (int, codemode.Tool_Error) {
+	late :: proc(dies: ^bool, args: Late, call: codemode.Program_Call) -> (int, codemode.Tool_Error) {
 		time.sleep(time.Duration(args.ms) * time.Millisecond)
-		if (^bool)(call.data)^ && args.i == 9 {
+		if dies^ && args.i == 9 {
 			return 0, codemode.failure(.Died, "")
 		}
 		return args.i, nil
 	}
 	dies := true
-	mode := codemode.Code_Mode{tools = {codemode.tool("late", "", late, &dies)}}
+	mode := codemode.Code_Mode{tools = {codemode.tool("late", "", &dies, late)}}
 	CODE :: `const all = [0, 1, 2].map(i => tools.late({ i, ms: 200 - i * 90 }));
 		const first = await Promise.race(all); await Promise.all(all); await tools.late({ i: 9, ms: 0 }); return first`
 	_, err := attempt(&f, CODE, mode)
@@ -480,13 +481,13 @@ a_call_in_flight_at_a_snapshot_runs_once :: proc(t: ^testing.T) {
 	f.durable.snapshots = codemode.memory_snapshot_store(&f.store)
 	f.durable.snapshot_every = 1
 	runs: int
-	slow :: proc(_: Nothing, call: codemode.Program_Call) -> (int, codemode.Tool_Error) {
-		sync.atomic_add((^int)(call.data), 1)
+	slow :: proc(runs: ^int, _: Nothing, call: codemode.Program_Call) -> (int, codemode.Tool_Error) {
+		sync.atomic_add(runs, 1)
 		time.sleep(200 * time.Millisecond)
 		return 90, nil
 	}
 	mode := codemode.Code_Mode {
-		tools = {codemode.tool("step", "", step, &f.steps), codemode.tool("slow", "", slow, &runs)},
+		tools = {codemode.tool("step", "", &f.steps, step), codemode.tool("slow", "", &runs, slow)},
 	}
 	CODE :: "const slow = tools.slow({}); for (let i = 0; i < 4; i++) await tools.step({ i }); return await slow"
 	result, err := attempt(&f, CODE, mode)
@@ -680,7 +681,7 @@ a_run_stops_when_its_attempt_must :: proc(t: ^testing.T) {
 		}
 		return 1, nil
 	}
-	stopper := codemode.start_thread(&stop, proc(s: ^codemode.Stop) {
+	stopper := internal.start_thread(&stop, proc(s: ^codemode.Stop) {
 			time.sleep(50 * time.Millisecond)
 			codemode.stop(s)
 		}, context, context.allocator)
@@ -688,4 +689,22 @@ a_run_stops_when_its_attempt_must :: proc(t: ^testing.T) {
 	mode := codemode.Code_Mode{tools = {codemode.tool("wait", "", wait)}}
 	_, err := codemode.run(mode, "while (true) await tools.wait({})", {attempt = {stop = &stop}})
 	expect_kind(t, .Died, err, "was told to stop")
+}
+
+// What made the message was the tool's thread and the run's arena, and both are gone.
+@(test)
+a_failures_message_is_whole_and_outlives_the_run :: proc(t: ^testing.T) {
+	long := strings.repeat("why ", 1000, context.temp_allocator)
+	fails :: proc(why: ^string, _: Nothing, call: codemode.Program_Call) -> (int, codemode.Tool_Error) {
+		return 0, codemode.failure(.Died, "%s", why^)
+	}
+	mode := codemode.Code_Mode{tools = {codemode.tool("fails", "", &long, fails)}}
+	_, err := codemode.run(mode, "await tools.fails({})")
+	expect_kind(t, .Died, err)
+	kept := codemode.clone_error(err)
+	defer codemode.destroy_error(kept)
+	result, _ := codemode.run(mode, "return 1")
+	defer codemode.destroy_result(result)
+	testing.expect_value(t, err.(codemode.Failure).message, long)
+	testing.expect_value(t, kept.(codemode.Failure).message, long)
 }

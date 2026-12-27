@@ -1,6 +1,7 @@
 package codemode
 
 import "core:fmt"
+import "core:strings"
 
 // What stops a run or a session, other than its program failing: that is a `Result`, for the LLM to read. Nil is none,
 // so `or_return` works.
@@ -9,11 +10,10 @@ Error :: union {
 }
 
 Failure :: struct {
-	kind:   Failure_Kind,
-	// `failure_message` reads it. Kept inline, so that a failure owns no memory and can cross threads; a longer message
-	// is cut.
-	text:   [496]byte,
-	length: int,
+	kind:     Failure_Kind,
+	// In the temporary allocator of the thread that got the failure: `clone_error` keeps it for longer, or for another
+	// thread.
+	message:  string,
 	// Of a `.Session_Failed`: how many attempts the session had, and what the last one failed with.
 	attempts: int,
 	cause:    Failure_Kind,
@@ -42,17 +42,26 @@ Failure_Kind :: enum {
 	Session_Failed,
 }
 
+// A failure with a formatted message.
 failure :: proc(kind: Failure_Kind, format: string, args: ..any) -> Failure {
-	f := Failure {
-		kind = kind,
+	return {kind = kind, message = fmt.tprintf(format, ..args)}
+}
+
+// `err` with its message in `allocator`. `destroy_error` frees it.
+clone_error :: proc(err: Error, allocator := context.allocator) -> Error {
+	f, failed := err.(Failure)
+	if !failed {
+		return nil
 	}
-	f.length = len(fmt.bprintf(f.text[:], format, ..args))
+	f.message = strings.clone(f.message, allocator)
 	return f
 }
 
-// The message, for as long as `f` lives.
-failure_message :: proc(f: ^Failure) -> string {
-	return string(f.text[:f.length])
+// Frees an error that `clone_error` made, and no other.
+destroy_error :: proc(err: Error, allocator := context.allocator) {
+	if f, failed := err.(Failure); failed {
+		delete(f.message, allocator)
+	}
 }
 
 // The kind of `err`, if it is one.

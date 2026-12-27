@@ -11,6 +11,8 @@ import "core:sync"
 import "core:thread"
 import "core:unicode/utf8"
 
+import "../internal"
+
 // Makes program runs durable: a run that died with its process or machine resumes instead of repeating its tool calls.
 //
 // Each tool result is appended to the run's journal before the program receives it. Running the same program under the
@@ -60,19 +62,35 @@ run :: proc(
 	err: Error,
 ) {
 	check_names(mode)
-	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD(ignore = allocator == context.temp_allocator)
 	arena: virtual.Arena
 	if virtual.arena_init_growing(&arena) != nil {
 		return {}, failure(.Died, "out of memory")
 	}
 	defer virtual.arena_destroy(&arena)
+	result, err = run_in(virtual.arena_allocator(&arena), mode, code, options, allocator)
+	return result, clone_error(err, context.temp_allocator)
+}
 
+// Runs the program with `arena` for what the run needs. An error's message is there too: what is in the temporary
+// allocator is freed on return.
+@(private)
+run_in :: proc(
+	arena: mem.Allocator,
+	mode: Code_Mode,
+	code: string,
+	options: Run_Options,
+	allocator: mem.Allocator,
+) -> (
+	result: Result,
+	err: Error,
+) {
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD(ignore = allocator == context.temp_allocator)
 	limits := mode.limits.? or_else DEFAULT_LIMITS
 	r := Run {
 		mode      = mode,
 		limits    = limits,
 		ctx       = context,
-		allocator = virtual.arena_allocator(&arena),
+		allocator = arena,
 		over      = {outer = options.attempt.stop},
 	}
 	r.calls.allocator = r.allocator
@@ -111,7 +129,7 @@ run :: proc(
 	}
 	notify(mode.observer, Program_Ended{program, in_arena, err})
 	if err != nil {
-		return {}, err
+		return {}, clone_error(err, arena)
 	}
 	return clone_result(in_arena, allocator), nil
 }
@@ -415,7 +433,7 @@ on_program_call :: proc(data: rawptr, native: Call) {
 start_tool :: proc(made: ^Made_Call) {
 	r := made.run
 	r.running += 1
-	t := start_thread(made, run_tools, r.ctx, r.allocator)
+	t := internal.start_thread(made, run_tools, r.ctx, r.allocator)
 	if t == nil {
 		r.running -= 1
 		stop_run(r, failure(.Died, "no thread could be started for tools.%s", made.tool))
@@ -455,7 +473,7 @@ run_tools :: proc(made: ^Made_Call) {
 			}
 		} else if f, ended := err.(Failure); ended && r.fatal == nil {
 			// The program is over, but the tool still says that the run died.
-			r.fatal = f
+			r.fatal = clone_error(f, r.allocator)
 		}
 		made = nil
 		// After a failure no call may run: its effect could not be journaled.
@@ -507,7 +525,7 @@ send :: proc(native: Call, answer: Answer, seq: Maybe(u64)) {
 // Ends the run without the program seeing why.
 @(private)
 stop_run :: proc(r: ^Run, err: Error) {
-	r.fatal = err
+	r.fatal = clone_error(err, r.allocator)
 	stop(&r.over)
 	abort(r.native)
 }
@@ -533,7 +551,7 @@ on_run_snapshot :: proc(data: rawptr, snapshot: Snapshot) {
 		thread.destroy(r.saver)
 	}
 	r.saving = true
-	r.saver = start_thread(r, save_snapshots, r.ctx, r.allocator)
+	r.saver = internal.start_thread(r, save_snapshots, r.ctx, r.allocator)
 	if r.saver == nil {
 		r.saving = false
 	}
@@ -560,21 +578,4 @@ save_snapshots :: proc(r: ^Run) {
 @(private)
 clean :: proc(text: string) -> string {
 	return text if utf8.valid_string(text) else strings.to_valid_utf8(text, "\uFFFD", context.temp_allocator)
-}
-
-// Starts a thread that runs `fn` with context `ctx`, but for the temporary allocator, which is the thread's own and is
-// freed when it ends. Nil if none could be started; join and free it with `thread.destroy`.
-start_thread :: proc(data: ^$T, $fn: proc(data: ^T), ctx: runtime.Context, allocator: mem.Allocator) -> ^thread.Thread {
-	context.allocator = allocator
-	return thread.create_and_start_with_poly_data(
-		data,
-		proc(data: ^T) {
-			temp := &runtime.global_default_temp_allocator_data
-			context.temp_allocator = runtime.default_temp_allocator(temp)
-			// `core:thread` leaves this to threads that are given a context.
-			defer runtime.default_temp_allocator_destroy(temp)
-			fn(data)
-		},
-		init_context = ctx,
-	)
 }

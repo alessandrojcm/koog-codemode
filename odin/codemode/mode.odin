@@ -237,10 +237,10 @@ describe_limit :: proc(limits: Limits, kind: string) -> string {
 		return fmt.tprintf("%ds", ms / 1000) if ms % 1000 == 0 else fmt.tprintf("%dms", ms)
 	}
 	switch {
-	case kind == "TimeoutExceeded" && limits.timeout_ms > 0:
-		return fmt.tprintf("timeout = %s, %s", duration(limits.timeout_ms), counts(limits.clock))
-	case kind == "SliceExceeded" && limits.slice_ms > 0:
-		slice := duration(limits.slice_ms)
+	case kind == "TimeoutExceeded" && limits.timeout > 0:
+		return fmt.tprintf("timeout = %s, %s", duration(milliseconds(limits.timeout)), counts(limits.clock))
+	case kind == "SliceExceeded" && limits.slice > 0:
+		slice := duration(milliseconds(limits.slice))
 		return fmt.tprintf("slice = %s of computing between two tool results, %s", slice, counts(limits.clock))
 	case kind == "StepExceeded" && limits.max_steps > 0:
 		return fmt.tprintf("max_steps = %d", limits.max_steps)

@@ -225,7 +225,7 @@ on_event :: proc(observer: codemode.Observer, event: codemode.Event) {
 	case codemode.Program_Ended:
 		error := ""
 		if f, stopped := e.err.(codemode.Failure); stopped {
-			error = strings.clone(codemode.failure_message(&f), context.temp_allocator)
+			error = f.message
 		} else if f, failed := e.result.(codemode.Program_Failure); failed {
 			error = fmt.tprintf("%s: %s", f.kind, f.message)
 		}
@@ -241,8 +241,7 @@ on_event :: proc(observer: codemode.Observer, event: codemode.Event) {
 		case string:
 			error = f if f != "" else "failed"
 		case codemode.Failure:
-			stopped := f
-			error = strings.clone(codemode.failure_message(&stopped), context.temp_allocator)
+			error = f.message
 		}
 		key, span := delete_key(&t.calls, e.call.key)
 		delete(key, t.allocator)

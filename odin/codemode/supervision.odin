@@ -7,6 +7,8 @@ import "core:sync"
 import "core:thread"
 import "core:time"
 
+import "../internal"
+
 // Runs agent sessions to completion across crashes: when an attempt fails, or the machine running it dies, the session
 // is run again with a higher attempt number, and resumes from what it keeps: its checkpoint (`run_agent`) and its
 // programs' journals (`Durable`). `Local_Supervisor` retries in this process, the `postgres` package's `Cluster` on any
@@ -93,23 +95,50 @@ supervise :: proc(
 	return supervisor.run(supervisor.data, agent, session_id, string(text), timeout, allocator)
 }
 
+// `supervise` for a typed output, which is in `allocator`: `T` is what `agent` returns, or anything its JSON fits.
+supervise_as :: proc(
+	$T: typeid,
+	supervisor: Supervisor,
+	agent: Supervised_Agent,
+	session_id: string,
+	input: any,
+	timeout := time.Duration(0),
+	allocator := context.allocator,
+) -> (
+	output: T,
+	err: Error,
+) {
+	text := supervise(supervisor, agent, session_id, input, timeout, context.temp_allocator) or_return
+	if e := json.unmarshal_string(text, &output, allocator = allocator); e != nil {
+		return {}, failure(.Setup, "session %s's output is no %v: %v", session_id, typeid_of(T), e)
+	}
+	return output, nil
+}
+
+// ---------- Failures for a supervisor of your own to return ----------
+
 // The failure of a session given up on after `attempts`, the last of which failed with `cause`.
 session_failed :: proc(session_id: string, attempts: int, cause: Failure) -> Failure {
-	cause := cause
 	f := failure(
 		.Session_Failed,
 		"Supervised session %s failed after %d attempts: %s",
 		session_id,
 		attempts,
-		failure_message(&cause),
+		cause.message,
 	)
 	f.attempts = attempts
 	f.cause = cause.cause if cause.kind == .Session_Failed else cause.kind
 	return f
 }
 
+// The failure of running a session as `asked` that was started as another agent, `owner`.
 wrong_agent :: proc(session_id, owner, asked: string) -> Failure {
 	return failure(.Setup, "session %s belongs to agent %s, not %s", session_id, owner, asked)
+}
+
+// The failure of a caller whose timeout ran out.
+timed_out :: proc(session_id: string) -> Failure {
+	return failure(.Timed_Out, "session %s is still running", session_id)
 }
 
 DEFAULT_MAX_ATTEMPTS :: 3
@@ -143,10 +172,10 @@ Local_Session :: struct {
 	input_json:   string,
 	number:       int,
 	thread:       ^thread.Thread,
-	// Each start of the session is a round. `failure` is that of `failed_round`, the latest that failed.
+	// Each start of the session is a round. `failure`, in the supervisor's allocator, is that of `failed_round`, the latest that failed.
 	round:        int,
 	failed_round: int,
-	failure:      Failure,
+	failure:      Error,
 	output_json:  Maybe(string),
 }
 
@@ -162,6 +191,7 @@ destroy_local_supervisor :: proc(s: ^Local_Supervisor) {
 		delete(session.id, s.allocator)
 		delete(session.agent.name, s.allocator)
 		delete(session.input_json, s.allocator)
+		destroy_error(session.failure, s.allocator)
 		if output, completed := session.output_json.?; completed {
 			delete(output, s.allocator)
 		}
@@ -211,7 +241,7 @@ run_locally :: proc(
 			return strings.clone(output, allocator), nil
 		}
 		if session.failed_round >= round {
-			return "", session.failure
+			return "", clone_error(session.failure, context.temp_allocator)
 		}
 		if timeout == 0 {
 			sync.cond_wait(&s.changed, &s.mutex)
@@ -226,10 +256,6 @@ run_locally :: proc(
 	}
 }
 
-timed_out :: proc(session_id: string) -> Failure {
-	return failure(.Timed_Out, "session %s is still running", session_id)
-}
-
 @(private)
 start_session :: proc(session: ^Local_Session, agent: Supervised_Agent, input_json: string) {
 	s := session.supervisor
@@ -242,11 +268,17 @@ start_session :: proc(session: ^Local_Session, agent: Supervised_Agent, input_js
 	session.agent.data = agent.data
 	session.agent.run = agent.run
 	session.round += 1
-	session.thread = start_thread(session, run_attempts, context, s.allocator)
+	session.thread = internal.start_thread(session, run_attempts, context, s.allocator)
 	if session.thread == nil {
-		session.failure = failure(.Died, "no thread could be started for session %s", session.id)
-		session.failed_round = session.round
+		fail_round(session, failure(.Died, "no thread could be started for session %s", session.id))
 	}
+}
+
+@(private)
+fail_round :: proc(session: ^Local_Session, err: Error) {
+	destroy_error(session.failure, session.supervisor.allocator)
+	session.failure = clone_error(err, session.supervisor.allocator)
+	session.failed_round = session.round
 }
 
 @(private)
@@ -264,13 +296,12 @@ run_attempts :: proc(session: ^Local_Session) {
 		output, err := session.agent.run(session.agent.data, session.input_json, attempt)
 
 		if cause, failed := err.(Failure); failed {
-			free_all(context.temp_allocator)
 			if try < most && !stopping(&s.stop) && retry(err) {
+				free_all(context.temp_allocator)
 				continue
 			}
 			sync.mutex_guard(&s.mutex)
-			session.failure = session_failed(session.id, try, cause)
-			session.failed_round = session.round
+			fail_round(session, session_failed(session.id, try, cause))
 		} else {
 			sync.mutex_guard(&s.mutex)
 			session.output_json = strings.clone(output, s.allocator)

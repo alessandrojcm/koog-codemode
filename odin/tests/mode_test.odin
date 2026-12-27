@@ -60,14 +60,14 @@ tools_of_one_promise_all_run_at_the_same_time :: proc(t: ^testing.T) {
 	Args :: struct {
 		i: int,
 	}
-	meet :: proc(args: Args, call: codemode.Program_Call) -> (int, codemode.Tool_Error) {
+	meet :: proc(everyone: ^sync.Barrier, args: Args, call: codemode.Program_Call) -> (int, codemode.Tool_Error) {
 		// Only once all 50 are here does any return.
-		sync.barrier_wait((^sync.Barrier)(call.data))
+		sync.barrier_wait(everyone)
 		return args.i, nil
 	}
 	everyone: sync.Barrier
 	sync.barrier_init(&everyone, 50)
-	mode := codemode.Code_Mode{tools = {codemode.tool("meet", "", meet, &everyone)}}
+	mode := codemode.Code_Mode{tools = {codemode.tool("meet", "", &everyone, meet)}}
 	code := "return (await Promise.all([...Array(50).keys()].map(i => tools.meet({ i })))).join()"
 	b := strings.builder_make(context.temp_allocator)
 	for i in 0 ..< 50 {
@@ -105,15 +105,15 @@ a_tool_learns_where_its_call_came_from :: proc(t: ^testing.T) {
 
 @(test)
 a_program_doesnt_wait_for_a_tool_it_never_awaited_and_run_does :: proc(t: ^testing.T) {
-	stuck :: proc(_: Nothing, call: codemode.Program_Call) -> (bool, codemode.Tool_Error) {
+	stuck :: proc(ended: ^bool, _: Nothing, call: codemode.Program_Call) -> (bool, codemode.Tool_Error) {
 		for !codemode.cancelled(call) {
 			time.sleep(time.Millisecond)
 		}
-		sync.atomic_store((^bool)(call.data), true)
+		sync.atomic_store(ended, true)
 		return true, nil
 	}
 	ended: bool
-	mode := codemode.Code_Mode{tools = {codemode.tool("stuck", "", stuck, &ended)}}
+	mode := codemode.Code_Mode{tools = {codemode.tool("stuck", "", &ended, stuck)}}
 	testing.expect_value(t, rendered(t, mode, "tools.stuck({}); return 1"), "1")
 	testing.expect(t, sync.atomic_load(&ended), "run returns once its tools have")
 }
@@ -194,7 +194,7 @@ a_program_that_cannot_run_says_why :: proc(t: ^testing.T) {
 every_result_survives_its_journals_json :: proc(t: ^testing.T) {
 	mode := codemode.Code_Mode {
 		tools = arithmetic(),
-		limits = codemode.Limits{timeout_ms = 100},
+		limits = codemode.Limits{timeout = 100 * time.Millisecond},
 	}
 	for code in ([]string {
 			"return { b: 1.5, a: [null] }",
@@ -404,6 +404,7 @@ Naps :: struct {
 }
 
 nap :: proc(
+	naps: ^Naps,
 	args: struct {
 		ms: int,
 	},
@@ -412,7 +413,6 @@ nap :: proc(
 	int,
 	codemode.Tool_Error,
 ) {
-	naps := (^Naps)(call.data)
 	sync.mutex_lock(&naps.mutex)
 	naps.now += 1
 	naps.naps += 1
@@ -429,18 +429,18 @@ nap :: proc(
 limits_are_named_with_their_values :: proc(t: ^testing.T) {
 	naps: Naps
 	limited :: proc(t: ^testing.T, naps: ^Naps, limits: codemode.Limits, code: string) -> string {
-		return rendered(t, {tools = {codemode.tool("nap", "", nap, naps)}, limits = limits}, code)
+		return rendered(t, {tools = {codemode.tool("nap", "", naps, nap)}, limits = limits}, code)
 	}
 	NAPS :: "let t = 0; for (let i = 0; i < 4; i++) t += await tools.nap({ ms: 100 }); return t"
 	SPIN :: "while (true) {}"
 
 	expect_has(
 		t,
-		limited(t, &naps, {timeout_ms = 250}, NAPS),
+		limited(t, &naps, {timeout = 250 * time.Millisecond}, NAPS),
 		"TimeoutExceeded: Execution timed out after 250ms.\nLimit: timeout = 250ms, wall-clock time with tool waits included.",
 	)
 	cpu := codemode.Limits {
-		timeout_ms = 250,
+		timeout = 250 * time.Millisecond,
 		clock      = .Thread_CPU,
 	}
 	testing.expect_value(t, limited(t, &naps, cpu, NAPS), "400")
@@ -451,7 +451,7 @@ limits_are_named_with_their_values :: proc(t: ^testing.T) {
 	)
 	testing.expect_value(
 		t,
-		limited(t, &naps, {slice_ms = 150}, SPIN),
+		limited(t, &naps, {slice = 150 * time.Millisecond}, SPIN),
 		"SliceExceeded: The program ran longer than 150ms without awaiting.\nLimit: slice = 150ms of computing between two " +
 		"tool results, wall-clock time with tool waits included.",
 	)

@@ -27,8 +27,14 @@ Ledger :: struct {
 	executions: int,
 }
 
-charge :: proc(invoice: billing.Invoice, call: codemode.Program_Call) -> (receipt: string, err: codemode.Tool_Error) {
-	ledger := (^Ledger)(call.data)
+charge :: proc(
+	ledger: ^Ledger,
+	invoice: billing.Invoice,
+	call: codemode.Program_Call,
+) -> (
+	receipt: string,
+	err: codemode.Tool_Error,
+) {
 	sync.mutex_guard(&ledger.mutex)
 	ledger.executions += 1
 	key := fmt.aprintf("unkeyed-%d", ledger.executions) if ledger.unkeyed else strings.clone(call.key)
@@ -68,7 +74,7 @@ main :: proc() {
 	ledger := Ledger {
 		unkeyed = tool_calling,
 	}
-	charge_tool := codemode.tool("charge", "Charges a customer and returns the receipt id.", charge, &ledger)
+	charge_tool := codemode.tool("charge", "Charges a customer and returns the receipt id.", &ledger, charge)
 
 	// What must outlive an attempt. In this process's memory it survives a crashed attempt, not the process.
 	store: codemode.Memory_Store
@@ -110,14 +116,15 @@ main :: proc() {
 	fmt.printfln("%s; session %s", "tool calling" if tool_calling else "durable code mode", SESSION)
 	fmt.printfln("> %s", billing.REQUEST)
 	supervisor: codemode.Local_Supervisor
-	answer, err := codemode.supervise(
+	answer, err := codemode.supervise_as(
+		string,
 		codemode.local_supervisor(&supervisor),
 		codemode.supervised("billing", &agent, bill),
 		SESSION,
 		string(billing.REQUEST),
 	)
 	if f, failed := err.(codemode.Failure); failed {
-		fmt.eprintln(codemode.failure_message(&f))
+		fmt.eprintln(f.message)
 		os.exit(1)
 	}
 	fmt.printfln("< %s", answer)

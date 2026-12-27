@@ -70,7 +70,7 @@ print_report :: proc(report: codemode.Run_Report) {
 		fmt.print("; returned the recorded output")
 	}
 	if f, failed := report.err.(codemode.Failure); failed {
-		fmt.printf("; stopped: %s", codemode.failure_message(&f))
+		fmt.printf("; stopped: %s", f.message)
 	}
 	fmt.println()
 }

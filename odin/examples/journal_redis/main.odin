@@ -32,8 +32,7 @@ Step :: struct {
 	name: string,
 }
 
-step :: proc(args: Step, call: codemode.Program_Call) -> (string, codemode.Tool_Error) {
-	s := (^Speller)(call.data)
+step :: proc(s: ^Speller, args: Step, call: codemode.Program_Call) -> (string, codemode.Tool_Error) {
 	sync.mutex_guard(&s.mutex)
 	first := !slice.contains(s.calls[:], "c")
 	append(&s.calls, strings.clone(args.name))
@@ -58,14 +57,14 @@ on_event :: proc(_: codemode.Observer, event: codemode.Event) {
 	}
 	fmt.printf(", %d calls replayed from the journal, %d run live", report.replayed, report.live)
 	if f, failed := report.err.(codemode.Failure); failed {
-		fmt.printf(", then failed: %s", codemode.failure_message(&f))
+		fmt.printf(", then failed: %s", f.message)
 	}
 	fmt.println()
 }
 
 fail :: proc(err: codemode.Error) {
 	if f, failed := err.(codemode.Failure); failed {
-		fmt.eprintln(codemode.failure_message(&f))
+		fmt.eprintln(f.message)
 		os.exit(1)
 	}
 }
@@ -85,7 +84,7 @@ main :: proc() {
 		}}
 	s: Speller
 	s.agent = {
-		mode = {tools = {codemode.tool("step", "Returns its name.", step, &s)}, observer = {on_event = on_event}},
+		mode = {tools = {codemode.tool("step", "Returns its name.", &s, step)}, observer = {on_event = on_event}},
 		chat = contract.scripted_chat(&script),
 		durable = codemode.Durable {
 			journal = journal,
@@ -99,7 +98,8 @@ main :: proc() {
 	session := fmt.aprintf("demo-%d", time.time_to_unix_nano(time.now()) / 1_000_000)
 	fmt.printfln("Session %s, on Redis at %s", session, connection.address)
 	supervisor: codemode.Local_Supervisor
-	answer, err := codemode.supervise(
+	answer, err := codemode.supervise_as(
+		string,
 		codemode.local_supervisor(&supervisor),
 		codemode.supervised("speller", &s, spell),
 		session,

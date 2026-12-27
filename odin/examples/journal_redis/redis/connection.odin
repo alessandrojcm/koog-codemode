@@ -224,7 +224,7 @@ run :: proc(
 	// Held until the wait is over: `WAIT` and `WAITAOF` are for the writes of their own connection.
 	sync.mutex_guard(&c.mutex)
 	reply, err = exchange(c, words[:])
-	if f, failed := err.(codemode.Failure); failed && strings.contains(codemode.failure_message(&f), "NOSCRIPT") {
+	if f, failed := err.(codemode.Failure); failed && strings.contains(f.message, "NOSCRIPT") {
 		words[0], words[1] = "EVAL", source
 		reply, err = exchange(c, words[:])
 	}

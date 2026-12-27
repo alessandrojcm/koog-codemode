@@ -13,6 +13,7 @@ import "core:thread"
 import "core:time"
 
 import "../codemode"
+import "../internal"
 
 // Supervises sessions across machines: they are rows in the database, and every process that has started one of these
 // takes sessions that nobody holds.
@@ -99,7 +100,7 @@ start :: proc(c: ^Cluster) {
 	crypto.rand_bytes(random[:])
 	name := c.name if c.name != "" else fmt.tprintf("%d-%08x", os.get_pid(), transmute(u32)random)
 	c.name = strings.clone(name, c.allocator)
-	c.worker = codemode.start_thread(c, work, context, c.allocator)
+	c.worker = internal.start_thread(c, work, context, c.allocator)
 	assert(c.worker != nil, "no thread could be started")
 }
 
@@ -164,8 +165,7 @@ run_session :: proc(
 			_ = json.unmarshal_string(text(row[3]), &cause, allocator = context.temp_allocator)
 			// One that another language wrote has a type of its own.
 			kind := reflect.enum_from_name(codemode.Failure_Kind, cause.type) or_else .Died
-			f := codemode.failure(kind, "%s", cause.message)
-			return "", codemode.session_failed(session_id, int(number(row[4])), f)
+			return "", codemode.session_failed(session_id, int(number(row[4])), {kind = kind, message = cause.message})
 		}
 		if timeout > 0 && time.tick_since(started) >= timeout {
 			return "", codemode.timed_out(session_id)
@@ -254,7 +254,7 @@ array :: proc(items: []string) -> string {
 try :: proc(c: ^Cluster, sql: string, params: ..Value) -> Rows {
 	rows, _, err := query(c.db, with_tables(c.db, sql), ..params)
 	if f, failed := err.(codemode.Failure); failed {
-		log.warnf("Supervising sessions: %s", codemode.failure_message(&f))
+		log.warnf("Supervising sessions: %s", f.message)
 	}
 	return rows
 }
@@ -317,7 +317,7 @@ take_sessions :: proc(c: ^Cluster) {
 		if held.number > 1 {
 			log.infof("Session %s is taken over as attempt %d", held.session_id, held.number)
 		}
-		held.thread = codemode.start_thread(held, run_attempt, context, c.allocator)
+		held.thread = internal.start_thread(held, run_attempt, context, c.allocator)
 		if held.thread == nil {
 			log.errorf("No thread could be started for session %s", held.session_id)
 			free_held(c, held)
@@ -350,7 +350,7 @@ renew :: proc(c: ^Cluster) {
 	rows, _, err := query(c.db, sql, array(names[:]), array(numbers[:]), i64(c.lease / time.Millisecond), c.name)
 	if f, failed := err.(codemode.Failure); failed {
 		// If this lasts, the lease runs out and another process takes over; the epochs keep this one's writes out.
-		log.warnf("Could not renew session leases: %s", codemode.failure_message(&f))
+		log.warnf("Could not renew session leases: %s", f.message)
 		return
 	}
 	next: for held in c.held {
@@ -387,7 +387,7 @@ run_attempt :: proc(held: ^Held) {
 	} else {
 		kind := f.cause if f.kind == .Session_Failed else f.kind
 		b := strings.builder_make(context.temp_allocator)
-		fmt.sbprintf(&b, `{{"type":"%v","message":%s}}`, kind, codemode.quote(codemode.failure_message(&f)))
+		fmt.sbprintf(&b, `{{"type":"%v","message":%s}}`, kind, codemode.quote(f.message))
 		// One that was told to stop with the cluster is for another process to take.
 		again := codemode.stopping(&c.stop) || (held.number < i64(c.max_attempts) && c.retry(err))
 		set :=

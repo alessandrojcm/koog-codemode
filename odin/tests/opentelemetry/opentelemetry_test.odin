@@ -9,6 +9,7 @@ import "core:thread"
 
 import "../../codemode"
 import "../../opentelemetry"
+import "../../internal"
 
 Nothing :: struct {}
 
@@ -26,7 +27,7 @@ listen :: proc(t: ^testing.T, c: ^Collector, status := "200 OK") -> (endpoint: s
 	testing.expect_value(t, err, nil)
 	c.status = status
 	bound, _ := net.bound_endpoint(c.socket)
-	c.thread = codemode.start_thread(c, collect, context, context.allocator)
+	c.thread = internal.start_thread(c, collect, context, context.allocator)
 	return net.endpoint_to_string(bound, context.temp_allocator)
 }
 
@@ -102,8 +103,7 @@ a_programs_calls_are_children_of_its_span_and_a_tools_own_spans_of_the_calls :: 
 		endpoint = listen(t, &collector),
 	}
 	defer opentelemetry.destroy(&tracer)
-	inner :: proc(_: Nothing, call: codemode.Program_Call) -> (int, codemode.Tool_Error) {
-		tracer := (^opentelemetry.Tracer)(call.data)
+	inner :: proc(tracer: ^opentelemetry.Tracer, _: Nothing, call: codemode.Program_Call) -> (int, codemode.Tool_Error) {
 		query := opentelemetry.start_span(tracer, "query", opentelemetry.call_span(tracer, call))
 		opentelemetry.end_span(tracer, query)
 		return 1, nil
@@ -115,7 +115,7 @@ a_programs_calls_are_children_of_its_span_and_a_tools_own_spans_of_the_calls :: 
 	agent := opentelemetry.start_span(&tracer, "agent", trace_parent = REMOTE)
 	testing.expect(t, strings.has_prefix(opentelemetry.trace_parent(agent), REMOTE[:36]))
 	mode := codemode.Code_Mode {
-		tools    = {codemode.tool("inner", "", inner, &tracer), codemode.tool("fails", "", fails)},
+		tools    = {codemode.tool("inner", "", &tracer, inner), codemode.tool("fails", "", fails)},
 		observer = opentelemetry.observer(&tracer, agent),
 	}
 	code := "await tools.inner({}); await tools.fails({})"

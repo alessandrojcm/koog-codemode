@@ -27,7 +27,7 @@ Node :: struct {
 
 fail :: proc(err: codemode.Error) {
 	if f, failed := err.(codemode.Failure); failed {
-		fmt.eprintln(codemode.failure_message(&f))
+		fmt.eprintln(f.message)
 		os.exit(1)
 	}
 }
@@ -47,8 +47,14 @@ create_ledger :: proc(db: ^postgres.Database) -> codemode.Error {
 	return err
 }
 
-charge :: proc(invoice: billing.Invoice, call: codemode.Program_Call) -> (receipt: string, err: codemode.Tool_Error) {
-	node := (^Node)(call.data)
+charge :: proc(
+	node: ^Node,
+	invoice: billing.Invoice,
+	call: codemode.Program_Call,
+) -> (
+	receipt: string,
+	err: codemode.Tool_Error,
+) {
 	charged_by, applied, e := apply(node, invoice, call.key)
 	if f, failed := e.(codemode.Failure); failed {
 		// Nobody knows whether the customer was charged, so neither may the program: the run ends, and is recovered.
@@ -123,7 +129,7 @@ main :: proc() {
 
 	node.agent = {
 		mode = {
-			tools = {codemode.tool("charge", "Charges a customer and returns the receipt id.", charge, &node)},
+			tools = {codemode.tool("charge", "Charges a customer and returns the receipt id.", &node, charge)},
 			observer = {on_event = proc(_: codemode.Observer, event: codemode.Event) {
 				if report, ok := event.(codemode.Run_Report); ok {
 					billing.print_report(report)
@@ -152,7 +158,8 @@ main :: proc() {
 	}
 
 	supervisor: codemode.Local_Supervisor
-	answer, failed := codemode.supervise(
+	answer, failed := codemode.supervise_as(
+		string,
 		codemode.local_supervisor(&supervisor),
 		codemode.supervised("billing", &node, bill),
 		node.session,

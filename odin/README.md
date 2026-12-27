@@ -39,7 +39,18 @@ main :: proc() {
 
 A tool is an ordinary procedure: what the LLM reads about it, and what its arguments are checked against, come from its
 struct. A program that fails is a result as well: the LLM reads the error, the limit it hit, and which tool calls
-completed. An `Error` is what the LLM must not read, such as a journal that can't be written.
+completed. An `Error` is what the LLM must not read, such as a journal that can't be written. Its message is in the
+temporary allocator; `clone_error` keeps it.
+
+A tool that needs more than its arguments is made with a pointer, which it gets first:
+
+```odin
+charge :: proc(ledger: ^Ledger, invoice: Invoice, call: codemode.Program_Call) -> (Receipt, codemode.Tool_Error) {
+	return codemode.once(ledger.applied, call.key, invoice, apply_charge)
+}
+
+codemode.tool("charge", "Charges a customer.", &ledger, charge)
+```
 
 ## What there is
 
@@ -53,6 +64,7 @@ completed. An `Error` is what the LLM must not read, such as a journal that can'
 | `Durable` | A journal for each program, so that a crash doesn't repeat its tool calls; snapshots shorten the replay |
 | `list_runs`, `abandon`, `delete_run` | Manage durable runs |
 | `once` | Applies a tool's side effect once per call key |
+| `supervised`, `supervise`, `supervise_as` | An agent a supervisor can run, and running a session of it, for its JSON or a value of your type |
 | `Local_Supervisor` | Runs a session again when it fails, in this process |
 | `Observer` | Is told of programs, tool calls and durable runs |
 | package [`postgres`](postgres) | The stores in PostgreSQL, and `Cluster`, a supervisor across machines. It links libpq |
@@ -89,7 +101,8 @@ billing := codemode.supervised("billing", &agent, proc(
 // In every process that may run its sessions.
 cluster := postgres.Cluster{db = &db, agents = {billing}}
 postgres.start(&cluster)
-answer, err := codemode.supervise(postgres.cluster_supervisor(&cluster), billing, "order-42", "Bill the open invoices.")
+supervisor := postgres.cluster_supervisor(&cluster)
+answer, err := codemode.supervise_as(string, supervisor, billing, "order-42", string("Bill the open invoices."))
 ```
 
 If the process running `order-42` dies, its lease runs out and another takes the session as its next attempt. The
@@ -117,7 +130,7 @@ The LLM in them is scripted, so they need no network. The durability ones are th
 ==> charge 4 is in flight on node-a, 3 results are journaled
 ==> kill node-a (process 80695)
 ==> node-b runs attempt 2
-==> the session ended 2.6 s later: {"total":2100,"receipts":["receipt #1 from node-b","receipt #2 from node-b"]}
+==> the session ended 2.6 s later: Bill{total = 2100, receipts = ["receipt #1 from node-b", "receipt #2 from node-b"]}
 ==> charge ran: #1 on node-a, #2 on node-a, #3 on node-a, #4 on node-a, #4 on node-b, #5 on node-b, #6 on node-b
 ==> 7 attempts to charge, 6 charges
 ```
@@ -156,5 +169,6 @@ CI doesn't run its gate.
 
 - `codemode/`: the library. `foreign.odin` declares the C ABI, and `codemode.odin` and `durable.odin` are the runtime.
 - `postgres/`, `opentelemetry/`, `contract/`: the packages above.
+- `internal/`: what those packages share.
 - `native/codemode_c/`: the C ABI, a Rust crate over `rust/`. Its `repr(C)` types and `foreign.odin` must match.
 - `tests/`, `examples/`

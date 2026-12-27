@@ -13,8 +13,7 @@ Tool :: struct {
 	params:      typeid,
 	result:      typeid,
 	// Runs the tool on arguments that were checked against `params`; the result's JSON is in the temporary allocator.
-	run:         proc(args_json: string, call: Program_Call) -> (result_json: string, err: Tool_Error),
-	// What the procedure gets as `call.data`: Odin has no closures.
+	run:         proc(data: rawptr, args_json: string, call: Program_Call) -> (result_json: string, err: Tool_Error),
 	data:        rawptr,
 }
 
@@ -29,7 +28,6 @@ Program_Call :: struct {
 	// The code-mode call whose program made it. Empty if the LLM called the tool directly.
 	code_mode_tool:    string,
 	code_mode_call_id: string,
-	data:              rawptr,
 	// The execution the call is part of, as `Program.id`; 0 if the LLM called the tool directly.
 	program_id:        u64,
 	// Set once no one waits for the result. The run returns only when its tools have, so a slow tool should look at it:
@@ -41,7 +39,7 @@ Program_Call :: struct {
 Tool_Error :: union {
 	// The program sees an `Error` with this message, which it may catch. It is copied when the tool returns.
 	string,
-	// Ends the run, without the program or the journal seeing the call end, as if its process had died.
+	// Ends the run, without the program or the journal seeing the call end, as if its process had died. Copied too.
 	Failure,
 }
 
@@ -60,28 +58,62 @@ cancelled :: proc(call: Program_Call) -> bool {
 //
 //	codemode.tool("plus", "Adds two numbers.", plus)
 //
+// Odin has no closures, so a tool that needs more than its arguments is made with a pointer, which it gets first:
+//
+//	charge :: proc(ledger: ^Ledger, invoice: Invoice, call: codemode.Program_Call) -> (Receipt, codemode.Tool_Error) {...}
+//
+//	codemode.tool("charge", "Charges a customer.", &ledger, charge)
+//
 // Arguments that don't match the struct never reach `run`: the program gets an `Error` that says how they differ. `run`
 // runs on a thread of its own, with the `context` the program was run with but for the temporary allocator, which is
 // the thread's: `args`, and a result allocated there, live long enough.
-tool :: proc(
+tool :: proc {
+	tool_of_args,
+	tool_of_state,
+}
+
+tool_of_args :: proc(
 	name, description: string,
 	$run: proc(args: $A, call: Program_Call) -> ($R, Tool_Error),
-	data: rawptr = nil,
 ) -> Tool where intrinsics.type_is_struct(A) {
 	return {
 		name = name,
 		description = description,
 		params = A,
 		result = R,
-		data = data,
-		run = proc(args_json: string, call: Program_Call) -> (result_json: string, err: Tool_Error) {
+		run = proc(_: rawptr, args_json: string, call: Program_Call) -> (result_json: string, err: Tool_Error) {
 			args: A
-			if e := json.unmarshal_string(args_json, &args, allocator = context.temp_allocator); e != nil {
-				return "", fmt.tprintf("the arguments could not be read: %v", e)
-			}
+			read_args(args_json, &args) or_return
 			return result_json_of(run(args, call) or_return)
 		},
 	}
+}
+
+tool_of_state :: proc(
+	name, description: string,
+	state: ^$S,
+	$run: proc(state: ^S, args: $A, call: Program_Call) -> ($R, Tool_Error),
+) -> Tool where intrinsics.type_is_struct(A) {
+	return {
+		name = name,
+		description = description,
+		params = A,
+		result = R,
+		data = state,
+		run = proc(data: rawptr, args_json: string, call: Program_Call) -> (result_json: string, err: Tool_Error) {
+			args: A
+			read_args(args_json, &args) or_return
+			return result_json_of(run((^S)(data), args, call) or_return)
+		},
+	}
+}
+
+@(private)
+read_args :: proc(args_json: string, args: any) -> Tool_Error {
+	if e := json.unmarshal_any(transmute([]byte)args_json, args, allocator = context.temp_allocator); e != nil {
+		return fmt.tprintf("the arguments could not be read: %v", e)
+	}
+	return nil
 }
 
 @(private)
@@ -138,7 +170,5 @@ call_tool :: proc(t: Tool, args_json: string, call: Program_Call) -> (result_jso
 			problems,
 		)
 	}
-	call := call
-	call.data = t.data
-	return t.run(args_json, call)
+	return t.run(t.data, args_json, call)
 }

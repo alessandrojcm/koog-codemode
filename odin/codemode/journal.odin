@@ -1,5 +1,6 @@
 package codemode
 
+import "core:fmt"
 import "core:mem"
 import "core:strings"
 import "core:sync"
@@ -233,10 +234,8 @@ never_claimed :: proc(run_id: string) -> Error {
 }
 
 fenced_out :: proc(run_id: string, epoch: i64, format: string, args: ..any) -> Error {
-	f := failure(.Fenced_Out, "Program run %s: epoch %d is fenced out: ", run_id, epoch)
-	reason := failure(.Fenced_Out, format, ..args)
-	f.length += copy(f.text[f.length:], reason.text[:reason.length])
-	return f
+	reason := fmt.tprintf(format, ..args)
+	return failure(.Fenced_Out, "Program run %s: epoch %d is fenced out: %s", run_id, epoch, reason)
 }
 
 not_finished :: proc(run_id: string) -> Error {

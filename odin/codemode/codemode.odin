@@ -25,6 +25,7 @@ import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
 import "core:strings"
+import "core:time"
 
 // A confined runtime, whose programs see one global, `tools`, with a function per tool name.
 Runtime :: struct {
@@ -65,10 +66,10 @@ Clock :: enum u32 {
 // What a run may use; 0 is no limit. Going over one ends the run with the error kind given here.
 Limits :: struct {
 	// How long the run takes, counted by `clock`: `TimeoutExceeded`.
-	timeout_ms:     u64,
+	timeout:        time.Duration,
 	clock:          Clock,
 	// How long the program computes between two tool results: `SliceExceeded`.
-	slice_ms:       u64,
+	slice:          time.Duration,
 	// Interpreter steps, which don't depend on the machine: `StepExceeded`.
 	max_steps:      u64,
 	// The bytes the program's heap holds: `MemoryLimitExceeded`.
@@ -81,7 +82,13 @@ Limits :: struct {
 
 // The timeout Kotlin's `CodeModeTool` has by default.
 DEFAULT_LIMITS :: Limits {
-	timeout_ms = 10_000,
+	timeout = 10 * time.Second,
+}
+
+// Rounded up, because 0 is no limit.
+@(private)
+milliseconds :: proc(d: time.Duration) -> u64 {
+	return u64((max(d, 0) + time.Millisecond - 1) / time.Millisecond)
 }
 
 // What makes a run repeatable: the seed of `Math.random` and `crypto`, and the instant `Date.now` always reads.
@@ -125,9 +132,9 @@ create :: proc(
 		on_call = on_call,
 		data = r,
 		limits = {
-			timeout_ms = limits.timeout_ms,
+			timeout_ms = milliseconds(limits.timeout),
 			clock = u32(limits.clock),
-			slice_ms = limits.slice_ms,
+			slice_ms = milliseconds(limits.slice),
 			max_steps = limits.max_steps,
 			max_heap_bytes = limits.max_heap_bytes,
 			max_tool_calls = limits.max_tool_calls,

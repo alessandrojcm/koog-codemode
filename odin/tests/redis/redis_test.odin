@@ -88,6 +88,6 @@ a_lost_connection_is_replaced :: proc(t: ^testing.T) {
 expect_store_failure :: proc(t: ^testing.T, err: codemode.Error, part: string, loc := #caller_location) {
 	f, failed := err.(codemode.Failure)
 	testing.expect(t, failed && f.kind == .Store, "should have failed as Store", loc = loc)
-	message := codemode.failure_message(&f)
+	message := f.message
 	testing.expectf(t, strings.contains(message, part), "%q should have %q", message, part, loc = loc)
 }
