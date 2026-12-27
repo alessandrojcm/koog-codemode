@@ -399,3 +399,42 @@ usage = '''
 arg "[problem]" help="Problem to solve; omit for a demo one"
 '''
 run = 'fnox exec -- mise x -- mix run examples/calculator.exs "${usage_problem:-}"'
+
+# The Odin bindings (odin/). `mise x` there adds Odin, from odin/mise.toml, so that working on the others doesn't
+# install it.
+[tasks."odin:native"]
+description = "Build the C library that the Odin bindings link"
+dir = "odin/native/codemode_c"
+run = "cargo build --release --locked --quiet"
+
+[tasks."odin:lint"]
+description = "Lint the Odin bindings: vet the package, and the C library's fmt and clippy"
+dir = "odin"
+run = [
+  "cargo fmt --check --manifest-path native/codemode_c/Cargo.toml",
+  "cargo clippy --release --locked --quiet --manifest-path native/codemode_c/Cargo.toml -- -D warnings",
+  "mise x -- odin check codemode -no-entry-point -vet -strict-style -warnings-as-errors",
+]
+
+[tasks."odin:test"]
+description = "Test the Odin bindings, in both psychoscript modes; a leak fails"
+depends = ["odin:native"]
+dir = "odin"
+run = '''
+set -e
+mkdir -p build
+mise x -- odin build tests -build-mode:test -out:build/tests -vet -strict-style -warnings-as-errors \
+  -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+PSYCHOSCRIPT_ROUNDTRIP=0 build/tests
+PSYCHOSCRIPT_ROUNDTRIP=1 build/tests
+'''
+
+[tasks."odin:check"]
+description = "The Odin bindings' gate: format check, lint and test"
+run = [{ task = "odin:lint" }, { task = "odin:test" }]
+
+[tasks."odin:calculator"]
+description = "Run the Odin calculator example (no network)"
+depends = ["odin:native"]
+dir = "odin"
+run = "mkdir -p build && mise x -- odin run examples/calculator -vet -strict-style -warnings-as-errors -out:build/calculator"

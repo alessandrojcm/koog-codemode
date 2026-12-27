@@ -20,7 +20,8 @@ Rustler NIF. Unless it says otherwise, what follows is about Kotlin.
 
 - `mise run elixir:check` is the gate for `elixir/`, separate from `mise run check` because it needs Docker for
   PostgreSQL. Erlang and Elixir are pinned in `elixir/mise.toml`: run Mix as `mise x -- mix ...` in `elixir/`.
-- A change in `rust/` must pass both gates; the NIF in `elixir/native/codemode_nif` depends on that crate by path.
+- A change in `rust/` must pass every gate, `mise run odin:check` included: the crates in `elixir/native/codemode_nif` and
+  `odin/native/codemode_c` depend on that crate by path.
 - The two implementations share the journal's tables, the result JSON and the texts the LLM reads. Change those in both.
 
 ## Native library
